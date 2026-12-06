@@ -83,7 +83,7 @@ def assert_full_suite_environment(workflow: str, test_step: str, install_step: s
     expected = {
         "QT_QPA_PLATFORM": "offscreen",
         # R55-D01: the layout tests measure text in the pinned Linux test font.
-        "FONTCONFIG_FILE": "${{ github.workspace }}/tests/fonts/dejavu-sans.conf",
+        "FONTCONFIG_FILE": "${{ runner.os == 'Linux' && format('{0}/tests/fonts/dejavu-sans.conf', github.workspace) || '' }}",
         "UV_PYTHON": "${{ matrix.python-version }}",
     }
     assert workflow_environment(workflow_step(job, test_step), 8) == (

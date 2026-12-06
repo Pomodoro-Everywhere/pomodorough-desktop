@@ -413,7 +413,7 @@ def assert_full_suite(model: dict[str, Any], job: dict[str, Any]) -> None:
     assert step.get("env") == {
         "QT_QPA_PLATFORM": "offscreen",
         # R55-D01: fontconfig reads the pinned test font on Linux only.
-        "FONTCONFIG_FILE": "${{ github.workspace }}/tests/fonts/dejavu-sans.conf",
+        "FONTCONFIG_FILE": "${{ runner.os == 'Linux' && format('{0}/tests/fonts/dejavu-sans.conf', github.workspace) || '' }}",
         "UV_PYTHON": "${{ matrix.python-version }}",
     }
     evidence = named_step(job, "Retain full pytest evidence")
