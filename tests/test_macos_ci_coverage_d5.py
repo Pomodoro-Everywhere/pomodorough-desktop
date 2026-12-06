@@ -371,7 +371,7 @@ def assert_source_and_matrix(job: dict[str, Any]) -> None:
     assert strategy.get("fail-fast") is False
     matrix = strategy["matrix"]
     assert matrix == {
-        "os": ["ubuntu-24.04", "macos-15", "windows-2025"],
+        "os": ["ubuntu-24.04", "macos-15"],
         "python-version": ["3.14"],
     }
     assert_test_step_sequence(job)
@@ -475,8 +475,8 @@ def test_ci_runs_full_installed_package_suite_on_macos() -> None:
     ("before", "after"),
     [
         pytest.param(
-            "ubuntu-24.04, macos-15, windows-2025",
-            "ubuntu-24.04, windows-2025",
+            "ubuntu-24.04, macos-15",
+            "ubuntu-24.04",
             id="no-macos",
         ),
         pytest.param(
@@ -792,9 +792,9 @@ def test_macos_runtime_contract_rejects_round_three_mutants(
             '        python-version: ["3.14"]\n',
             '        python-version: ["3.14"]\n'
             "        exclude:\n"
-            "          - os: windows-2025\n"
+            "          - os: macos-15\n"
             '            python-version: "3.14"\n',
-            id="exclude-windows-314",
+            id="exclude-macos-314",
         ),
         pytest.param(
             "            fonts-dejavu-core\n",

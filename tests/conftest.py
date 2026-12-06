@@ -196,3 +196,19 @@ def isolated_lock_folder(
     violations = watch.take()
     if violations:
         pytest.fail("\n".join(violations), pytrace=False)
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Optional deterministic round-robin sharding via POMODOROUGH_TEST_SHARD=i/n."""
+    raw = os.environ.get("POMODOROUGH_TEST_SHARD", "").strip()
+    if not raw:
+        return
+    parts = raw.split("/")
+    if len(parts) != 2 or not all(part.isdigit() for part in parts):
+        raise pytest.UsageError(f"Invalid POMODOROUGH_TEST_SHARD={raw!r}; expected i/n")
+    shard_index, shard_total = int(parts[0]), int(parts[1])
+    if not (1 <= shard_index <= shard_total):
+        raise pytest.UsageError(f"POMODOROUGH_TEST_SHARD={raw!r} out of range")
+    items[:] = [
+        item for position, item in enumerate(items) if position % shard_total == shard_index - 1
+    ]

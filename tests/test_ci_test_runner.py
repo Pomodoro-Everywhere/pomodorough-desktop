@@ -211,7 +211,7 @@ def test_full_suite_installs_test_only_runner_before_execution(
 def test_ci_runner_rejects_command_drift(before, after):
     workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     original = shlex.join(CI_TEST_COMMAND)
-    assert workflow.count(original) == 1
+    assert workflow.count(original) == 2
     assert before in original
     changed = original.replace(before, after, 1)
     with pytest.raises(AssertionError):
@@ -234,7 +234,7 @@ def test_ci_runner_rejects_command_drift(before, after):
 ])
 def test_ci_runner_rejects_install_or_environment_drift(before, after):
     workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    assert workflow.count(before) == 1
+    assert workflow.count(before) == 2
     with pytest.raises(AssertionError):
         assert_full_suite_contract(workflow.replace(before, after, 1), *FULL_RUNS[0][1:])
 
