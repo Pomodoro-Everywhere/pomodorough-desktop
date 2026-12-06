@@ -23,6 +23,21 @@ _MAX_OUTPUT_BYTES: Final = 16 * 1024 * 1024
 _MAX_MEMORY_BYTES: Final = 256 * 1024 * 1024
 _UINT32_MASK: Final = (1 << 32) - 1
 _UINT64_MASK: Final = (1 << 64) - 1
+_COMPILED_MODULE_LOCK = Lock()
+_COMPILED_MODULE: tuple[Engine, Module] | None = None
+
+
+def _compiled_core_module(wasm: bytes) -> tuple[Engine, Module]:
+    """Compile the verified pinned WASM module once per process."""
+    global _COMPILED_MODULE
+    cached = _COMPILED_MODULE
+    if cached is not None:
+        return cached
+    with _COMPILED_MODULE_LOCK:
+        if _COMPILED_MODULE is None:
+            engine = Engine()
+            _COMPILED_MODULE = (engine, Module(engine, wasm))
+        return _COMPILED_MODULE
 
 
 class SharedCoreError(RuntimeError):
@@ -204,10 +219,9 @@ class SharedCore:
             )
 
         try:
-            engine = Engine()
+            engine, module = _compiled_core_module(wasm)
             store = Store(engine)
             store.set_limits(memory_size=_MAX_MEMORY_BYTES, memories=1, instances=1)
-            module = Module(engine, wasm)
             instance = Instance(store, module, [])
         except WasmtimeError as cause:
             raise SharedCoreLoadError("failed to instantiate shared core") from cause
