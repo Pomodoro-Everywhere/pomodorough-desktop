@@ -322,13 +322,19 @@ def startup_process(root, phase):
         if phase == "recovered":
             (root / "reject-delete").unlink(missing_ok=True)
         cloud.restore()
-        # Loaded Windows runners stall the QThreadPool retry cadence, so
-        # the unavailable phase (initial attempt plus retry) gets a roomy
-        # bound; the assertions below still require both attempts. Must
-        # stay under run_startup's communicate(timeout=15).
-        deadline = time.monotonic() + (10.0 if phase == "unavailable" else 0.6)
+        # Loaded runners can delay QThreadPool work, so both phases get a roomy
+        # bound while recovered exits as soon as cleanup completes. Must stay
+        # under run_startup's communicate(timeout=15).
+        deadline = time.monotonic() + (10.0 if phase == "unavailable" else 5.0)
         while time.monotonic() < deadline:
             app.processEvents()
+            if (
+                phase == "recovered"
+                and requests
+                and tokens.secret_store.load(tokens.secret_key) is None
+                and not tokens.revocations.load(API)
+            ):
+                break
             time.sleep(0.005)
         result = {
             "authenticated": cloud.authenticated, "loaded": tokens.load(),

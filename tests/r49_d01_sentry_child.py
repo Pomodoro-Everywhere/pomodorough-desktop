@@ -89,6 +89,8 @@ def restore_failure() -> list[str]:
         return failures
     finally:
         service.shutdown()
+        assert QThreadPool.globalInstance().waitForDone(10000)
+        application.processEvents()
 
 
 def exercise_hooks(python_calls: list[str], qt_calls: list[str]) -> None:
