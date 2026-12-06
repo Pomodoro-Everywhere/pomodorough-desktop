@@ -31,6 +31,11 @@ from .shared_core import (
     SharedCoreOperationError,
     apply_projection_v2,
 )
+from .storage_projection_checkpoint import (
+    ProjectionCheckpointDependencies,
+    ProjectionCheckpointStorage,
+    delete_projection_checkpoint,
+)
 from .storage_canonical import (
     CanonicalResponseStorage,
     CanonicalStorageDependencies,
@@ -116,6 +121,13 @@ CREATE TABLE IF NOT EXISTS pending_phase_advances (
     source_phase TEXT NOT NULL,
     advanced_phase TEXT NOT NULL,
     selected_phase_version INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS projection_checkpoint (
+    slot INTEGER PRIMARY KEY CHECK (slot = 1),
+    source_base TEXT NOT NULL,
+    checkpoint_base TEXT NOT NULL,
+    item_ids TEXT NOT NULL,
+    items_sha256 TEXT NOT NULL
 );
 """
 
@@ -239,6 +251,14 @@ class Store:
         self._enable_write_ahead_log()
         self.connection.execute("PRAGMA foreign_keys=ON")
         self._create_local_schema()
+        # Schema migration already projects, so the checkpoint comes first.
+        self._projection_checkpoint = ProjectionCheckpointStorage(
+            ProjectionCheckpointDependencies(
+                connection=self.connection,
+                shared_core=self._projection_core,
+                eligible=self._projection_checkpoint_eligible,
+            )
+        )
         self._migrate_local_schema()
         if self._migrated_iroh_capabilities:
             self.connection.execute("VACUUM")
@@ -611,6 +631,41 @@ class Store:
 
     def _capture_iroh_after_mutation_locked(self) -> None:
         self._replication_storage._capture_iroh_after_mutation_locked()
+
+    def _after_local_mutation_locked(self) -> None:
+        """Run inside every local mutation transaction, after the write."""
+        self._capture_iroh_after_mutation_locked()
+        # R55-D10: Iroh capture reads the full queue first; the checkpoint
+        # never removes a row from it.
+        self._projection_checkpoint.fold_locked(self._projection_checkpoint_request)
+
+    def _projection_checkpoint_request(self) -> dict[str, Any] | None:
+        if not self._projection_checkpoint_eligible():
+            return None
+        return self._projected_state_request()
+
+    def _projection_checkpoint_eligible(self) -> bool:
+        """R55-D10: whether nothing will sync the pending rows yet.
+
+        Signed-out and on-device profiles keep every row for a later
+        bootstrap upload or room capture, so a checkpoint may stand in for
+        settled rows. A profile with an account, an Iroh room, a canonical
+        head, or a sync, resolution or deletion cleanup in flight always
+        replays the full queue.
+        """
+        try:
+            # Raw metadata: this also runs during schema migration, before
+            # the replication storage exists.
+            if self.get_meta("replicationMode") == "iroh" or self.canonical_head() is not None:
+                return False
+            snapshot = self.get_meta("snapshot", {})
+            in_flight = ("pendingSync", "pendingResolution", "accountDeletionCleanup")
+            if any(self.get_meta(key) is not None for key in in_flight):
+                return False
+        except ValueError:
+            # Unreadable metadata: do not decide on it; replay everything.
+            return False
+        return isinstance(snapshot, dict) and snapshot.get("user") is None
 
     def _capture_local_iroh_records_locked(self, room_id: str) -> bool:
         return self._replication_storage._capture_local_iroh_records_locked(room_id)
@@ -1961,7 +2016,7 @@ class Store:
             settings = self._normalize_settings(self.get_meta("settings", {}))
             settings[key] = value
             self._set_meta("settings", settings)
-            self._capture_iroh_after_mutation_locked()
+            self._after_local_mutation_locked()
 
     def set_selected_phase(self, phase: str) -> None:
         if phase not in PHASES:
@@ -1973,7 +2028,7 @@ class Store:
             self._set_meta("settings", settings)
             version = int(self.get_meta("selectedPhaseVersion", 0)) + 1
             self._set_meta("selectedPhaseVersion", version)
-            self._capture_iroh_after_mutation_locked()
+            self._after_local_mutation_locked()
 
     def set_auto_start_breaks(
         self, enabled: bool, now_ms: int | None = None
@@ -1992,7 +2047,7 @@ class Store:
                 use_server_clock=use_server_clock,
             )
             self._set_meta("autoStartLegacyDefaultUnknown", False)
-            self._capture_iroh_after_mutation_locked()
+            self._after_local_mutation_locked()
         return operation
 
     def set_selected_task_id(
@@ -2016,7 +2071,7 @@ class Store:
                 use_server_clock=use_server_clock,
             )
             self._queue_retarget_for_active_focus_locked(task_id, now_ms)
-            self._capture_iroh_after_mutation_locked()
+            self._after_local_mutation_locked()
         return operation
 
     def _queue_retarget_for_active_focus_locked(
@@ -2241,7 +2296,7 @@ class Store:
             self.effective_timer_now_ms(
                 projected_timer, physical_ms=effective_now_ms
             )
-        self._capture_iroh_after_mutation_locked()
+        self._after_local_mutation_locked()
 
     def queue_restart(
         self,
@@ -2276,7 +2331,7 @@ class Store:
                 ("clear", current_timer), ("start", None), selected_phase,
                 durations_ms, selected_task_id, now_ms, effective_now_ms, trusted_ms,
                 sequences, clocks, command_ids)
-            self._capture_iroh_after_mutation_locked()
+            self._after_local_mutation_locked()
         return [cleared, started]
 
     def queue_cancel_and_clear(
@@ -2312,7 +2367,7 @@ class Store:
                 ("cancel", current_timer), ("clear", current_timer), selected_phase,
                 durations_ms, selected_task_id, now_ms, effective_now_ms, trusted_ms,
                 sequences, clocks, command_ids)
-            self._capture_iroh_after_mutation_locked()
+            self._after_local_mutation_locked()
         return [cancelled, cleared]
 
     def _terminal_action_context(self, timer: dict[str, Any], now_ms: int,
@@ -2664,7 +2719,7 @@ class Store:
             self._remember_known_task(normalized)
             self._set_meta("hlc", {"wallMs": operation["hlcWallMs"],
                                    "counter": operation["hlcCounter"]})
-            self._capture_iroh_after_mutation_locked()
+            self._after_local_mutation_locked()
         return operation
 
     def queue_task_operation_with_selection(
@@ -2698,7 +2753,7 @@ class Store:
                 selected_task_id, settings, now_ms,
                 use_server_clock=use_server_clock)
             self._queue_retarget_for_active_focus_locked(selected_task_id, now_ms)
-            self._capture_iroh_after_mutation_locked()
+            self._after_local_mutation_locked()
         return operation, selection
 
     def _normalized_task_identity(self, task: dict[str, str]) -> dict[str, str]:
@@ -2779,10 +2834,18 @@ class Store:
                 now_ms,
                 use_server_clock=use_server_clock,
             )
-            self._capture_iroh_after_mutation_locked()
+            self._after_local_mutation_locked()
         return operation
 
-    def _project_operation(
+    def _project_operation(self, settings: dict[str, Any], **operations: Any
+                           ) -> ProjectionApplyV2:
+        """Project the local queue plus at most one prospective operation.
+
+        Keyword arguments are those of :meth:`_projection_request`.
+        """
+        return self._apply_projection(self._projection_request(settings, **operations))
+
+    def _projection_request(
         self,
         settings: dict[str, Any],
         *,
@@ -2795,7 +2858,7 @@ class Store:
         base: dict[str, Any] | None = None,
         state: dict[str, Any] | None = None,
         pending_commands: list[dict[str, Any]] | None = None,
-    ) -> ProjectionApplyV2:
+    ) -> dict[str, Any]:
         state = self.load() if state is None else state
         snapshot = state["snapshot"]
         projection_base = snapshot if base is None else base
@@ -2814,15 +2877,19 @@ class Store:
                 "Shared-core projection requires a prospective operation or projection time."
             )
         projection_now = prospective["occurredAt"] if prospective is not None else now
-        projection_input = self._projection_input(
-            projection_base, settings, pending, projection_now)
-        core = (
-            self._shared_core
-            if self._shared_core is not None
-            else _default_shared_core()
-        )
+        return self._projection_input(projection_base, settings, pending, projection_now)
+
+    def _projection_core(self) -> SharedCoreDispatcher:
+        return self._shared_core if self._shared_core is not None else _default_shared_core()
+
+    def _apply_projection(self, projection_input: dict[str, Any]) -> ProjectionApplyV2:
+        # R55-D10: a stored checkpoint stands in for settled rows only when
+        # it covers this request; otherwise, or when Core rejects it, the
+        # full queue replays.
+        core = self._projection_core()
         try:
-            return apply_projection_v2(core, projection_input)
+            return self._projection_checkpoint.project(
+                projection_input, lambda request: apply_projection_v2(core, request))
         except SharedCoreOperationError as error:
             # D68: only operation rejection is validation; load/ABI stay infra.
             raise ValueError(str(error)) from error
@@ -2836,20 +2903,26 @@ class Store:
                             auto_start: dict[str, Any] | None, selected_task: dict[str, Any] | None,
                             command: dict[str, Any] | None, task: dict[str, Any] | None,
                             commands: list[dict[str, Any]] | None) -> dict[str, list[dict[str, Any]]]:
-        durations = [self._with_device_id(item) for item in state["pendingDurations"]
+        # R55-D10: read the device ID once, not once per queued row.
+        device_id = self.device_id
+
+        def with_device_id(item: dict[str, Any]) -> dict[str, Any]:
+            return {**item, "deviceId": item.get("deviceId", device_id)}
+
+        durations = [with_device_id(item) for item in state["pendingDurations"]
                      if duration is None or item.get("phase") != duration["phase"]]
         sources = {"commands": state["pending"] if commands is None else commands,
                    "taskOperations": state["pendingTasks"],
                    "autoStartOperations": state["pendingAutoStarts"],
                    "selectedTaskOperations": state["pendingSelectedTasks"]}
-        pending = {key: [self._with_device_id(item) for item in value]
+        pending = {key: [with_device_id(item) for item in value]
                    for key, value in sources.items()}
         pending["durationOperations"] = durations
         for key, operation in (("durationOperations", duration), ("autoStartOperations", auto_start),
                                ("selectedTaskOperations", selected_task), ("commands", command),
                                ("taskOperations", task)):
             if operation is not None:
-                pending[key].append(self._with_device_id(operation))
+                pending[key].append(with_device_id(operation))
         return pending
 
     @staticmethod
@@ -2882,6 +2955,11 @@ class Store:
         optimistically to 30. Falls back pre-migration. Matches
         workspace.project.v1 replay of safe queues against original base.
         """
+        return self._apply_projection(self._projected_state_request(now_ms, state))
+
+    def _projected_state_request(
+        self, now_ms: int | None = None, state: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         state = self.load(projection=True) if state is None else state
         projection_base = state.get("projectionSnapshot", state["snapshot"])
         safe_state, safe_commands = self._safe_projection_state(state)
@@ -2889,7 +2967,7 @@ class Store:
         base_settings = self._canonical_projection_settings(
             self._normalize_settings(safe_state["settings"])
         )
-        return self._project_operation(
+        return self._projection_request(
             base_settings,
             now=utc_timestamp(projection_now_ms),
             base=projection_base,
@@ -3354,6 +3432,9 @@ class Store:
             snapshot = self.get_meta("snapshot")
             snapshot["user"] = user
             self._set_meta("snapshot", snapshot)
+            if user is not None:
+                # R55-D10: an account syncs every row; drop the local cache.
+                delete_projection_checkpoint(self.connection)
 
     def provisional_auto_break_timer_ids(self) -> set[str]:
         timer_ids: set[str] = set()
@@ -3635,3 +3716,4 @@ class Store:
                       "pending_selected_task_operations", "pending_auto_breaks",
                       "pending_auto_break_starts", "pending_phase_advances"):
             self.connection.execute(f"DELETE FROM {table}")
+        delete_projection_checkpoint(self.connection)

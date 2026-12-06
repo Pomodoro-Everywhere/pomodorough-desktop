@@ -6,6 +6,7 @@ from copy import deepcopy
 from typing import Any, Callable
 
 from .core import PHASES
+from .storage_projection_checkpoint import delete_projection_checkpoint
 
 _METADATA_KEYS = (
     "settings",
@@ -94,6 +95,8 @@ class WorkspacePersistence:
             raise ValueError("Saved replication workspace is invalid.")
         for table in _TABLE_COLUMNS:
             self._connection.execute(f"DELETE FROM {table}")
+        # R55-D10: the checkpoint described the replaced queue.
+        delete_projection_checkpoint(self._connection)
         for table, columns in _TABLE_COLUMNS.items():
             self._restore_queue(table, columns, workspace["tables"].get(table, []))
         self.restore_metadata(workspace["metadata"])

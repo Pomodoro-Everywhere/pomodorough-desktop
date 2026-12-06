@@ -273,6 +273,7 @@
   "account.different_detail": "Clear the previous account's local timer, history, tasks, and pending resolution to switch, or sign out without changing that data.",
   "account.clear_switch": "Clear Data & Switch",
   "account.sign_in_sync": "Sign in to sync",
+  "dialog.cancel": "Cancel",
   "resolution.title": "Choose synchronized state",
   "resolution.question": "This device and your account both contain synchronized data.",
   "resolution.detail": "This device and your account both contain synchronized timer, history, task, or settings data. Choose how to continue before making more changes.",

@@ -7,6 +7,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 ROOT = Path(__file__).parents[1]
@@ -40,6 +41,24 @@ def release_gate_shell(platform_name: str, git_executable: str | None) -> str:
     raise RuntimeError(f"Git for Windows bash.exe is unavailable: checked {locations}")
 
 
+def isolated_git_environment() -> dict[str, str]:
+    """Return the environment for git in the throwaway test repositories.
+
+    R55-D05: CI creates these repositories with no git configuration. On a
+    developer machine the global configuration may set core.hooksPath to a
+    Python hook, such as GitGuardian's; that hook inherits the PYTHONPATH
+    that conftest extends with the R54-D12 secret-store guard, the guard
+    stops it, and the commit fails. Inherited GIT_* variables (GIT_DIR inside
+    a hook, GIT_CONFIG_COUNT) would likewise redirect or reconfigure git. The
+    guard itself stays on the PYTHONPATH.
+    """
+    environment = {
+        key: value for key, value in os.environ.items() if not key.startswith("GIT_")
+    }
+    environment.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    return environment
+
+
 class ReleaseSourceCommitGateTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary_directory = tempfile.TemporaryDirectory()
@@ -65,13 +84,14 @@ class ReleaseSourceCommitGateTests(unittest.TestCase):
         return subprocess.run(
             ["git", *arguments],
             cwd=self.repository,
+            env=isolated_git_environment(),
             capture_output=True,
             check=True,
             text=True,
         )
 
     def run_gate(self, github_sha: str) -> subprocess.CompletedProcess[str]:
-        environment = os.environ.copy()
+        environment = isolated_git_environment()
         environment.update(GITHUB_SHA=github_sha, RELEASE_TAG=RELEASE_TAG)
         shell = release_gate_shell(os.name, shutil.which("git"))
         return subprocess.run(
@@ -102,6 +122,48 @@ class ReleaseSourceCommitGateTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(descendant_commit, result.stderr)
         self.assertIn(self.tag_commit, result.stderr)
+
+    def failing_hooks_directory(self) -> Path:
+        developer = tempfile.TemporaryDirectory()
+        self.addCleanup(developer.cleanup)
+        hooks = Path(developer.name) / "hooks"
+        hooks.mkdir()
+        for name in ("pre-commit", "reference-transaction"):
+            hook = hooks / name
+            hook.write_text(
+                "#!/bin/sh\necho developer hook ran >&2\nexit 1\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            hook.chmod(0o755)
+        return hooks
+
+    def test_commits_ignore_the_developer_git_environment(self) -> None:
+        hooks = self.failing_hooks_directory()
+        global_config = hooks.parent / ".gitconfig"
+        global_config.write_text(
+            f'[core]\n\thooksPath = "{hooks.as_posix()}"\n', encoding="utf-8"
+        )
+        developer_environments = {
+            "home configuration": {"HOME": str(hooks.parent)},
+            "global hooks path": {"GIT_CONFIG_GLOBAL": str(global_config)},
+            "environment hooks path": {
+                "GIT_CONFIG_COUNT": "1",
+                "GIT_CONFIG_KEY_0": "core.hooksPath",
+                "GIT_CONFIG_VALUE_0": hooks.as_posix(),
+            },
+            "inherited repository": {"GIT_DIR": str(hooks.parent / "outer.git")},
+        }
+        for case, developer_environment in developer_environments.items():
+            with self.subTest(case), mock.patch.dict(os.environ, developer_environment):
+                (self.repository / "change.txt").write_text(case, encoding="utf-8")
+                self.git("add", ".")
+                self.git("commit", "--quiet", "-m", case)
+
+                subject = self.git("log", "-1", "--format=%s").stdout.strip()
+                self.assertEqual(subject, case)
+                gate = self.run_gate(self.tag_commit)
+                self.assertEqual(gate.returncode, 0, gate.stderr)
 
     def test_windows_shell_resolves_sibling_of_git_cmd_directory(self) -> None:
         git_root = self.repository / "Git"

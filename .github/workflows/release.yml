@@ -27,6 +27,22 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
+      # The release gate checks the packaged DSN only after every build, so a
+      # missing or blank secret would surface about 40 minutes in. This step
+      # reports only whether the secret is set: never the value or its length.
+      - name: Require Sentry DSN repository secret
+        shell: bash
+        env:
+          SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
+        run: |
+          set -euo pipefail
+          dsn="${SENTRY_DSN:-}"
+          if [[ -z "${dsn//[[:space:]]/}" ]]; then
+            echo "::error::SENTRY_DSN repository secret is missing or blank"
+            exit 1
+          fi
+          echo "SENTRY_DSN repository secret is set"
+
       - name: Check out source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -146,7 +162,8 @@ jobs:
           sudo apt-get install --yes --no-install-recommends \
             libegl1 \
             libgl1 \
-            libxkbcommon-x11-0
+            libxkbcommon-x11-0 \
+            fonts-dejavu-core
 
       - name: Read package version
         id: version
@@ -238,6 +255,7 @@ jobs:
             libegl1 \
             libgl1 \
             libxkbcommon-x11-0 \
+            fonts-dejavu-core \
             dbus \
             libsecret-tools \
             gnome-keyring
@@ -263,6 +281,9 @@ jobs:
             eval "$(printf "\n" | gnome-keyring-daemon --components=secrets --unlock)"
             .release-wheel/bin/python -m pomodorough.oauth_artifact_verifier --platform-store-self-test
           '
+          # R55-D01: the layout tests measure text in the pinned test font.
+          # Fontconfig reads this file on Linux only.
+          export FONTCONFIG_FILE="$PWD/tests/fonts/dejavu-sans.conf"
           POMODOROUGH_SENTRY_DISABLE=1 QT_QPA_PLATFORM=offscreen .release-wheel/bin/python -m pytest tests -v
           # shellcheck disable=SC2016 # The child shell expands its own provider environment.
           POMODOROUGH_SCREENSHOT="$PWD/.release-wheel-smoke.png" \
@@ -299,6 +320,7 @@ jobs:
             libegl1 \
             libgl1 \
             libxkbcommon-x11-0 \
+            fonts-dejavu-core \
             dbus \
             libsecret-tools \
             gnome-keyring
@@ -324,6 +346,9 @@ jobs:
             eval "$(printf "\n" | gnome-keyring-daemon --components=secrets --unlock)"
             .release-sdist/bin/python -m pomodorough.oauth_artifact_verifier --platform-store-self-test
           '
+          # R55-D01: the layout tests measure text in the pinned test font.
+          # Fontconfig reads this file on Linux only.
+          export FONTCONFIG_FILE="$PWD/tests/fonts/dejavu-sans.conf"
           POMODOROUGH_SENTRY_DISABLE=1 QT_QPA_PLATFORM=offscreen .release-sdist/bin/python -m pytest tests -v
           # shellcheck disable=SC2016 # The child shell expands its own provider environment.
           POMODOROUGH_SCREENSHOT="$PWD/.release-sdist-smoke.png" \
@@ -347,6 +372,8 @@ jobs:
     uses: ./.github/workflows/build-flatpak.yml
     with:
       tag: ${{ inputs.tag || github.ref_name }}
+    secrets:
+      SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
 
   windows:
     name: Build Windows executable
@@ -356,6 +383,8 @@ jobs:
     uses: ./.github/workflows/build-windows.yml
     with:
       tag: ${{ inputs.tag || github.ref_name }}
+    secrets:
+      SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
 
   release:
     name: Create GitHub release
@@ -392,6 +421,9 @@ jobs:
           sudo apt-get install --yes --no-install-recommends flatpak ostree
           python -m pip install --disable-pip-version-check --no-deps uv==0.12.5
 
+      # The verifier also fails the release when the wheel, the source package,
+      # the Flatpak or the Windows executable lacks the Sentry DSN default. It
+      # logs one count per artifact and never the DSN.
       - name: Reject compromised credential in final artifacts
         shell: bash
         env:

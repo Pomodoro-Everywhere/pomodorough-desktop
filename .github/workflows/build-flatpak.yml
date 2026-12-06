@@ -6,6 +6,12 @@ on:
       tag:
         required: true
         type: string
+    # A called workflow sees a secret only when it declares the secret here
+    # and the calling job passes it by name. Required: the only caller is the
+    # release, and a release must not ship without crash reporting.
+    secrets:
+      SENTRY_DSN:
+        required: true
   workflow_dispatch:
     inputs:
       tag:

@@ -25,7 +25,7 @@ from .controller_outcomes import (
     returning,
 )
 from .delete_account_dialog import CONFIRMATION_WORD, ask_delete_account_confirmation
-from .destructive_confirmation import confirm_destructive_action
+from .destructive_confirmation import add_cancel_button, confirm_destructive_action
 from .pending_task_deletion import unfinished_task_deletion_count
 from .sentry_monitoring import capture_exception
 from .secure_store import SecureStoreError
@@ -247,9 +247,7 @@ class AccountResolutionController:
             strings.text("resolution.keep_both"),
             QMessageBox.ButtonRole.AcceptRole,
         )
-        cancel = dialog.addButton(QMessageBox.StandardButton.Cancel)
-        dialog.setDefaultButton(cancel)
-        dialog.setEscapeButton(cancel)
+        add_cancel_button(dialog, strings.text("dialog.cancel"))
         dialog.exec()
         return returning(
             {
@@ -261,29 +259,35 @@ class AccountResolutionController:
 
     def confirm_history_resolution(self, strategy: str) -> ControllerOutcome[bool]:
         strings = self._context().strings
-        messages = {
+        # The confirm button repeats the choice from the first dialog, since
+        # every choice replaces or merges account data.
+        keys = {
             "replace_remote": (
-                strings.text("resolution.confirm_local"),
-                strings.text("resolution.confirm_local_detail"),
+                "resolution.confirm_local",
+                "resolution.confirm_local_detail",
+                "resolution.keep_local",
             ),
             "keep_remote": (
-                strings.text("resolution.confirm_remote"),
-                strings.text("resolution.confirm_remote_detail"),
+                "resolution.confirm_remote",
+                "resolution.confirm_remote_detail",
+                "resolution.keep_remote",
             ),
             "merge": (
-                strings.text("resolution.confirm_both"),
-                strings.text("resolution.confirm_both_detail"),
+                "resolution.confirm_both",
+                "resolution.confirm_both_detail",
+                "resolution.keep_both",
             ),
         }
-        title, message = messages[strategy]
-        answer = QMessageBox.warning(
-            self._ports.dialog_parent(),
-            title,
-            message,
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
-            QMessageBox.StandardButton.Cancel,
+        title, detail, action = (strings.text(key) for key in keys[strategy])
+        return returning(
+            confirm_destructive_action(
+                self._ports.dialog_parent(),
+                title=title,
+                detail=detail,
+                action=action,
+                cancel=strings.text("dialog.cancel"),
+            )
         )
-        return returning(answer == QMessageBox.StandardButton.Yes)
 
     def apply_resolution(self, response: dict[str, Any]) -> ControllerOutcome[None]:
         if self._sign_out_phase is not None:
@@ -755,6 +759,7 @@ class AccountResolutionController:
                 title=context.strings.text("account.signout_title"),
                 detail=_signout_detail(context.strings, queued_changes),
                 action=context.strings.text("account.sign_out"),
+                cancel=context.strings.text("dialog.cancel"),
             ):
                 return self._request_sign_out()
         else:
@@ -778,9 +783,7 @@ class AccountResolutionController:
             strings.text("account.sign_out"),
             QMessageBox.ButtonRole.DestructiveRole,
         )
-        cancel = dialog.addButton(QMessageBox.StandardButton.Cancel)
-        dialog.setDefaultButton(cancel)
-        dialog.setEscapeButton(cancel)
+        add_cancel_button(dialog, strings.text("dialog.cancel"))
         dialog.exec()
         return returning(
             {resume: "continue", sign_out: "sign_out"}.get(dialog.clickedButton())
@@ -800,9 +803,7 @@ class AccountResolutionController:
         sign_out = dialog.addButton(
             strings.text("account.sign_out"), QMessageBox.ButtonRole.RejectRole
         )
-        cancel = dialog.addButton(QMessageBox.StandardButton.Cancel)
-        dialog.setDefaultButton(cancel)
-        dialog.setEscapeButton(cancel)
+        add_cancel_button(dialog, strings.text("dialog.cancel"))
         dialog.exec()
         return returning(
             {switch: "switch", sign_out: "sign_out"}.get(dialog.clickedButton())

@@ -61,7 +61,11 @@ def _ask(app: QApplication, choose: str | None) -> tuple[bool, dict[str, Any]]:
 
     with patch.object(QMessageBox, "exec", fake_exec):
         confirmed = confirm_destructive_action(
-            None, title="Leave room?", detail="Details", action="Leave room"
+            None,
+            title="Leave room?",
+            detail="Details",
+            action="Leave room",
+            cancel="Stay",
         )
     return confirmed, seen
 
@@ -91,6 +95,7 @@ def test_leave_room_asks_with_a_named_action() -> None:
         "title": "network.leave_title",
         "detail": "network.leave_detail",
         "action": "network.leave_confirm",
+        "cancel": "dialog.cancel",
     }
     assert ("leave",) not in harness.store.calls
 

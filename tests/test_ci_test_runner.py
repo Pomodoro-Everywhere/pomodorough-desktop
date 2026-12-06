@@ -80,7 +80,12 @@ def assert_full_suite_environment(workflow: str, test_step: str, install_step: s
     assert workflow_environment(workflow_step(job, install_step), 8) == (
         {} if python == "python" else release_environment
     ), "Unreviewed install environment"
-    expected = {"QT_QPA_PLATFORM": "offscreen", "UV_PYTHON": "${{ matrix.python-version }}"}
+    expected = {
+        "QT_QPA_PLATFORM": "offscreen",
+        # R55-D01: the layout tests measure text in the pinned Linux test font.
+        "FONTCONFIG_FILE": "${{ github.workspace }}/tests/fonts/dejavu-sans.conf",
+        "UV_PYTHON": "${{ matrix.python-version }}",
+    }
     assert workflow_environment(workflow_step(job, test_step), 8) == (
         expected if python == "python" else release_environment
     ), "Unreviewed test environment"

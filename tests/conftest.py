@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Iterator, MutableMapping
 from pathlib import Path
 
 import pytest
@@ -29,10 +29,57 @@ if os.name == "nt" and os.environ["QT_QPA_PLATFORM"] == "offscreen":
         "QT_QPA_FONTDIR",
         os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "Fonts"),
     )
+
+# R55-D01: Linux runs measure text in DejaVu Sans (package fonts-dejavu-core),
+# not whatever default family the machine has, so a local run and CI measure
+# the same widths. The CI jobs also set FONTCONFIG_FILE to this file
+# explicitly. macOS (CoreText) and Windows ignore fontconfig and test with
+# their system fonts.
+LINUX_TEST_FONT_CONFIG = Path(__file__).with_name("fonts") / "dejavu-sans.conf"
+LINUX_TEST_FONT = "DejaVu Sans"
+
+
+def pin_linux_test_font(platform: str, environ: MutableMapping[str, str]) -> None:
+    """Point fontconfig at the test font unless the run names its own file.
+
+    It must run before the QApplication exists, because Qt reads the
+    fontconfig file once when it first builds its font database. A run that
+    sets FONTCONFIG_FILE itself, for example to measure another family, keeps
+    its own file.
+    """
+    if platform.startswith("linux"):
+        environ.setdefault("FONTCONFIG_FILE", str(LINUX_TEST_FONT_CONFIG))
+
+
+pin_linux_test_font(sys.platform, os.environ)
+
 from PySide6.QtCore import QEvent  # noqa: E402
+from PySide6.QtGui import QFontInfo  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 APPLICATION = QApplication.instance() or QApplication([])
+
+
+def pinned_font_problem(
+    platform: str, font_config: str | None, family: str
+) -> str | None:
+    """Why the pinned Linux test font is not in use, or None.
+
+    A runner without the font package falls back to another family, which
+    measures other text widths, so the run must stop instead of testing
+    the layout in an unknown font.
+    """
+    if not platform.startswith("linux") or not font_config:
+        return None
+    if Path(font_config).resolve() != LINUX_TEST_FONT_CONFIG.resolve():
+        return None
+    if family.split(" [")[0] == LINUX_TEST_FONT:
+        return None
+    return (
+        f"{font_config} pins {LINUX_TEST_FONT}, but Qt resolves {family}. "
+        "Install fonts-dejavu-core, or set FONTCONFIG_FILE to another "
+        "fontconfig file to test in another font."
+    )
 
 
 @pytest.hookimpl(wrapper=True)
@@ -53,6 +100,13 @@ def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> 
 
 
 def pytest_configure(config: pytest.Config) -> None:
+    problem = pinned_font_problem(
+        sys.platform,
+        os.environ.get("FONTCONFIG_FILE"),
+        QFontInfo(APPLICATION.font()).family(),
+    )
+    if problem is not None:
+        raise pytest.UsageError(problem)
     config.addinivalue_line(
         "markers",
         "isolated_secret_service: the test starts its own private Secret Service "

@@ -41,8 +41,12 @@ class WrappingPushButton(QPushButton):
         self.updateGeometry()
         self.update()
 
+    def one_line_size_hint(self) -> QSize:
+        """Size the button asks for with its label on one line, whatever the budget."""
+        return super().sizeHint()
+
     def sizeHint(self) -> QSize:
-        one_line = super().sizeHint()
+        one_line = self.one_line_size_hint()
         if self._width_budget is None or one_line.width() <= self._width_budget:
             return one_line
         lines = self._wrapped_lines(self._width_budget - self._label_chrome())
@@ -58,10 +62,47 @@ class WrappingPushButton(QPushButton):
         and leaves the button as it is. The size hint the button caches
         follows the border it had when it was measured, at rest or with
         the focus ring, so this is the larger of the two.
+
+        R55-D01: the chrome around the label never comes from the cache,
+        which followed the focus history, and so did the dial form chosen
+        for one page. The button wraps its label with the chrome of its
+        cached hint, at rest or with the focus ring, so the label wraps
+        with each chrome and the larger size counts. One chrome alone
+        wrapped onto other lines than the button did, and the controls
+        got less width than the button asked for.
         """
-        chrome = self._label_chrome()
-        if budget is not None and self._text_width(text) + chrome > budget:
-            text = "\n".join(wrap_words(text, budget - chrome, self._text_width))
+        resting = self._hint_for(text)
+        focused = self._hint_for(text, focused=True)
+        if budget is None or resting.expandedTo(focused).width() <= budget:
+            return resting.expandedTo(focused)
+        return self._wrapped_hint(text, budget, resting).expandedTo(
+            self._wrapped_hint(text, budget, focused)
+        )
+
+    def width_for_label(self, text: str, budget: int) -> int:
+        """Least width at which this label, wrapped in this budget, paints whole.
+
+        R55-D04: hint_for_label wraps the label with one chrome and measures
+        it with both, so it can ask a pixel or two more than the budget. The
+        button paints with the chrome it has, so each chrome counts here
+        only with its own wrapping.
+        """
+        widths = []
+        for focused in (False, True):
+            one_line = self._hint_for(text, focused=focused)
+            if one_line.width() <= budget:
+                widths.append(one_line.width())
+                continue
+            chrome = one_line.width() - self._text_width(text)
+            lines = wrap_words(text, budget - chrome, self._text_width)
+            widths.append(self._hint_for("\n".join(lines), focused=focused).width())
+        return max(widths)
+
+    def _wrapped_hint(self, text: str, budget: int, one_line: QSize) -> QSize:
+        """The larger hint of the label wrapped into the budget less the
+        chrome that one_line has around the label."""
+        chrome = one_line.width() - self._text_width(text)
+        text = "\n".join(wrap_words(text, budget - chrome, self._text_width))
         return self._hint_for(text).expandedTo(self._hint_for(text, focused=True))
 
     def event(self, event: QEvent) -> bool:

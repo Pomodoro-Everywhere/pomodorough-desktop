@@ -4,13 +4,14 @@ A font family decides the line height and the letter widths at one point
 size. The DSK-12 cases were accepted with the macOS system font; a font
 with a taller line (Noto Sans, Nimbus Sans) left the readout less than its
 least height above the task picker, and one with wider letters cut the
-picker's title. Each case runs here with several font families. A family
-the host does not have is skipped.
+picker's title. Each case runs here with several font families and with
+the host's own font, which never skips. A family the host does not have is
+skipped.
 
-The invariant holds wherever the controls beside the readout show without
-a scroll range. Where they scroll in both forms, the readout may go below
-its least height and a stacked picker may cut the title (DSK-12 note H);
-that trade waits for the DSK-12 decision about larger fonts.
+No case skips for its page. Each asserts that the page chose one form,
+that the form loses nothing the other form shows, and that the readout's
+side holds its contents wherever an arrangement with the controls in view
+can.
 """
 
 from __future__ import annotations
@@ -27,14 +28,17 @@ from PySide6.QtWidgets import QApplication
 from test_dsk12_compact_readout import (
     BASE_POINTS,
     LOCALES,
-    _page_would_hold_the_compact_readout,
+    _assert_chosen_form_serves,
     _title_cut,
 )
 from test_r2_c_m3_timer_width import _timer_window
 from test_r52_d05_nav_reflow import _process, _scaled_font
 from test_ux_r3_timer_flow import SOUND_STATES, _show_state
 
+# The empty family keeps the host's font.
+HOST_FONT = ""
 FONT_FAMILIES = (
+    HOST_FONT,
     "Noto Sans",
     "DejaVu Sans",
     "Nimbus Sans",
@@ -60,8 +64,9 @@ def _resolved_family(font: QFont) -> str:
 def _font_family(app: QApplication, family: str):
     previous = QFont(QApplication.font())
     font = QFont(previous)
-    font.setFamily(family)
-    if _resolved_family(font) != family:
+    if family != HOST_FONT:
+        font.setFamily(family)
+    if family != HOST_FONT and _resolved_family(font) != family:
         pytest.skip(f"the host has no {family} font")
     QApplication.setFont(font)
     _process(app)
@@ -82,47 +87,51 @@ def _timer_window_with_font(app, tmp_path, family, scale, locale, size):
         yield window
 
 
+def _assert_side_holds_where_it_can(screen) -> None:
+    """The arrangement shown matches its measurement, and its side shows
+    the title whole wherever a serving arrangement with the controls in
+    view does. The readout keeps its least height where the arrangement
+    says it holds."""
+    form = screen.dial_form
+    page = screen.left_layout.geometry().size()
+    chosen = form._compact_arrangement(page)
+    assert chosen.side == screen.dial_side_width_for(True)
+    clock = screen.clock
+    if chosen.readout_holds:
+        assert clock.height() >= clock.readout_minimum().height()
+    if chosen.picker.title_whole:
+        assert _title_cut(screen.task_combo) <= 0
+        return
+    if not chosen.controls_in_view:
+        # Both forms scroll: the side may give way to keep Stop Sound up
+        # (DSK-12 note H); _assert_chosen_form_serves covers Stop Sound.
+        return
+    round_dial = form._round_dial_column(page)
+    arrangements = [
+        *form._arrangements(page, round_dial),
+        *form._title_stacks(page, round_dial),
+    ]
+    assert not [
+        arrangement
+        for arrangement in arrangements
+        if arrangement.serves_page
+        and arrangement.controls_in_view
+        and arrangement.picker.title_whole
+    ]
+
+
 @pytest.mark.parametrize("locale", LOCALES)
 @pytest.mark.parametrize("scale", FONT_SCALES)
 @pytest.mark.parametrize("size", WINDOW_SIZES)
 @pytest.mark.parametrize("family", FONT_FAMILIES)
-def test_compact_readout_side_is_whole_with_each_font_family(
+def test_each_font_family_gets_the_form_that_serves_its_page(
     app, tmp_path, family, size, scale, locale
 ):
     with _timer_window_with_font(app, tmp_path, family, scale, locale, size) as window:
         screen = window.timer_screen
-        bar = screen.controls_scroll.verticalScrollBar()
+        if not _assert_chosen_form_serves(app, window):
+            return
         for label, state in SOUND_STATES.items():
             _show_state(app, window, state)
-            if not screen.clock.compact_readout or bar.maximum() > 0:
-                continue
-            clock = screen.clock
-            assert clock.height() >= clock.readout_minimum().height(), label
-            assert _title_cut(screen.task_combo) <= 0, label
-
-
-@pytest.mark.parametrize("locale", LOCALES)
-@pytest.mark.parametrize("scale", FONT_SCALES)
-@pytest.mark.parametrize("size", WINDOW_SIZES)
-@pytest.mark.parametrize("family", FONT_FAMILIES)
-def test_round_dial_stays_only_where_the_page_cannot_hold_the_compact_readout(
-    app, tmp_path, family, size, scale, locale
-):
-    with _timer_window_with_font(app, tmp_path, family, scale, locale, size) as window:
-        screen = window.timer_screen
-        if screen.clock.compact_readout:
-            return
-        bar = screen.controls_scroll.verticalScrollBar()
-        scrolls = False
-        for state in SOUND_STATES.values():
-            _show_state(app, window, state)
-            scrolls = scrolls or bar.maximum() > 0
-    if not scrolls:
-        # The round dial fits the page: nothing asks for the swap.
-        return
-    # A new window measures the buttons as the form's choice did. The
-    # states shown above measured them again, and a button measured with
-    # the focus ring asks for a few more pixels than one measured at rest.
-    with _timer_window_with_font(app, tmp_path, family, scale, locale, size) as window:
-        assert not window.timer_screen.clock.compact_readout
-        assert not _page_would_hold_the_compact_readout(app, window)
+            assert screen.clock.compact_readout, label
+            _assert_side_holds_where_it_can(screen)

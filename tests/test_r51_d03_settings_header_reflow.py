@@ -157,17 +157,16 @@ def _expected_settings_min(screen) -> int:
 
 
 def _expected_scroll_extra(screen) -> int:
-    try:
-        frame = screen.settings_scroll.frameWidth()
-    except RuntimeError:
-        frame = 0
-    try:
-        from PySide6.QtWidgets import QStyle
+    # R55-D04: the scroll area's own vertical bar, as the style sheet draws
+    # it, not the style's scroll bar extent; none for a transient bar.
+    from PySide6.QtWidgets import QStyle
 
-        extent = screen.style().pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent)
-    except RuntimeError:
-        extent = 0
-    return frame * 2 + max(0, extent)
+    scroll = screen.settings_scroll
+    transient = scroll.style().styleHint(
+        QStyle.StyleHint.SH_ScrollBar_Transient, None, scroll
+    )
+    bar = 0 if transient else scroll.verticalScrollBar().sizeHint().width()
+    return scroll.frameWidth() * 2 + bar
 
 
 @pytest.mark.parametrize("locale", ["en", "ar-XB"])

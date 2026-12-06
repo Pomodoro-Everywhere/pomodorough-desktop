@@ -558,7 +558,9 @@ class MainWindowViewMixin:
     def _reflow_navigation(self) -> None:
         # UX round 2 B1: the destinations either fit one row or collapse
         # into the menu button. They never stack, so the header keeps its
-        # one-row height and the window minimum never grows for it.
+        # one-row height and the window minimum never grows for it. Only a
+        # wrapped account label (R55-D09) can add to the header's height,
+        # and the page gives way for it (see _keep_header_whole).
         navigation = getattr(self, "navigation", None)
         if navigation is None:
             return
@@ -566,7 +568,7 @@ class MainWindowViewMixin:
         avail = self._header_nav_avail()
         if avail <= 0:
             return
-        if avail >= need_row:
+        if self._fit_account_label_for_row(need_row - avail):
             navigation.set_nav_mode("row")
             width = need_row
         else:
@@ -574,6 +576,36 @@ class MainWindowViewMixin:
             width = min(need_menu, avail)
             navigation.fit_menu_label(width)
         self._sync_nav_extent(navigation, width)
+
+    def _fit_account_label_for_row(self, shortfall: int) -> bool:
+        """Whether the one-row navigation fits, wrapping the account label if needed.
+
+        R55-D09: wide fonts (DejaVu, Liberation) left the row a few pixels
+        short at large sizes, so the destinations collapsed into the menu
+        beside a one-line account label. The account label wraps between
+        words (DSK-14) before the destinations give up their row, but only
+        when the wrapped label is narrow enough to free the missing width.
+        """
+        account = getattr(self, "account_button", None)
+        if account is None:
+            return shortfall <= 0
+        budget = self._account_wrap_budget(account, shortfall)
+        account.set_width_budget(budget)
+        return shortfall <= 0 or budget is not None
+
+    def _account_wrap_budget(self, account: WrappingPushButton, shortfall: int) -> int | None:
+        """Account width that frees the shortfall, or None to keep one line."""
+        if shortfall <= 0:
+            return None
+        # A hidden account needs no width, so it has nothing to give.
+        budget = self._action_need(account) - shortfall
+        if budget <= 0:
+            return None
+        # The wrapped label may still be wider than the budget: one long
+        # word, or the style sheet minimum width.
+        if account.hint_for_label(account.text(), budget).width() > budget:
+            return None
+        return budget
 
     def _sync_nav_extent(self, navigation: ScreenNavigation, width: int) -> None:
         # DSK-01: QScrollArea caches the first size hint of its widget, so
@@ -626,8 +658,13 @@ class MainWindowViewMixin:
             # its hint, raised to any explicit minimum. The laid-out width
             # is not used: right after a font change it is still the old
             # one, and the navigation would stay stacked without need.
+            hint = action.sizeHint()
+            if isinstance(action, WrappingPushButton):
+                # R55-D09: the header budget starts from the one-line label;
+                # a wrapped label is a choice the navigation reflow made.
+                hint = action.one_line_size_hint()
             return max(
-                action.sizeHint().expandedTo(action.minimumSize()).width(),
+                hint.expandedTo(action.minimumSize()).width(),
                 action.minimumSizeHint().width(),
             )
         except RuntimeError:

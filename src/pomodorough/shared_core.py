@@ -13,8 +13,8 @@ from typing import Any, Final, Protocol, Self
 
 from wasmtime import Engine, Func, Instance, Memory, Module, Store, WasmtimeError
 
-CORE_COMMIT: Final = "a5275096659eb31fc1eeed8666a7a9914a9cfdd8"
-CORE_SHA256: Final = "d8d9cb553aa719bf1c7fe6ece1dc7fee28afc23ddeebc040e2a76d45938a8a75"
+CORE_COMMIT: Final = "7bd3d769e1b3c2c1bd40c3eccefc779c37a53f82"
+CORE_SHA256: Final = "9b5241e700f24ffb2c9f547753d37197865ec1469de36e5f2e0054520cbdc19f"
 WASM_RESOURCE: Final = "pomodorough_core.wasm"
 
 _MAX_OPERATION_BYTES: Final = 256
@@ -77,6 +77,18 @@ class ProjectionApplyV2:
             raise SharedCoreABIError(
                 f"projection.apply.v2 rejected timer command {command_id}"
             )
+
+
+@dataclass(frozen=True)
+class ProjectionCheckpointV1:
+    """Validated output from SharedCore ``projection.checkpoint.v1``.
+
+    ``checkpoint`` is a projection base that already contains the folded
+    items; ``folded`` names them by ID per pending domain.
+    """
+
+    checkpoint: dict[str, Any]
+    folded: dict[str, list[str]]
 
 
 @dataclass(frozen=True)
@@ -442,6 +454,96 @@ def apply_projection_v2(
     return _validated_projection(value, input_value)
 
 
+_PENDING_DOMAINS: Final = (
+    "commands",
+    "taskOperations",
+    "durationOperations",
+    "autoStartOperations",
+    "selectedTaskOperations",
+)
+_PROJECTION_BASE_KEYS: Final = {
+    "canonicalTimer",
+    "history",
+    "tasks",
+    "durationsMs",
+    "autoStartBreaks",
+    "selectedTaskId",
+}
+
+
+def checkpoint_projection_v1(
+    dispatcher: SharedCoreDispatcher, input_value: object
+) -> ProjectionCheckpointV1:
+    """Fold the oldest settled pending items into a new projection base."""
+    value = dispatcher.dispatch("projection.checkpoint.v1", input_value)
+    try:
+        return _validated_checkpoint(value, input_value)
+    except SharedCoreABIError as error:
+        raise SharedCoreABIError(
+            f"malformed projection.checkpoint.v1 output: {error}"
+        ) from error
+
+
+def _validated_checkpoint(
+    value: object, input_value: object
+) -> ProjectionCheckpointV1:
+    output = _exact_object(value, {"checkpoint", "folded"}, label="output")
+    base = validated_projection_base(output["checkpoint"], "checkpoint", source="checkpoint base")
+    operations = _input_operations(input_value)
+    folded = _exact_object(output["folded"], set(_PENDING_DOMAINS), label="folded")
+    return ProjectionCheckpointV1(
+        checkpoint=deepcopy(base),
+        folded={
+            domain: _folded_ids(folded[domain], operations[domain], domain)
+            for domain in _PENDING_DOMAINS
+        },
+    )
+
+
+def validated_projection_base(value: object, label: str, *, source: str) -> dict[str, Any]:
+    """``value`` when it has the shape of a projection base.
+
+    Raises :class:`SharedCoreABIError` "malformed ``source``: ..." naming
+    ``label`` otherwise. Shape only: Core may still reject a base that passes.
+    """
+    try:
+        return _validated_projection_base(value, label)
+    except SharedCoreABIError as error:
+        # The shared validators name projection.apply.v2 output. Name the
+        # real source in place, so the type, cause and traceback stay.
+        detail = str(error).removeprefix(_PROJECTION_ERROR_PREFIX)
+        error.args = (f"malformed {source}: {detail}",)
+        raise
+
+
+def _validated_projection_base(value: object, label: str) -> dict[str, Any]:
+    base = _exact_object(value, _PROJECTION_BASE_KEYS, label=label)
+    _validated_timer(base["canonicalTimer"])
+    _validated_history(base["history"])
+    tasks = _validated_tasks(base["tasks"])
+    _validated_durations(base["durationsMs"])
+    if not isinstance(base["autoStartBreaks"], bool):
+        raise _projection_error(f"{label}.autoStartBreaks is not boolean")
+    selected_task_id = base["selectedTaskId"]
+    if selected_task_id is not None:
+        _nonempty_string(selected_task_id, f"{label}.selectedTaskId")
+        if not any(task["id"] == selected_task_id for task in tasks):
+            raise _projection_error(f"{label}.selectedTaskId is unavailable")
+    return base
+
+
+def _folded_ids(
+    value: object, operations: list[dict[str, Any]], domain: str
+) -> list[str]:
+    """Folded IDs must be unique and name only items this call passed."""
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise _projection_error(f"folded.{domain} is not a string list")
+    passed = {operation.get("id") for operation in operations}
+    if len(set(value)) != len(value) or not passed.issuperset(value):
+        raise _projection_error(f"folded.{domain} names items the input did not pass")
+    return list(value)
+
+
 _COMPLETION_PLAN_KEYS: Final = {
     "expired",
     "commandEligible",
@@ -575,8 +677,11 @@ def _completion_plan_error(detail: str) -> SharedCoreABIError:
     return SharedCoreABIError(f"malformed timer.completionPlan.v1 output: {detail}")
 
 
+_PROJECTION_ERROR_PREFIX: Final = "malformed projection.apply.v2 output: "
+
+
 def _projection_error(detail: str) -> SharedCoreABIError:
-    return SharedCoreABIError(f"malformed projection.apply.v2 output: {detail}")
+    return SharedCoreABIError(f"{_PROJECTION_ERROR_PREFIX}{detail}")
 
 
 def _exact_object(

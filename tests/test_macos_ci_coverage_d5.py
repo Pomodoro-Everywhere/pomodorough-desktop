@@ -113,6 +113,8 @@ QT_INSTALL_COMMANDS = [
         "libegl1",
         "libgl1",
         "libxkbcommon-x11-0",
+        # R55-D01: the pinned Linux test font.
+        "fonts-dejavu-core",
     ],
 ]
 TEST_STEP_NAMES = [
@@ -410,6 +412,8 @@ def assert_full_suite(model: dict[str, Any], job: dict[str, Any]) -> None:
     assert executable_commands(step) == [shlex.split(FULL_COMMAND)]
     assert step.get("env") == {
         "QT_QPA_PLATFORM": "offscreen",
+        # R55-D01: fontconfig reads the pinned test font on Linux only.
+        "FONTCONFIG_FILE": "${{ github.workspace }}/tests/fonts/dejavu-sans.conf",
         "UV_PYTHON": "${{ matrix.python-version }}",
     }
     evidence = named_step(job, "Retain full pytest evidence")
@@ -795,8 +799,8 @@ def test_macos_runtime_contract_rejects_round_three_mutants(
             id="exclude-windows-314",
         ),
         pytest.param(
-            "            libxkbcommon-x11-0\n",
-            "            libxkbcommon-x11-0\n"
+            "            fonts-dejavu-core\n",
+            "            fonts-dejavu-core\n"
             '          echo "PYTEST_ADDOPTS=-k smoke" >> "$GITHUB_ENV"\n',
             id="persisted-pytest-addopts",
         ),

@@ -27,9 +27,8 @@ class PickerFit:
     title_whole: bool
 
     def holds(self, room: int) -> bool:
-        """Whether the readout keeps its least height above the panel and
-        the picker shows the title without an ellipsis."""
-        return self.height <= room and self.title_whole
+        """Whether the readout keeps its least height above the panel."""
+        return self.height <= room
 
 
 def _items(panel: QFrame) -> list[QLayoutItem]:
@@ -106,9 +105,59 @@ def _wrapped_row_height(panel: QFrame, width: int) -> int:
     return max(heights) + _chrome(panel)[1]
 
 
+def row_size(panel: QFrame, width: int) -> tuple[int, int]:
+    """Least width and height of the label beside the picker in a column
+    this wide, whatever direction the panel has now.
+
+    R55-D01: the panel's own size hints follow its direction, and a panel
+    left stacked by the compact readout asked the round dial's column for
+    more height than the row it gets back there.
+    """
+    least = row_width(panel, preferred=False)
+    return least, max(row_height(panel), _wrapped_row_height(panel, max(width, least)))
+
+
 def stacked_width(panel: QFrame) -> int:
     """Least width of the label above the picker."""
     return max(item.minimumSize().width() for item in _items(panel)) + _chrome(panel)[0]
+
+
+def least_stacked_width(panel: QFrame, room: int, below: int) -> int | None:
+    """Least width under below at which the label may go above the picker.
+
+    R55-D01: at its least width the label wraps onto more lines, so the
+    stacked panel can be too tall for the room where a little more width
+    would fit it. A wider panel is never taller, so the search is a
+    bisection. None when no such width is under below.
+    """
+    low, high = stacked_width(panel), below - 1
+    if low > high or not suits_stacking(panel, high, room):
+        return None
+    while low < high:
+        middle = (low + high) // 2
+        if suits_stacking(panel, middle, room):
+            high = middle
+        else:
+            low = middle + 1
+    return low
+
+
+def whole_title_widths(panel: QFrame, title: str) -> tuple[int, int]:
+    """Least widths at which the picker shows the title whole: with the
+    label above the picker, then with the label beside it at the width
+    the label asks for.
+
+    A picker whose least width already shows the title needs no more than
+    the least widths of either arrangement.
+    """
+    label, picker = _items(panel)
+    least_picker = picker.widget().least_width_showing(title)
+    row = row_width(panel, preferred=False)
+    stacked = max(least_picker + _chrome(panel)[0], stacked_width(panel))
+    if least_picker <= picker.minimumSize().width():
+        return stacked, row
+    beside = label.sizeHint().width() + panel.layout().spacing() + least_picker
+    return stacked, max(beside + _chrome(panel)[0], row)
 
 
 def suits_stacking(panel: QFrame, width: int, room: int) -> bool:
@@ -127,15 +176,24 @@ def fit_under_readout(panel: QFrame, width: int, room: int, title: str) -> Picke
     row asks for and stacking suits the room.
     """
     narrow = width < row_width(panel, preferred=True)
-    stacked = narrow and suits_stacking(panel, width, room)
-    if stacked:
-        height = stacked_height(panel, width)
-        picker_width = width - _chrome(panel)[0]
-    else:
-        height = _wrapped_row_height(panel, width)
-        picker_width = _row_shares(panel, width)[1]
+    if narrow and suits_stacking(panel, width, room):
+        return stacked_fit(panel, width, title)
     picker = _items(panel)[1].widget()
-    return PickerFit(stacked, height, picker.shows_whole(title, picker_width))
+    picker_width = _row_shares(panel, width)[1]
+    return PickerFit(
+        False,
+        _wrapped_row_height(panel, width),
+        picker.shows_whole(title, picker_width),
+    )
+
+
+def stacked_fit(panel: QFrame, width: int, title: str) -> PickerFit:
+    """The label above the picker in a panel this wide, whatever the room."""
+    picker = _items(panel)[1].widget()
+    picker_width = width - _chrome(panel)[0]
+    return PickerFit(
+        True, stacked_height(panel, width), picker.shows_whole(title, picker_width)
+    )
 
 
 def set_stacked(panel: QFrame, stacked: bool) -> None:

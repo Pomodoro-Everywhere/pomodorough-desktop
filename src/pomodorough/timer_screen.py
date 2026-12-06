@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from PySide6.QtCore import QEvent, QMargins, QObject, QTimer, Signal
+from PySide6.QtCore import QEvent, QMargins, QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QBoxLayout,
@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import __version__, task_picker_row
+from . import __version__, task_picker_row, timer_settings_placement
 from .core import (
     ACTIVE_STATUSES,
     PHASES,
@@ -290,7 +290,8 @@ class TimerScreen(QWidget):
         margins = self.content_layout.contentsMargins()
         room = self.width() - margins.left() - margins.right()
         settings = getattr(self, "settings_scroll", None)
-        if settings is not None and not settings.isHidden():
+        # R55-D04: Settings under the timer leave it the whole width.
+        if settings is not None and timer_settings_placement.settings_beside(self):
             room -= settings.minimumWidth() + self.content_layout.spacing()
         if self._landscape:
             room -= dial_side_width + self.left_layout.spacing()
@@ -420,6 +421,7 @@ class TimerScreen(QWidget):
         self.settings_scroll = QScrollArea()
         self.settings_scroll.setWidgetResizable(True)
         self.settings_scroll.setWidget(self.right_panel)
+        self.settings_scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # DSK-04, R55-D02
         self.settings_scroll.setMinimumWidth(0)
         self.settings_scroll.setMaximumWidth(16777215)
         self.content_layout.addWidget(self.settings_scroll, 2)
@@ -522,6 +524,8 @@ class TimerScreen(QWidget):
         # C M3: the settings column takes width from the controls.
         self._bound_controls_width()
         self.dial_form.schedule()
+        # R55-D04: the reflow then puts Settings beside or under the timer.
+        self._schedule_settings_reflow()
 
     def apply_responsive_layout(self, *, landscape: bool, compact: bool) -> None:
         # Landscape: dial left, controls right (vertically centered).
@@ -644,6 +648,10 @@ class TimerScreen(QWidget):
             layout.setDirection(want)
         phase_need = max(base, need_stack) if stack else base
         self._apply_reflow_widths(panel, scroll, max(phase_need, need_content))
+        # R55-D04: placed once the panel's least width is known.
+        if timer_settings_placement.place_settings(self):
+            self._bound_controls_width()
+            self.dial_form.schedule()
 
     def _settings_content_need(self) -> int:
         # R51-D03: phase buttons alone do not size headings, detail, or
@@ -682,18 +690,21 @@ class TimerScreen(QWidget):
         # and frame consume viewport width. The scroll wrapper minimum
         # carries that measured chrome so the viewport still fits the
         # panel minimum instead of opening a horizontal scrollbar.
-        frame = 0
+        # R55-D04: the bar's own width, not the style's scroll bar extent;
+        # the style sheet draws a wider bar, and the panel scrolled
+        # sideways by the difference.
         scroll = getattr(self, "settings_scroll", None)
-        if scroll is not None:
-            try:
-                frame = scroll.frameWidth()
-            except RuntimeError:
-                frame = 0
+        if scroll is None:
+            return 0
         try:
-            extent = self.style().pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent)
+            frame = scroll.frameWidth()
+            transient = scroll.style().styleHint(
+                QStyle.StyleHint.SH_ScrollBar_Transient, None, scroll
+            )
+            bar = 0 if transient else scroll.verticalScrollBar().sizeHint().width()
         except RuntimeError:
-            extent = 0
-        return frame * 2 + max(0, extent)
+            return 0
+        return frame * 2 + bar
 
     def _apply_reflow_widths(self, panel: QFrame, scroll: QScrollArea, need_min: int) -> None:
         extra = self._settings_scroll_extra()

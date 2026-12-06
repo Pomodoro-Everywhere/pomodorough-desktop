@@ -266,6 +266,51 @@ def test_hint_for_label_wraps_the_label_into_the_width_budget(app):
         host.deleteLater()
 
 
+def _cached_hint(app, button: WrappingPushButton, budget: int, focused: bool):
+    """The button's own hint in this budget, cached at rest or with the
+    focus ring: QPushButton measures again after a text change, in the
+    state the button has then."""
+    if focused:
+        button.setFocus()
+    else:
+        button.clearFocus()
+    text = button.text()
+    button.setText("")
+    button.setText(text)
+    button.set_width_budget(budget)
+    app.processEvents()
+    assert button.hasFocus() is focused
+    return button.sizeHint()
+
+
+def test_hint_for_label_holds_the_button_in_either_cached_border(app):
+    # R55-D01: the button wraps its label with the chrome of the hint it
+    # cached. A prediction that wrapped with the focus ring's chrome alone
+    # broke the label onto other lines than a button cached at rest, and
+    # the controls got less width than the button asked for (DejaVu Sans,
+    # ar-XB at 30 pt: 408 px for a Skip button that asked for 424).
+    text = "Start long break now"
+    host, button = _shown_button(app, text)
+    try:
+        host.activateWindow()
+        one_line = button.hint_for_label(text, None)
+        border = one_line.width() - button.sizeHint().width()
+        wrapped_apart = 0
+        for budget in range(one_line.width() // 3, one_line.width()):
+            predicted = button.hint_for_label(text, budget)
+            resting = _cached_hint(app, button, budget, focused=False)
+            focused = _cached_hint(app, button, budget, focused=True)
+            for hint in (resting, focused):
+                assert hint.width() <= predicted.width(), budget
+                assert hint.height() <= predicted.height(), budget
+            wrapped_apart += focused.width() - resting.width() != border
+        # The sweep reaches budgets where the two borders break the label
+        # onto different lines.
+        assert wrapped_apart
+    finally:
+        host.deleteLater()
+
+
 @pytest.mark.parametrize("locale", ["en", "ar-XB"])
 def test_measured_labels_cover_every_label_the_controls_show(app, locale):
     strings = Strings(locale)

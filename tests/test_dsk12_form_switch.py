@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -20,9 +21,10 @@ from PySide6.QtCore import QMargins, QPoint, QRect
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QApplication, QBoxLayout, QWidget
 from test_dsk12_compact_readout import (
+    _assert_chosen_form_serves,
     _assert_stop_sound_on_the_page,
+    _forced_form,
     _readout_side_is_whole,
-    _require_compact_readout,
     _title_cut,
 )
 from test_r2_c_m3_timer_width import _timer_window
@@ -30,7 +32,9 @@ from test_r52_d05_nav_reflow import _process, _scaled_font
 from test_ux_r3_timer_flow import QUIET_STATES, SOUND_STATES, _show_state
 
 from pomodorough import task_picker_row
-from pomodorough.timer_dial_fit import tallest_column_below_leading_rows
+from pomodorough.task_picker_row import PickerFit
+from pomodorough.timer_dial_fit import tallest_column
+from pomodorough.timer_dial_form import CompactArrangement, TimerDialForm
 
 BASE_POINTS = 9.0
 
@@ -61,7 +65,7 @@ def test_default_window_shows_sound_controls_without_a_scroll_range(
         _timer_window(app, tmp_path, "ar-XB", "default") as window,
     ):
         screen = window.timer_screen
-        _require_compact_readout(app, window)
+        assert _assert_chosen_form_serves(app, window)
         _show_state(app, window, SOUND_STATES[label])
         assert screen.controls_scroll.verticalScrollBar().maximum() == 0
         _assert_stop_sound_on_the_page(window)
@@ -100,7 +104,7 @@ def test_narrow_readout_side_stacks_the_picker_label(app, tmp_path, label):
         _timer_window(app, tmp_path, "ar-XB", "default") as window,
     ):
         screen = window.timer_screen
-        _require_compact_readout(app, window)
+        assert _assert_chosen_form_serves(app, window)
         _show_state(app, window, SOUND_STATES[label])
         # Whether the label goes above the picker depends on the font: a
         # font with narrower letters shows the title whole beside the
@@ -118,7 +122,7 @@ def test_readout_side_keeps_the_picker_row_width_while_the_controls_fit(app, tmp
         _timer_window(app, tmp_path, "ar-XB", "minimum") as window,
     ):
         screen = window.timer_screen
-        _require_compact_readout(app, window)
+        assert _assert_chosen_form_serves(app, window)
         _show_state(app, window, SOUND_STATES["idle_sound"])
         assert _title_cut(screen.task_combo) <= 0
         _assert_stop_sound_on_the_page(window)
@@ -130,7 +134,7 @@ def test_round_dial_puts_the_picker_label_back_beside_it(app, tmp_path):
         _timer_window(app, tmp_path, "ar-XB", "default") as window,
     ):
         screen = window.timer_screen
-        _require_compact_readout(app, window)
+        assert _assert_chosen_form_serves(app, window)
         _show_state(app, window, SOUND_STATES["idle_sound"])
         if not _stacked(screen):
             # A font with narrower letters keeps the label beside the
@@ -142,33 +146,65 @@ def test_round_dial_puts_the_picker_label_back_beside_it(app, tmp_path):
         assert not _stacked(screen)
 
 
-def test_minimum_window_at_three_times_the_font_keeps_the_round_dial(app, tmp_path):
+def _stop_sound_below_the_fold(window) -> int:
+    """How far Stop Sound reaches below the viewport after the scroll."""
+    scroll = window.timer_screen.controls_scroll
+    stop = _in_viewport(window.timer_screen.stop_sound_button, scroll)
+    return max(0, stop.bottom() - scroll.viewport().rect().bottom())
+
+
+def _button_heights_to_stop_sound(window) -> dict[int, int]:
+    """The height of each shown button from the top of the controls down
+    to Stop Sound, keyed by the button."""
+    screen = window.timer_screen
+    scroll = screen.controls_scroll
+    stop_top = _in_viewport(screen.stop_sound_button, scroll).top()
+    buttons = (
+        screen.primary_button,
+        screen.finish_button,
+        screen.cancel_button,
+        screen.skip_button,
+        screen.stop_sound_button,
+    )
+    return {
+        id(button): button.height()
+        for button in buttons
+        if button.isVisible() and _in_viewport(button, scroll).top() <= stop_top
+    }
+
+
+def _label_growth(chosen: dict[int, int], other: dict[int, int]) -> int:
+    """How much taller the chosen form's buttons above Stop Sound wrap
+    their labels than the same buttons beside the other form."""
+    return sum(
+        max(0, height - other.get(button, height)) for button, height in chosen.items()
+    )
+
+
+def test_minimum_window_at_three_times_the_font_keeps_stop_sound_as_high(app, tmp_path):
     # Low C: both forms scroll here. The compact readout's column was
     # taller than the round dial's below the task picker, so the swap
-    # moved Stop Sound further below the fold.
+    # moved Stop Sound further below the fold. Which form serves depends
+    # on the font (R55-D01). Where Stop Sound stays below the fold in both
+    # forms, the forms are compared with the same labels, so the chosen
+    # form's arrangement never puts Stop Sound lower: only its narrower
+    # button budget may wrap a label taller.
     with (
         _scaled_font(app, BASE_POINTS * 3),
         _timer_window(app, tmp_path, "ar-XB", "minimum") as window,
     ):
+        compact = _assert_chosen_form_serves(app, window)
         _show_state(app, window, SOUND_STATES["running_sound"])
-        screen = window.timer_screen
-        if _compact_column_is_shorter(screen):
-            pytest.skip("the host font makes the compact readout's column shorter")
-        assert not screen.clock.compact_readout
-
-
-def _compact_column_is_shorter(screen) -> bool:
-    """Whether the controls column beside the compact readout is shorter
-    than the round dial's below the task picker, as the form measures them.
-
-    Both heights follow the host font's line height and letter widths. A
-    shorter compact column brings Stop Sound higher, so the swap is right.
-    """
-    form = screen.dial_form
-    page = screen.left_layout.geometry().size()
-    _room, compact_column = form._compact_fit(page, form.compact_side_width())
-    round_dial = form._round_dial_column(page)
-    return compact_column < tallest_column_below_leading_rows(*round_dial)
+        assert window.timer_screen.controls_scroll.verticalScrollBar().maximum() > 0
+        chosen = _stop_sound_below_the_fold(window)
+        chosen_heights = _button_heights_to_stop_sound(window)
+        with _forced_form(app, window, not compact):
+            _show_state(app, window, SOUND_STATES["running_sound"])
+            other = _stop_sound_below_the_fold(window)
+            other_heights = _button_heights_to_stop_sound(window)
+        assert other > 0, (compact, chosen, other)
+        growth = _label_growth(chosen_heights, other_heights)
+        assert chosen <= other + growth, (compact, chosen, other, growth)
 
 
 def test_scroll_brings_stop_sound_as_far_as_the_primary_allows(app, tmp_path):
@@ -178,11 +214,13 @@ def test_scroll_brings_stop_sound_as_far_as_the_primary_allows(app, tmp_path):
     with (
         _scaled_font(app, BASE_POINTS * 2),
         _timer_window(app, tmp_path, "ar-XB", "minimum") as window,
+        # The page chooses the form by the font (R55-D01); the scroll
+        # beside the round dial is tested with the round dial forced.
+        _forced_form(app, window, False),
     ):
         screen = window.timer_screen
         _show_state(app, window, SOUND_STATES["running_sound"])
         scroll = screen.controls_scroll
-        assert not screen.clock.compact_readout
         assert scroll.verticalScrollBar().maximum() > 0
         viewport = scroll.viewport().rect()
         primary = _in_viewport(screen.primary_button, scroll)
@@ -202,11 +240,13 @@ def test_scroll_goes_back_to_the_picker_when_stop_sound_hides(
     with (
         _scaled_font(app, BASE_POINTS * 2),
         _timer_window(app, tmp_path, "ar-XB", "minimum") as window,
+        # The page chooses the form by the font (R55-D01); the scroll
+        # beside the round dial is tested with the round dial forced.
+        _forced_form(app, window, False),
     ):
         screen = window.timer_screen
         scroll = screen.controls_scroll
         _show_state(app, window, SOUND_STATES[sound])
-        assert not screen.clock.compact_readout
         assert scroll.verticalScrollBar().value() > 0
         _show_state(app, window, QUIET_STATES[quiet])
         viewport = scroll.viewport().rect()
@@ -226,6 +266,9 @@ def test_scroll_back_to_the_picker_ends_with_the_relayout(app, tmp_path):
     with (
         _scaled_font(app, BASE_POINTS * 2),
         _timer_window(app, tmp_path, "ar-XB", "minimum") as window,
+        # The page chooses the form by the font (R55-D01); the scroll
+        # beside the round dial is tested with the round dial forced.
+        _forced_form(app, window, False),
     ):
         screen = window.timer_screen
         bar = screen.controls_scroll.verticalScrollBar()
@@ -240,22 +283,38 @@ def test_scroll_back_to_the_picker_ends_with_the_relayout(app, tmp_path):
 def test_default_window_at_two_and_a_half_times_the_font_keeps_the_title_whole(
     app, tmp_path
 ):
-    # Note H: both picker forms scroll here. The row width still keeps the
-    # compact readout ahead of the round dial and costs Stop Sound only a
-    # few pixels, so the title gets the width.
+    # Note H: both picker forms scroll here. The compact readout still
+    # keeps Stop Sound higher than the round dial, and the title gets the
+    # width it needs unless that would push Stop Sound further down.
     with (
         _scaled_font(app, BASE_POINTS * 2.5),
         _timer_window(app, tmp_path, "ar-XB", "default") as window,
     ):
         screen = window.timer_screen
-        _require_compact_readout(app, window)
+        assert _assert_chosen_form_serves(app, window)
         _show_state(app, window, SOUND_STATES["completed_sound"])
         assert screen.controls_scroll.verticalScrollBar().maximum() > 0
-        panel = screen.task_selector_panel
-        assert panel.width() >= task_picker_row.row_width(panel, preferred=False)
-        # With the label above it the picker has the side's whole width;
-        # a title wider than that at the host font has no more to get.
-        assert _title_cut(screen.task_combo) <= 0 or _stacked(screen)
+        form = screen.dial_form
+        page = screen.left_layout.geometry().size()
+        chosen = form._compact_arrangement(page)
+        assert chosen.side == screen.dial_side_width_for(True)
+        assert chosen.picker.title_whole == (_title_cut(screen.task_combo) <= 0)
+        if chosen.picker.title_whole:
+            return
+        # R55-D01: a font with wider letters cuts the title at every side
+        # that keeps Stop Sound as high; no such side shows it whole.
+        round_dial = form._round_dial_column(page)
+        arrangements = [
+            *form._arrangements(page, round_dial),
+            *form._title_stacks(page, round_dial),
+        ]
+        assert not [
+            arrangement
+            for arrangement in arrangements
+            if arrangement.serves_page
+            and arrangement.picker.title_whole
+            and arrangement.column <= chosen.column
+        ]
 
 
 def test_default_window_at_three_times_the_font_stacks_the_label_for_stop_sound(
@@ -269,54 +328,93 @@ def test_default_window_at_three_times_the_font_stacks_the_label_for_stop_sound(
         _timer_window(app, tmp_path, "ar-XB", "default") as window,
     ):
         screen = window.timer_screen
-        _require_compact_readout(app, window)
+        assert _assert_chosen_form_serves(app, window)
         _show_state(app, window, SOUND_STATES["completed_sound"])
         assert _stacked(screen)
 
 
+def _arrangement(side: int, column: int, **terms: bool) -> CompactArrangement:
+    """A compact page with these measurements; terms left out are False,
+    except serves_page."""
+    return CompactArrangement(
+        side=side,
+        room=0,
+        column=column,
+        picker=PickerFit(
+            stacked=terms.get("stacked", False),
+            height=0,
+            title_whole=terms.get("title_whole", False),
+        ),
+        controls_in_view=terms.get("in_view", False),
+        stop_sound_shows=terms.get("stop", False),
+        readout_holds=terms.get("holds", False),
+        serves_page=terms.get("serves", True),
+    )
+
+
+ROW = 0
+STACKED = 1
+# A column taller than any line of text, in pixels.
+FAR = 10_000
+
+
+# size-exception: the case matrix of the side choice, one row per rank
+# term and its tie; split, the order of the terms would no longer read
+# from top to bottom.
+# fmt: off
 @pytest.mark.parametrize(
-    ("fitting", "row_beats_round_dial", "expected"),
+    ("row", "stacked", "expected"),
     [
-        ({"row", "stacked"}, False, "row"),
-        ({"stacked"}, True, "stacked"),
-        (set(), True, "row"),
-        (set(), False, "stacked"),
+        # Lows B and C, note H: the title keeps the row width while the
+        # controls fit with it, and on every tie.
+        ({"in_view": True, "title_whole": True}, {"in_view": True, "title_whole": True}, ROW),
+        ({}, {}, ROW),
+        # Stop Sound wins when only the stacked label fits the controls.
+        ({"stop": True, "title_whole": True}, {"in_view": True}, STACKED),
+        ({"title_whole": True, "holds": True}, {"stop": True}, STACKED),
+        # R55-D01: where Stop Sound stays cut, a column shorter by more
+        # than a line comes before the side and the title.
+        ({"column": FAR, "holds": True, "title_whole": True}, {"column": 1}, STACKED),
+        ({"column": 1}, {"column": FAR, "holds": True, "title_whole": True}, ROW),
+        # Within a line, the whole title comes first, then the shorter
+        # column before the readout's height.
+        ({"column": 2, "title_whole": True}, {"column": 1, "holds": True}, ROW),
+        ({"column": 1, "holds": True}, {"column": 2, "title_whole": True}, STACKED),
+        ({"column": 2, "holds": True}, {"column": 1}, STACKED),
+        ({"column": 1}, {"column": 2, "holds": True}, ROW),
+        # Where Stop Sound shows, the column no longer counts.
+        ({"stop": True, "column": FAR, "holds": True}, {"stop": True, "column": 1}, ROW),
+        ({"stop": True, "column": 1}, {"stop": True, "column": FAR, "holds": True}, STACKED),
+        # R55-D01: a whole title comes before a readout of least height,
+        # and the readout's height still picks among equal titles.
+        ({"holds": True}, {"title_whole": True}, STACKED),
+        ({"title_whole": True}, {"title_whole": True, "holds": True}, STACKED),
+        ({}, {"holds": True}, STACKED),
+        ({}, {"title_whole": True}, STACKED),
+        # A side that does not serve the page never wins.
+        ({"in_view": True, "serves": False}, {}, STACKED),
+        ({"serves": False}, {"serves": False}, None),
     ],
 )
-def test_readout_side_width_choice(
-    app, tmp_path, monkeypatch, fitting, row_beats_round_dial, expected
-):
-    # Lows B and C, note H: the title keeps the row width while the
-    # controls fit with it. Stop Sound wins when only the stacked label
-    # fits them. When both scroll, the row width wins only while the
-    # compact readout still beats the round dial with it.
+# fmt: on
+def test_readout_side_width_choice(app, tmp_path, row, stacked, expected):
     with (
         _scaled_font(app, BASE_POINTS * 2.5),
         _timer_window(app, tmp_path, "ar-XB", "default") as window,
     ):
-        screen = window.timer_screen
-        _show_state(app, window, SOUND_STATES["completed_sound"])
-        panel = screen.task_selector_panel
-        readout = screen.clock.readout_minimum().width()
-        widths = {
-            "row": max(readout, task_picker_row.row_width(panel, preferred=False)),
-            "stacked": max(readout, task_picker_row.stacked_width(panel)),
-        }
-        assert widths["stacked"] < widths["row"]
-        page = screen.left_layout.geometry().size()
-        room = screen.room_below_readout(page.height())
-        assert task_picker_row.suits_stacking(panel, widths["stacked"], room)
-        fitting_widths = {widths[name] for name in fitting}
-        form = screen.dial_form
-
-        def fit(page, side):
-            return 0, page.height() + (0 if side in fitting_widths else 1)
-
-        monkeypatch.setattr(form, "_compact_fit", fit)
-        monkeypatch.setattr(
-            form, "_compact_beats_round_dial", lambda page, side: row_beats_round_dial
-        )
-        assert form.compact_side_width() == widths[expected]
+        form = window.timer_screen.dial_form
+        page = window.timer_screen.left_layout.geometry().size()
+        assert tallest_column(*form._round_dial_column(page)) > page.height()
+        candidates = [
+            _arrangement(side, terms.pop("column", 0), **terms)
+            for side, terms in ((ROW, dict(row)), (STACKED, dict(stacked)))
+        ]
+        with (
+            patch.object(TimerDialForm, "_arrangements", lambda *_: candidates),
+            patch.object(TimerDialForm, "_title_stacks", lambda *_: []),
+        ):
+            chosen = form._compact_arrangement(page)
+        assert (None if chosen is None else chosen.side) == expected
 
 
 @pytest.mark.parametrize(

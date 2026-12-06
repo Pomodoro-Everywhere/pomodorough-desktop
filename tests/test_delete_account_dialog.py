@@ -207,25 +207,24 @@ def _narrower_screen(app, tmp_path, locale, scale) -> QRect:
 
     Measured on the real dialog, so the case does not depend on the font the
     platform gives the tests. The height is the height the dialog opens with.
-    The width is the widest from halfway down at which the text needs more
-    height: with some fonts the halfway width still keeps every line. A
+    The width sits midway in the range where the text needs more height than
+    that; the button row sets the minimum, so the midpoint of the whole range
+    can already fit the text (R55-D03: the ar-XB Cancel label is wider). A
     font whose text keeps its lines down to the minimum width has no such
     screen, and the case does not apply.
     """
     with _delete_dialog(app, tmp_path, locale, scale) as view:
         frame = view.frameGeometry().size() - view.size()
-        halfway = (view.sizeHint().width() + view.minimumWidth()) // 2
         layout = view.layout()
-        width = next(
-            (
-                width
-                for width in range(halfway, view.minimumWidth() - 1, -1)
-                if layout.totalHeightForWidth(width) > view.height()
-            ),
-            None,
-        )
-        if width is None:
+        taller = [
+            width
+            for width in range(view.minimumWidth(), view.sizeHint().width())
+            if layout.totalHeightForWidth(width) > view.height()
+        ]
+        if not taller:
             pytest.skip("the host font keeps every line down to the minimum width")
+        width = (taller[0] + taller[-1]) // 2
+        assert layout.totalHeightForWidth(width) > view.height()
         return QRect(0, 0, width + frame.width(), view.frameGeometry().height())
 
 

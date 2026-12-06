@@ -826,18 +826,15 @@ class MainWindowDurationTests(unittest.TestCase):
             ("merge", "Conflicts or rejected changes are possible"),
         ):
             with self.subTest(strategy=strategy):
-                with patch.object(
-                    QMessageBox,
-                    "warning",
-                    return_value=QMessageBox.StandardButton.Yes,
-                ) as warning:
+                with patch(
+                    "pomodorough.account_resolution_controller."
+                    "confirm_destructive_action",
+                    return_value=True,
+                ) as confirm:
                     self.assertTrue(
                         self.window._confirm_history_resolution(strategy)
                     )
-                self.assertIn(expected, warning.call_args.args[2])
-                self.assertEqual(
-                    warning.call_args.args[4], QMessageBox.StandardButton.Cancel
-                )
+                self.assertIn(expected, confirm.call_args.kwargs["detail"])
 
     def test_conflict_discards_stale_request_and_repreviews_without_data_loss(
         self,

@@ -64,3 +64,16 @@ class TaskPicker(ElidingComboBox):
         option.rect = QRect(0, 0, width, self.sizeHint().height())
         room = self.text_field(option).width()
         return self.fontMetrics().horizontalAdvance(title) <= room
+
+    def least_width_showing(self, title: str) -> int:
+        """Least picker width that shows the title without an ellipsis.
+
+        The style takes the frame and the arrow from the picker's width at
+        a fixed amount, so the field is that much narrower at any width.
+        """
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        hint = self.sizeHint()
+        option.rect = QRect(0, 0, hint.width(), hint.height())
+        frame = hint.width() - self.text_field(option).width()
+        return self.fontMetrics().horizontalAdvance(title) + frame

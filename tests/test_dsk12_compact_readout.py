@@ -7,9 +7,9 @@ the Timer screen now shows a compact readout when the controls beside the
 round dial do not fit the page.
 
 Every expectation is measured from the widgets; no pixel constant is used.
-The host font decides how much the readout's side holds at one scale, so a
-case that needs the compact readout measures first whether its page can
-hold it (R55-D01).
+The font decides how much the readout's side holds at one scale. A case
+never skips for it (R55-D01): it checks that the page chose one form and
+that the form loses nothing the other form, forced, shows.
 """
 
 from __future__ import annotations
@@ -39,9 +39,11 @@ from pomodorough.timer_view import ClockWidget
 BASE_POINTS = 9.0
 LOCALES = ("en", "ar-XB")
 ALL_STATES = {**QUIET_STATES, **SOUND_STATES}
-# Font steps, largest first, tried by a case that needs the compact readout
-# and no exact font size.
-COMPACT_READOUT_SCALES = (2.0, 1.75, 1.5)
+# Twice the base font shows the compact readout in the default window with
+# every font measured for R55-D01: the macOS system font, Helvetica Neue,
+# Verdana, Avenir Next, Noto Sans, DejaVu Sans, Nimbus Sans and Liberation
+# Sans.
+COMPACT_READOUT_SCALE = 2.0
 
 
 @pytest.fixture(scope="module")
@@ -73,64 +75,99 @@ def _title_cut(combo) -> int:
 
 
 def _readout_side_is_whole(screen) -> bool:
-    """The compact readout keeps its least height and the title is whole."""
+    """The title is whole, and the compact readout lacks no more than one
+    line of text of its least height (R55-D01: the readout scales down
+    before the title is cut)."""
     clock = screen.clock
-    return (
-        clock.height() >= clock.readout_minimum().height()
-        and _title_cut(screen.task_combo) <= 0
+    lack = clock.readout_minimum().height() - clock.height()
+    return lack <= screen.fontMetrics().height() and _title_cut(screen.task_combo) <= 0
+
+
+def _is_whole(widget: QWidget) -> bool:
+    """Shown and painted in full, after any scroll toward it."""
+    return widget.isVisible() and widget.visibleRegion().boundingRect() == widget.rect()
+
+
+def _forced_arrangement(form: TimerDialForm, page: QSize, compact: bool):
+    """The arrangement compact_side_width picks, or None for the round dial."""
+    if not compact:
+        return None
+    round_dial = form._round_dial_column(page)
+    return form._best_arrangement(
+        page, round_dial, form._arrangements(page, round_dial)
     )
 
 
-def _page_would_hold_the_compact_readout(app, window) -> bool:
-    """Lay the page out with the compact readout whatever the fit says.
+@contextmanager
+def _forced_form(app, window, compact: bool) -> Iterator[None]:
+    """Show one form of the dial whatever the page chooses.
 
-    The form settles once, as it does for the window and the font, and the
-    sound states then come without a new choice. The page holds the
-    compact readout when, in every sound state, the readout keeps its
-    least height, the picker shows its title whole and the controls do not
-    scroll. The round dial comes back afterwards.
+    The form settles once inside, and states shown inside keep it. The
+    page's own choice comes back with the next settle, which the caller
+    starts with _settle.
+    """
+
+    def arrangement(form, page):
+        return _forced_arrangement(form, page, compact)
+
+    with patch.object(TimerDialForm, "_compact_arrangement", arrangement):
+        _settle(app, window)
+        assert window.timer_screen.clock.compact_readout == compact
+        yield
+
+
+def _settle(app, window) -> None:
+    window.timer_screen.dial_form.settle()
+    _process(app, 12)
+
+
+def _whole_in_sound_states(app, window) -> dict[str, tuple[bool, bool]]:
+    """Per sound state: whether Stop Sound and the task picker are whole.
+
+    The primary action is whole in every state.
     """
     screen = window.timer_screen
-    bar = screen.controls_scroll.verticalScrollBar()
-    held = True
-    with patch.object(TimerDialForm, "compact_readout_suits", return_value=True):
-        screen.dial_form.settle()
-        _process(app, 12)
-        for state in SOUND_STATES.values():
-            _show_state(app, window, state)
-            held = held and _readout_side_is_whole(screen) and bar.maximum() == 0
-    screen.dial_form.settle()
-    _process(app, 12)
-    return held
+    whole = {}
+    for label, state in SOUND_STATES.items():
+        _show_state(app, window, state)
+        _assert_whole(screen.primary_button, window)
+        whole[label] = (
+            _is_whole(screen.stop_sound_button),
+            _is_whole(screen.task_combo),
+        )
+    return whole
 
 
-def _require_compact_readout(app, window) -> None:
-    """Skip a case whose page cannot hold the compact readout at the host font.
+def _assert_chosen_form_serves(app, window) -> bool:
+    """R55-D01: the page chooses one form, and that form loses nothing the
+    other form shows.
 
-    A font with a taller line or wider letters leaves the readout's side
-    less room at the same scale, and the round dial stays. The round dial
-    is a failure when the page would hold the compact readout.
+    The form shown is the page's choice. In every sound state the primary
+    action is whole, and Stop Sound is whole wherever the other form,
+    forced, shows it whole. The picker is not compared: at an equal Stop
+    Sound the compact readout keeps the picker in view, and a font with
+    wide letters can still cut its title there (FIX-REPORT open doubts).
+    Returns whether the compact readout shows.
     """
-    if window.timer_screen.clock.compact_readout:
-        return
-    assert not _page_would_hold_the_compact_readout(app, window)
-    pytest.skip("the host font leaves this page no room for the compact readout")
+    screen = window.timer_screen
+    compact = screen.clock.compact_readout
+    page = screen.left_layout.geometry().size()
+    assert compact == screen.dial_form.compact_readout_suits(page)
+    chosen = _whole_in_sound_states(app, window)
+    with _forced_form(app, window, not compact):
+        other = _whole_in_sound_states(app, window)
+    _settle(app, window)
+    assert screen.clock.compact_readout == compact
+    for label in SOUND_STATES:
+        assert chosen[label][0] or not other[label][0], (label, chosen, other)
+    return compact
 
 
-@contextmanager
-def _font_showing_the_compact_readout(app, window) -> Iterator[None]:
-    """Grow the font in the window to the largest step that shows the
-    compact readout. The step depends on the host font."""
-    for scale in COMPACT_READOUT_SCALES:
-        with _scaled_font(app, BASE_POINTS * scale):
-            _process(app, 12)
-            if window.timer_screen.clock.compact_readout:
-                yield
-                return
-    with _scaled_font(app, BASE_POINTS * COMPACT_READOUT_SCALES[0]):
-        _process(app, 12)
-        _require_compact_readout(app, window)
-        yield
+def _assert_controls_whole(app, window) -> None:
+    """The page's form shows the primary action and Stop Sound whole in
+    every sound state, scrolled to as the controls scroll."""
+    for label, (stop, _picker) in _whole_in_sound_states(app, window).items():
+        assert stop, label
 
 
 def _tab_stops(window) -> list[QWidget]:
@@ -163,40 +200,26 @@ def _timer_stops(window) -> list[str]:
     return order
 
 
-@pytest.mark.parametrize("state", sorted(SOUND_STATES))
+@pytest.mark.parametrize(
+    ("size", "scale"),
+    [
+        *(("default", scale) for scale in (1.0, 1.5, 2.0)),
+        *(("minimum", scale) for scale in (1.0, 1.5)),
+    ],
+)
 @pytest.mark.parametrize("locale", LOCALES)
-@pytest.mark.parametrize("scale", [1.0, 1.5, 2.0])
-def test_stop_sound_stays_on_the_page_at_the_default_window(
-    app, tmp_path, scale, locale, state
+def test_stop_sound_stays_whole_in_the_form_the_page_chooses(
+    app, tmp_path, size, scale, locale
 ):
+    # R55-D01: these pages show Stop Sound whole in every sound state with
+    # every font measured, scrolled to where the controls scroll. The
+    # page's form must keep it so and lose nothing the other form shows.
     with (
         _scaled_font(app, BASE_POINTS * scale),
-        _timer_window(app, tmp_path, locale, "default") as window,
+        _timer_window(app, tmp_path, locale, size) as window,
     ):
-        _show_state(app, window, SOUND_STATES[state])
-        if window.timer_screen.controls_scroll.verticalScrollBar().maximum() > 0:
-            # The controls scroll: only a page that cannot hold the compact
-            # readout may keep the round dial.
-            _require_compact_readout(app, window)
-        _assert_stop_sound_on_the_page(window)
-
-
-@pytest.mark.parametrize("state", sorted(SOUND_STATES))
-@pytest.mark.parametrize("locale", LOCALES)
-@pytest.mark.parametrize("scale", [1.0, 1.5])
-def test_stop_sound_stays_on_the_page_at_the_minimum_window(
-    app, tmp_path, scale, locale, state
-):
-    with (
-        _scaled_font(app, BASE_POINTS * scale),
-        _timer_window(app, tmp_path, locale, "minimum") as window,
-    ):
-        _show_state(app, window, SOUND_STATES[state])
-        if window.timer_screen.controls_scroll.verticalScrollBar().maximum() > 0:
-            # The controls scroll: only a page that cannot hold the compact
-            # readout may keep the round dial.
-            _require_compact_readout(app, window)
-        _assert_stop_sound_on_the_page(window)
+        _assert_chosen_form_serves(app, window)
+        _assert_controls_whole(app, window)
 
 
 @pytest.mark.parametrize("locale", LOCALES)
@@ -228,7 +251,7 @@ def test_large_font_shows_the_compact_readout_in_every_state(
         _timer_window(app, tmp_path, locale, "default") as window,
     ):
         screen = window.timer_screen
-        _require_compact_readout(app, window)
+        assert _assert_chosen_form_serves(app, window)
         for label, state in ALL_STATES.items():
             _show_state(app, window, state)
             assert screen.clock.compact_readout, label
@@ -246,7 +269,9 @@ def test_round_dial_returns_when_the_font_goes_back(app, tmp_path, locale):
         screen = window.timer_screen
         _show_state(app, window, SOUND_STATES["running_sound"])
         round_size = screen.clock.size()
-        with _font_showing_the_compact_readout(app, window):
+        with _scaled_font(app, BASE_POINTS * COMPACT_READOUT_SCALE):
+            _process(app, 12)
+            assert window.timer_screen.clock.compact_readout
             assert screen.readout_layout.indexOf(screen.task_selector_panel) >= 0
         _process(app, 12)
         assert not screen.clock.compact_readout
@@ -270,7 +295,9 @@ def test_compact_readout_keeps_the_dial_name_and_description(app, tmp_path, loca
         _show_state(app, window, SOUND_STATES["running_sound"])
         name, description = clock.accessibleName(), clock.accessibleDescription()
         assert name and description
-        with _font_showing_the_compact_readout(app, window):
+        with _scaled_font(app, BASE_POINTS * COMPACT_READOUT_SCALE):
+            _process(app, 12)
+            assert window.timer_screen.clock.compact_readout
             assert clock.accessibleName() == name
             assert clock.accessibleDescription() == description
             assert clock.focusPolicy() == Qt.FocusPolicy.StrongFocus
@@ -285,7 +312,9 @@ def test_compact_readout_keeps_the_tab_order(app, tmp_path, locale):
     ):
         _show_state(app, window, SOUND_STATES["running_sound"])
         assert _timer_stops(window) == expected
-        with _font_showing_the_compact_readout(app, window):
+        with _scaled_font(app, BASE_POINTS * COMPACT_READOUT_SCALE):
+            _process(app, 12)
+            assert window.timer_screen.clock.compact_readout
             assert _timer_stops(window) == expected
         _process(app, 12)
         assert _timer_stops(window) == expected
@@ -297,9 +326,9 @@ def test_compact_readout_keeps_the_tab_order(app, tmp_path, locale):
         *(("default", scale, locale) for scale in (1.5, 2.0) for locale in LOCALES),
         *(("minimum", 1.5, locale) for locale in LOCALES),
         ("minimum", 2.0, "en"),
-        # At twice the font the pseudo-locale's controls fit beside the
-        # readout only with the picker's label stacked, which would take the
-        # readout's least height; the round dial stays (Low C).
+        # R55-D01: the stacked picker that shows the title whole here is a
+        # few pixels wider than the row's least width. With Noto Sans the
+        # side stopped at the row and cut the title.
         ("minimum", 1.75, "ar-XB"),
     ],
 )
@@ -313,8 +342,8 @@ def test_readout_side_holds_the_readout_and_the_picker(
         _timer_window(app, tmp_path, locale, size) as window,
     ):
         screen = window.timer_screen
+        assert _assert_chosen_form_serves(app, window)
         _show_state(app, window, SOUND_STATES["running_sound"])
-        _require_compact_readout(app, window)
         side = screen.dial_side_width_for(True)
         assert side >= screen.task_selector_panel.minimumSizeHint().width()
         assert side >= screen.clock.readout_minimum().width()

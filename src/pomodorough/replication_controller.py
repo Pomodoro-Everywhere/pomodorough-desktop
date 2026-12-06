@@ -420,6 +420,7 @@ class ReplicationController:
             title=context.strings.text("network.leave_title"),
             detail=context.strings.text("network.leave_detail"),
             action=context.strings.text("network.leave_confirm"),
+            cancel=context.strings.text("dialog.cancel"),
         )
         if not confirmed or self._context().closed:
             return done()

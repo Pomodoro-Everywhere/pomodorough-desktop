@@ -68,6 +68,7 @@ class DeleteAccountDialog(QDialog):
             delete_button, QDialogButtonBox.ButtonRole.DestructiveRole
         )
         cancel = self.buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
+        cancel.setText(strings.text("dialog.cancel"))
         # Enter belongs to the field: it submits the typed word or explains
         # the mismatch. No button may take it as the dialog default.
         for button in (delete_button, cancel):

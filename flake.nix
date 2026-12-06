@@ -35,7 +35,7 @@
         {
           default = pkgs.python3.pkgs.buildPythonApplication {
             pname = "pomodorough-linux";
-            version = "0.57.2";
+            version = "0.58.0";
             pyproject = true;
             src = pkgs.lib.fileset.toSource {
               root = ./.;
