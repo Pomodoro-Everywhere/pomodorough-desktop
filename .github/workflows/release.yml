@@ -284,7 +284,7 @@ jobs:
           # R55-D01: the layout tests measure text in the pinned test font.
           # Fontconfig reads this file on Linux only.
           export FONTCONFIG_FILE="$PWD/tests/fonts/dejavu-sans.conf"
-          POMODOROUGH_SENTRY_DISABLE=1 QT_QPA_PLATFORM=offscreen .release-wheel/bin/python -m pytest tests -v -n auto --dist loadfile
+          POMODOROUGH_SENTRY_DISABLE=1 QT_QPA_PLATFORM=offscreen .release-wheel/bin/python -m pytest tests -v -n auto --dist worksteal
           # shellcheck disable=SC2016 # The child shell expands its own provider environment.
           POMODOROUGH_SCREENSHOT="$PWD/.release-wheel-smoke.png" \
             QT_QPA_PLATFORM=offscreen \
@@ -349,7 +349,7 @@ jobs:
           # R55-D01: the layout tests measure text in the pinned test font.
           # Fontconfig reads this file on Linux only.
           export FONTCONFIG_FILE="$PWD/tests/fonts/dejavu-sans.conf"
-          POMODOROUGH_SENTRY_DISABLE=1 QT_QPA_PLATFORM=offscreen .release-sdist/bin/python -m pytest tests -v -n auto --dist loadfile
+          POMODOROUGH_SENTRY_DISABLE=1 QT_QPA_PLATFORM=offscreen .release-sdist/bin/python -m pytest tests -v -n auto --dist worksteal
           # shellcheck disable=SC2016 # The child shell expands its own provider environment.
           POMODOROUGH_SCREENSHOT="$PWD/.release-sdist-smoke.png" \
             QT_QPA_PLATFORM=offscreen \

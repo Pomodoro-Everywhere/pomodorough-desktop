@@ -139,7 +139,7 @@ jobs:
           # documents no text font. Fontconfig reads this file on Linux only.
           FONTCONFIG_FILE: ${{ runner.os == 'Linux' && format('{0}/tests/fonts/dejavu-sans.conf', github.workspace) || '' }}
           UV_PYTHON: ${{ matrix.python-version }}
-        run: uv run --frozen --with pytest==9.1.1 --with pytest-xdist==3.8.0 python -m pytest tests -v -n auto --dist loadfile --junitxml=pytest-results.xml
+        run: uv run --frozen --with pytest==9.1.1 --with pytest-xdist==3.8.0 python -m pytest tests -v -n auto --dist worksteal --junitxml=pytest-results.xml
 
       - name: Retain full pytest evidence
         if: always()

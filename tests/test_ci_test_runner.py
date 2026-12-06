@@ -17,7 +17,7 @@ import pytest
 ROOT = Path(__file__).parents[1]
 PYTEST_PIN = "pytest==9.1.1"
 XDIST_PIN = "pytest-xdist==3.8.0"
-XDIST_ARGS = ["-n", "auto", "--dist", "loadfile"]
+XDIST_ARGS = ["-n", "auto", "--dist", "worksteal"]
 UV_PIN = "uv==0.12.5"
 UV_RUN_PREFIX = ["uv", "run", "--frozen", "--with", PYTEST_PIN, "--with", XDIST_PIN]
 CI_TEST_COMMAND = [
