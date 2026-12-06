@@ -8,7 +8,10 @@ from typing import Any
 import pytest
 
 WORKFLOW = Path(__file__).parents[1] / ".github" / "workflows" / "ci.yml"
-FULL_COMMAND = "uv run --frozen --with pytest==9.1.1 python -m pytest tests -v --junitxml=pytest-results.xml"
+FULL_COMMAND = (
+    "uv run --frozen --with pytest==9.1.1 --with pytest-xdist==3.8.0 "
+    "python -m pytest tests -v -n auto --dist loadfile --junitxml=pytest-results.xml"
+)
 UPLOAD_ACTION = "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"
 CHECKOUT_ACTION = "actions/checkout@11d5960a326750d5838078e36cf38b85af677262"
 SETUP_ACTION = "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065"
@@ -53,7 +56,7 @@ ENTRYPOINT_COMMANDS = [
     ["pomodorough-tui", "--help"],
 ]
 INSTALL_COMMANDS = [
-    ["python", "-m", "pip", "install", ".", "pytest==9.1.1"],
+    ["python", "-m", "pip", "install", ".", "pytest==9.1.1", "pytest-xdist==3.8.0"],
     [
         "python",
         "-m",

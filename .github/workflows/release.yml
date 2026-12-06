@@ -271,7 +271,7 @@ jobs:
           POMODOROUGH_SENTRY_DISABLE: "1"
         run: |
           python -m venv .release-wheel
-          .release-wheel/bin/python -m pip install dist/*.whl pytest==9.1.1
+          .release-wheel/bin/python -m pip install dist/*.whl pytest==9.1.1 pytest-xdist==3.8.0
           .release-wheel/bin/python -m pip check
           QT_QPA_PLATFORM=offscreen \
             .release-wheel/bin/python -m pomodorough.oauth_artifact_verifier --self-test
@@ -284,7 +284,7 @@ jobs:
           # R55-D01: the layout tests measure text in the pinned test font.
           # Fontconfig reads this file on Linux only.
           export FONTCONFIG_FILE="$PWD/tests/fonts/dejavu-sans.conf"
-          POMODOROUGH_SENTRY_DISABLE=1 QT_QPA_PLATFORM=offscreen .release-wheel/bin/python -m pytest tests -v
+          POMODOROUGH_SENTRY_DISABLE=1 QT_QPA_PLATFORM=offscreen .release-wheel/bin/python -m pytest tests -v -n auto --dist loadfile
           # shellcheck disable=SC2016 # The child shell expands its own provider environment.
           POMODOROUGH_SCREENSHOT="$PWD/.release-wheel-smoke.png" \
             QT_QPA_PLATFORM=offscreen \
@@ -336,7 +336,7 @@ jobs:
           POMODOROUGH_SENTRY_DISABLE: "1"
         run: |
           python -m venv .release-sdist
-          .release-sdist/bin/python -m pip install dist/*.tar.gz pytest==9.1.1
+          .release-sdist/bin/python -m pip install dist/*.tar.gz pytest==9.1.1 pytest-xdist==3.8.0
           .release-sdist/bin/python -m pip check
           QT_QPA_PLATFORM=offscreen \
             .release-sdist/bin/python -m pomodorough.oauth_artifact_verifier --self-test
@@ -349,7 +349,7 @@ jobs:
           # R55-D01: the layout tests measure text in the pinned test font.
           # Fontconfig reads this file on Linux only.
           export FONTCONFIG_FILE="$PWD/tests/fonts/dejavu-sans.conf"
-          POMODOROUGH_SENTRY_DISABLE=1 QT_QPA_PLATFORM=offscreen .release-sdist/bin/python -m pytest tests -v
+          POMODOROUGH_SENTRY_DISABLE=1 QT_QPA_PLATFORM=offscreen .release-sdist/bin/python -m pytest tests -v -n auto --dist loadfile
           # shellcheck disable=SC2016 # The child shell expands its own provider environment.
           POMODOROUGH_SCREENSHOT="$PWD/.release-sdist-smoke.png" \
             QT_QPA_PLATFORM=offscreen \

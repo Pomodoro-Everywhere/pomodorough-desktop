@@ -16,11 +16,13 @@ import pytest
 
 ROOT = Path(__file__).parents[1]
 PYTEST_PIN = "pytest==9.1.1"
+XDIST_PIN = "pytest-xdist==3.8.0"
+XDIST_ARGS = ["-n", "auto", "--dist", "loadfile"]
 UV_PIN = "uv==0.12.5"
-UV_RUN_PREFIX = ["uv", "run", "--frozen", "--with", PYTEST_PIN]
+UV_RUN_PREFIX = ["uv", "run", "--frozen", "--with", PYTEST_PIN, "--with", XDIST_PIN]
 CI_TEST_COMMAND = [
     *UV_RUN_PREFIX, "python", "-m", "pytest", "tests", "-v",
-    "--junitxml=pytest-results.xml",
+    *XDIST_ARGS, "--junitxml=pytest-results.xml",
 ]
 FULL_RUNS = [
     ("ci.yml", "Run tests", "Install package and test runner", "python", "."),
@@ -108,10 +110,15 @@ def fixture_test_command(command: list[str]) -> list[str]:
         command = command[len(UV_RUN_PREFIX):]
     else:
         assert command in [
-            [python, "-m", "pytest", "tests", "-v"]
+            [python, "-m", "pytest", "tests", "-v", *XDIST_ARGS]
             for filename, _, _, python, _ in FULL_RUNS if filename == "release.yml"
         ], "Unsupported full-suite runner"
-    return [sys.executable, *command[1:]]
+    # Fixture replays disable plugin autoloading, so omit xdist worker flags.
+    stripped = [arg for idx, arg in enumerate(command[1:])
+                if command[1:][idx:idx + len(XDIST_ARGS)] != XDIST_ARGS]
+    if command[1:5] == ["-m", "pytest", "tests", "-v"] and command[5:5 + len(XDIST_ARGS)] == XDIST_ARGS:
+        stripped = command[1:5] + command[5 + len(XDIST_ARGS):]
+    return [sys.executable, *stripped]
 
 
 def run_tests(command: list[str], directory: Path, home: Path, *arguments: str):
@@ -151,9 +158,9 @@ def assert_full_suite_contract(
     install = workflow_step(workflow, install_step)
     suite = workflow_step(workflow, test_step)
     install_commands = [line.strip().removeprefix("run: ") for line in install.splitlines()]
-    assert f"{python} -m pip install {artifact} {PYTEST_PIN}" in install_commands
+    assert f"{python} -m pip install {artifact} {PYTEST_PIN} {XDIST_PIN}" in install_commands
     assert workflow.index(f"- name: {install_step}") <= workflow.index(f"- name: {test_step}")
-    expected = [python, "-m", "pytest", "tests", "-v"]
+    expected = [python, "-m", "pytest", "tests", "-v", *XDIST_ARGS]
     if python == "python":
         expected = CI_TEST_COMMAND
         assert f"python -m pip install --disable-pip-version-check --no-deps {UV_PIN}" in install_commands
@@ -214,9 +221,9 @@ def test_ci_runner_rejects_command_drift(before, after):
 
 
 @pytest.mark.parametrize("before,after", [
-    ("python -m pip install . pytest==9.1.1", "python -m pip install . pytest"),
-    ("python -m pip install . pytest==9.1.1", "python -m pip install . pytest==9.0.2"),
-    ("python -m pip install . pytest==9.1.1", "python -m pip install ."),
+    ("python -m pip install . pytest==9.1.1 pytest-xdist==3.8.0", "python -m pip install . pytest pytest-xdist==3.8.0"),
+    ("python -m pip install . pytest==9.1.1 pytest-xdist==3.8.0", "python -m pip install . pytest==9.0.2 pytest-xdist==3.8.0"),
+    ("python -m pip install . pytest==9.1.1 pytest-xdist==3.8.0", "python -m pip install ."),
     ("--no-deps uv==0.12.5", "--no-deps uv"),
     ("--no-deps uv==0.12.5", "--no-deps uv==0.12.4"),
     ("python -m pip install --disable-pip-version-check --no-deps uv==0.12.5", ""),
@@ -334,7 +341,7 @@ def test_release_runner_rejects_command_drift(
     filename, test_step, install_step, python, artifact, before, after,
 ):
     workflow = (ROOT / ".github/workflows" / filename).read_text(encoding="utf-8")
-    original = shlex.join([python, "-m", "pytest", "tests", "-v"])
+    original = shlex.join([python, "-m", "pytest", "tests", "-v", *XDIST_ARGS])
     assert workflow.count(original) == 1
     changed = original.replace(before, after, 1)
     with pytest.raises(AssertionError):

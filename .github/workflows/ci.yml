@@ -117,7 +117,7 @@ jobs:
 
       - name: Install package and test runner
         run: |
-          python -m pip install . pytest==9.1.1
+          python -m pip install . pytest==9.1.1 pytest-xdist==3.8.0
           python -m pip install --disable-pip-version-check --no-deps uv==0.12.5
 
       - name: Import application entry points
@@ -139,7 +139,7 @@ jobs:
           # documents no text font. Fontconfig reads this file on Linux only.
           FONTCONFIG_FILE: ${{ runner.os == 'Linux' && format('{0}/tests/fonts/dejavu-sans.conf', github.workspace) || '' }}
           UV_PYTHON: ${{ matrix.python-version }}
-        run: uv run --frozen --with pytest==9.1.1 python -m pytest tests -v --junitxml=pytest-results.xml
+        run: uv run --frozen --with pytest==9.1.1 --with pytest-xdist==3.8.0 python -m pytest tests -v -n auto --dist loadfile --junitxml=pytest-results.xml
 
       - name: Retain full pytest evidence
         if: always()
