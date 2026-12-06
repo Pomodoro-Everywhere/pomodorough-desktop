@@ -372,7 +372,7 @@ def assert_source_and_matrix(job: dict[str, Any]) -> None:
     matrix = strategy["matrix"]
     assert matrix == {
         "os": ["ubuntu-24.04", "macos-15", "windows-2025"],
-        "python-version": ["3.11", "3.14"],
+        "python-version": ["3.14"],
     }
     assert_test_step_sequence(job)
     checkout = named_step(job, "Check out source")
@@ -568,13 +568,8 @@ def test_macos_runtime_contract_rejects_prior_weakenings(
     ("before", "after"),
     [
         pytest.param(
-            '        python-version: ["3.11", "3.14"]\n',
-            '        python-version: ["3.11", "3.14"]\n        exclude:\n          - os: macos-15\n            python-version: "3.11"\n',
-            id="exclude-macos-311",
-        ),
-        pytest.param(
-            '        python-version: ["3.11", "3.14"]\n',
-            '        python-version: ["3.11", "3.14"]\n        exclude:\n          - os: macos-15\n            python-version: "3.14"\n',
+            '        python-version: ["3.14"]\n',
+            '        python-version: ["3.14"]\n        exclude:\n          - os: macos-15\n            python-version: "3.14"\n',
             id="exclude-macos-314",
         ),
         pytest.param(
@@ -786,16 +781,16 @@ def test_macos_runtime_contract_rejects_round_three_mutants(
             id="cross-platform-iroh-partial",
         ),
         pytest.param(
-            '        python-version: ["3.11", "3.14"]\n',
-            '        python-version: ["3.11", "3.14"]\n'
+            '        python-version: ["3.14"]\n',
+            '        python-version: ["3.14"]\n'
             "        exclude:\n"
             "          - os: ubuntu-24.04\n"
-            '            python-version: "3.11"\n',
-            id="exclude-linux-311",
+            '            python-version: "3.14"\n',
+            id="exclude-linux-314",
         ),
         pytest.param(
-            '        python-version: ["3.11", "3.14"]\n',
-            '        python-version: ["3.11", "3.14"]\n'
+            '        python-version: ["3.14"]\n',
+            '        python-version: ["3.14"]\n'
             "        exclude:\n"
             "          - os: windows-2025\n"
             '            python-version: "3.14"\n',
