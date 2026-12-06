@@ -137,7 +137,7 @@ jobs:
           QT_QPA_PLATFORM: offscreen
           # R55-D01: the layout tests measure text, and the Linux runner
           # documents no text font. Fontconfig reads this file on Linux only.
-          FONTCONFIG_FILE: ${{ github.workspace }}/tests/fonts/dejavu-sans.conf
+          FONTCONFIG_FILE: ${{ runner.os == 'Linux' && format('{0}/tests/fonts/dejavu-sans.conf', github.workspace) || '' }}
           UV_PYTHON: ${{ matrix.python-version }}
         run: uv run --frozen --with pytest==9.1.1 python -m pytest tests -v --junitxml=pytest-results.xml
 
