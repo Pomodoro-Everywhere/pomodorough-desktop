@@ -120,7 +120,7 @@ def test_every_qt_runtime_apt_step_installs_the_test_font():
 
 
 def test_every_pytest_step_points_fontconfig_at_the_test_font():
-    for workflow, count in ((CI_WORKFLOW, 1), (RELEASE_WORKFLOW, 2)):
+    for workflow, count in ((CI_WORKFLOW, 2), (RELEASE_WORKFLOW, 2)):
         steps = _pytest_steps(workflow)
         assert len(steps) == count, workflow.name
         for step in steps:

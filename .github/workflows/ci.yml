@@ -337,9 +337,9 @@ jobs:
       - name: Run Windows test shard
         env:
           QT_QPA_PLATFORM: offscreen
-          POMODOROUGH_TEST_SHARD: ${{ matrix.shard }}/2
+          FONTCONFIG_FILE: ${{ runner.os == 'Linux' && format('{0}/tests/fonts/dejavu-sans.conf', github.workspace) || '' }}
           UV_PYTHON: ${{ matrix.python-version }}
-        run: uv run --frozen --with pytest==9.1.1 --with pytest-xdist==3.8.0 python -m pytest tests -v -n auto --dist worksteal --junitxml=pytest-results.xml
+        run: uv run --frozen --with pytest==9.1.1 --with pytest-xdist==3.8.0 python -m pytest tests -v -n auto --dist worksteal --pomodorough-shard=${{ matrix.shard }}/2 --junitxml=pytest-results.xml
 
       - name: Retain Windows pytest evidence
         if: always()
