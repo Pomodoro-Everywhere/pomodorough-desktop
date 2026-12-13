@@ -70,6 +70,7 @@ def _resolved_family(font: QFont) -> str:
 @contextmanager
 def _font_with_scale(app: QApplication, family: str, point_size: float):
     previous = QFont(QApplication.font())
+    previous_resolved = _resolved_family(previous)
     font = QFont(previous)
     if family != HOST_FONT:
         font.setFamily(family)
@@ -81,7 +82,15 @@ def _font_with_scale(app: QApplication, family: str, point_size: float):
     try:
         yield
     finally:
-        QApplication.setFont(previous)
+        # Clear explicit app-font overrides before restoring previous so
+        # Windows Qt cannot retain the tested family after teardown.
+        QApplication.setFont(QFont())
+        if previous.resolveMask() != 0:
+            QApplication.setFont(previous)
+        if _resolved_family(QApplication.font()) != previous_resolved:
+            restored = QFont(previous)
+            restored.setFamily(previous_resolved)
+            QApplication.setFont(restored)
         _process(app, 4)
 
 
