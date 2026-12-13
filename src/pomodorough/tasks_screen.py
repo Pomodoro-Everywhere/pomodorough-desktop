@@ -919,6 +919,7 @@ class TasksScreen(QFrame):
         QFrame#undoBanner { background: palette(base); color: palette(text); border: 2px solid @border; padding: 2px 8px; }
         QTableWidget { background: palette(base); color: palette(text); border: 2px solid @border; gridline-color: palette(alternate-base); outline: none; }
         QTableWidget QPushButton[checkable="true"]:checked { background: @platform; color: @porcelain; }
+        QTableWidget QPushButton[checkable="true"]:checked:disabled { background: palette(midlight); color: palette(window-text); border-color: palette(dark); }
         QTableWidget:focus { border-color: @signal; }
         QHeaderView::section { background: palette(button); color: palette(button-text); border: 1px solid palette(button); padding: 6px; font-weight: 800; }
         """.replace("@platform_deep", PLATFORM_DEEP).replace("@platform", PLATFORM).replace(
