@@ -64,6 +64,7 @@
   "pattern.alert_accessible": "Completion alert availability",
   "pattern.version": "Version {version}",
   "task.focus": "Focus task",
+  "task.focus_accessible": "Focus task, {title}",
   "task.next_focus": "Next focus task",
   "task.active_context": "Active timer task: {task}",
   "task.active_accessible": "Active timer task",
