@@ -17,10 +17,19 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from PySide6.QtCore import QPointF, QRectF, QSizeF, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPalette, QPen
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QFontDatabase,
+    QFontInfo,
+    QFontMetricsF,
+    QPainter,
+    QPalette,
+    QPen,
+)
 from PySide6.QtWidgets import QStyle
 
-from .font_families import MONO_FAMILY
+from .font_families import MONO_FALLBACK_FAMILIES, MONO_FAMILY
 from .railway_palette import (
     STEEL,
     TICKET,
@@ -67,6 +76,40 @@ def _sized(font: QFont, scale: float) -> QFont:
     return sized
 
 
+def _mono_family_candidates() -> list[str]:
+    candidates = [MONO_FAMILY]
+    for family in MONO_FALLBACK_FAMILIES:
+        if family not in candidates:
+            candidates.append(family)
+    return candidates
+
+
+def _first_fixed_pitch_family(probe: QFont) -> str | None:
+    for family in QFontDatabase.families():
+        if not QFontDatabase.isFixedPitch(family):
+            continue
+        candidate = QFont(probe)
+        candidate.setFamily(family)
+        if QFontInfo(candidate).fixedPitch():
+            return family
+    return None
+
+
+def _countdown_font(font: QFont) -> QFont:
+    countdown = _sized(font, _COUNTDOWN_SCALE)
+    families = _mono_family_candidates()
+    countdown.setFamilies(families)
+    countdown.setStyleHint(QFont.StyleHint.Monospace)
+    countdown.setFixedPitch(True)
+    # Windows offscreen (QFreeTypeFontDatabase) ignores StyleHint.Monospace when
+    # every named family is absent, so append an installed fixed-pitch fallback.
+    if not QFontInfo(countdown).fixedPitch():
+        fallback = _first_fixed_pitch_family(countdown)
+        if fallback is not None and fallback not in families:
+            countdown.setFamilies([*families, fallback])
+    return countdown
+
+
 class ReadoutFace:
     """Measures and paints the readout for one widget font and timer state."""
 
@@ -78,10 +121,7 @@ class ReadoutFace:
         self._line = QFontMetricsF(font).height()
         self._phase_font = _sized(font, _PHASE_SCALE)
         self._status_font = _sized(font, 1.0)
-        self._countdown_font = _sized(font, _COUNTDOWN_SCALE)
-        self._countdown_font.setFamily(MONO_FAMILY)
-        self._countdown_font.setStyleHint(QFont.StyleHint.Monospace)
-        self._countdown_font.setFixedPitch(True)
+        self._countdown_font = _countdown_font(font)
         self._phase_metrics = QFontMetricsF(self._phase_font)
         self._status_metrics = QFontMetricsF(self._status_font)
         self._countdown_metrics = QFontMetricsF(self._countdown_font)

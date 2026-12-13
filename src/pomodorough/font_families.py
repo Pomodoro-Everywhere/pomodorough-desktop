@@ -15,6 +15,7 @@ class FontFamilies:
     display_condensed_family: str
     mono_css: str
     mono_family: str
+    mono_fallback_families: tuple[str, ...] = ()
 
 
 _MACOS_FAMILIES = FontFamilies(
@@ -23,6 +24,7 @@ _MACOS_FAMILIES = FontFamilies(
     display_condensed_family="Helvetica Neue",
     mono_css='"Menlo", monospace',
     mono_family="Menlo",
+    mono_fallback_families=("Monaco", "Courier New"),
 )
 
 _WINDOWS_FAMILIES = FontFamilies(
@@ -31,6 +33,7 @@ _WINDOWS_FAMILIES = FontFamilies(
     display_condensed_family="Bahnschrift",
     mono_css='"Consolas", "Courier New", monospace',
     mono_family="Consolas",
+    mono_fallback_families=("Courier New", "Lucida Console"),
 )
 
 _LINUX_FAMILIES = FontFamilies(
@@ -39,6 +42,7 @@ _LINUX_FAMILIES = FontFamilies(
     display_condensed_family="DejaVu Sans Condensed",
     mono_css='"DejaVu Sans Mono", monospace',
     mono_family="DejaVu Sans Mono",
+    mono_fallback_families=("Liberation Mono", "Noto Sans Mono", "Courier New"),
 )
 
 
@@ -58,3 +62,4 @@ DISPLAY_CONDENSED_CSS = _CURRENT.display_condensed_css
 DISPLAY_CONDENSED_FAMILY = _CURRENT.display_condensed_family
 MONO_CSS = _CURRENT.mono_css
 MONO_FAMILY = _CURRENT.mono_family
+MONO_FALLBACK_FAMILIES = _CURRENT.mono_fallback_families

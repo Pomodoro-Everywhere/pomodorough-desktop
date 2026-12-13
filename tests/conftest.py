@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import os
 import sys
 import tempfile
@@ -16,6 +17,29 @@ import real_secret_store_guard
 real_secret_store_guard.install_audit_hook()
 lock_file_isolation.WATCH.install()
 
+def _raise_windows_stdio_limit(
+    target: int = 8192, fallback: int = 2048, *, crt: object | None = None
+) -> int | None:
+    """Raise the MSVC CRT stdio stream limit for offscreen FreeType font files.
+
+    Offscreen Qt on Windows opens system .ttf files from QT_QPA_FONTDIR through
+    FreeType (FT_New_Face -> fopen), which shares the 512-stream CRT cap. Heavy
+    xdist workers exhaust 512 streams mid-suite, making later font lookups fail.
+    """
+    candidates = (crt,) if crt is not None else ("ucrtbase", "msvcrt")
+    for entry in candidates:
+        try:
+            library = ctypes.CDLL(entry) if isinstance(entry, str) else entry
+            setter = getattr(library, "_setmaxstdio")
+        except (OSError, AttributeError):
+            continue
+        for limit in (target, fallback):
+            applied = int(setter(limit))
+            if applied != -1:
+                return applied
+    return None
+
+
 # R54-D14: one QApplication for the whole process, made before any test
 # module runs. A module that only needs a core application then reuses it
 # and cannot leave a bare QCoreApplication for a later widget test, which
@@ -29,6 +53,7 @@ if os.name == "nt" and os.environ["QT_QPA_PLATFORM"] == "offscreen":
         "QT_QPA_FONTDIR",
         os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "Fonts"),
     )
+    _raise_windows_stdio_limit()
 
 # R55-D01: Linux runs measure text in DejaVu Sans (package fonts-dejavu-core),
 # not whatever default family the machine has, so a local run and CI measure
@@ -54,10 +79,69 @@ def pin_linux_test_font(platform: str, environ: MutableMapping[str, str]) -> Non
 pin_linux_test_font(sys.platform, os.environ)
 
 from PySide6.QtCore import QEvent  # noqa: E402
-from PySide6.QtGui import QFontInfo  # noqa: E402
+from PySide6.QtGui import QFont, QFontInfo  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 APPLICATION = QApplication.instance() or QApplication([])
+
+
+def resolved_font_family(font: QFont) -> str:
+    """The family Qt draws with, without the foundry fontconfig appends."""
+    return QFontInfo(font).family().split(" [")[0]
+
+
+def _font_size_matches(current: QFont, target: QFont) -> bool:
+    if target.pointSizeF() > 0:
+        return current.pointSizeF() == target.pointSizeF()
+    if target.pixelSize() > 0:
+        return current.pixelSize() == target.pixelSize()
+    return True
+
+
+def _explicit_font_copy(target: QFont, family: str) -> QFont:
+    restored = QFont(target)
+    if family:
+        restored.setFamily(family)
+    if target.pointSizeF() > 0:
+        restored.setPointSizeF(target.pointSizeF())
+    elif target.pixelSize() > 0:
+        restored.setPixelSize(target.pixelSize())
+    return restored
+
+
+def restore_application_font(
+    app: QApplication, target: QFont, target_resolved_family: str | None = None
+) -> None:
+    """Restore QApplication.font() without using QFont(), which copies the active override."""
+    expected_family = target_resolved_family or resolved_font_family(target)
+    QApplication.setFont(QFont(target))
+    current = QApplication.font()
+    if resolved_font_family(current) != expected_family or not _font_size_matches(
+        current, target
+    ):
+        QApplication.setFont(
+            _explicit_font_copy(target, target.family() or expected_family)
+        )
+        if resolved_font_family(QApplication.font()) != expected_family:
+            QApplication.setFont(_explicit_font_copy(target, expected_family))
+    for _ in range(4):
+        app.processEvents()
+
+
+_INITIAL_APP_FONT = QFont(APPLICATION.font())
+_INITIAL_APP_FONT_FAMILY = resolved_font_family(_INITIAL_APP_FONT)
+
+
+def _restore_initial_app_font() -> None:
+    """Undo any application font mutation left behind on a shared xdist worker."""
+    current = QApplication.font()
+    if (
+        current == _INITIAL_APP_FONT
+        and resolved_font_family(current) == _INITIAL_APP_FONT_FAMILY
+        and _font_size_matches(current, _INITIAL_APP_FONT)
+    ):
+        return
+    restore_application_font(APPLICATION, _INITIAL_APP_FONT, _INITIAL_APP_FONT_FAMILY)
 
 
 def pinned_font_problem(
@@ -132,6 +216,7 @@ def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> 
         return (yield)
     finally:
         _release_top_level_widgets()
+        _restore_initial_app_font()
 
 
 def pytest_configure(config: pytest.Config) -> None:
