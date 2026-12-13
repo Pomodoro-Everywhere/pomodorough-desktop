@@ -622,6 +622,9 @@ class ApplicationController:
     def _install_projected_state(
         self, state: dict[str, Any], projection: ProjectionApplyV2
     ) -> None:
+        previous_user_id = (
+            self.user.get("id") if isinstance(getattr(self, "user", None), dict) else None
+        )
         self.settings = self.store.projected_settings(state, projection)
         self.revision = int(state["snapshot"].get("revision", 0))
         self.known_tasks = {
@@ -630,6 +633,12 @@ class ApplicationController:
             if task.get("id") and task.get("title")
         }
         self.user = state["snapshot"].get("user")
+        next_user_id = self.user.get("id") if isinstance(self.user, dict) else None
+        if hasattr(self, "tasks_screen") and (
+            self.account_resolution.deletion_pending
+            or (previous_user_id is not None and previous_user_id != next_user_id)
+        ):
+            self.tasks_screen.clear_board_preferences()
         self.pending = state["pending"]
         self.pending_durations = state["pendingDurations"]
         self.pending_auto_starts = state["pendingAutoStarts"]

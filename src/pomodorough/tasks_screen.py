@@ -4,6 +4,7 @@ import sys
 from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
+from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QSettings, Qt, QTimer, Signal
@@ -65,6 +66,21 @@ class PendingDeletion:
     row: int
 
 
+class _MemoryBoardPreferences:
+    def __init__(self) -> None:
+        self._values: dict[str, Any] = {}
+
+    def value(self, key: str, default: Any = None, *, type: Any = None) -> Any:
+        stored = self._values.get(key, default)
+        return list(stored) if type is list and isinstance(stored, list) else stored
+
+    def setValue(self, key: str, value: Any) -> None:
+        self._values[key] = list(value) if isinstance(value, list) else value
+
+    def remove(self, key: str) -> None:
+        self._values.pop(key, None)
+
+
 class TasksScreen(QFrame):
     add_task_requested = Signal(str)
     focus_task_requested = Signal(str)
@@ -79,7 +95,7 @@ class TasksScreen(QFrame):
     # The undo window opened or ended; a host re-places the banner.
     undo_window_changed = Signal()
 
-    def __init__(self, strings: Strings) -> None:
+    def __init__(self, strings: Strings, preferences_path: Path | None = None) -> None:
         super().__init__()
         self.strings = strings
         self._selected_task_id: str | None = None
@@ -100,7 +116,11 @@ class TasksScreen(QFrame):
         layout.addLayout(self._build_form())
         self._build_table(layout)
         self.can_start = True
-        self._preferences = QSettings("Pomodorough", "TaskBoard")
+        self._preferences: Any = (
+            QSettings(str(preferences_path), QSettings.Format.IniFormat)
+            if preferences_path is not None
+            else _MemoryBoardPreferences()
+        )
         self._done = set(self._preferences.value("completed", [], type=list))
         self._completed_button = QPushButton()
         self._completed_button.setCheckable(True)
@@ -109,6 +129,15 @@ class TasksScreen(QFrame):
         layout.addWidget(self._completed_button)
         # Below the rows, so the banner never moves a row under the pointer.
         layout.addWidget(self._build_undo_banner())
+
+    def clear_board_preferences(self) -> None:
+        self._done.clear()
+        self._preferences.remove("order")
+        self._preferences.remove("completed")
+        if isinstance(self._preferences, QSettings):
+            self._preferences.sync()
+        self._completed_button.setChecked(False)
+        self._completed_button.hide()
 
     def _build_header(self) -> QVBoxLayout:
         header = QVBoxLayout()
