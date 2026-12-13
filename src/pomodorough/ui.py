@@ -29,6 +29,7 @@ from .failure_notice import describe_failure
 from .localization import Strings
 from .network import CloudService
 from .railway_palette import STEEL, TRACK
+from .sentry_monitoring import set_sync_mode
 from .shown_failure_report import report_shown_failure
 from .sound import CompletionSound
 from .storage import Store
@@ -101,6 +102,7 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
         self.app_icon = app_icon
         self.iroh = iroh
         self.replication_mode = store.replication_mode
+        set_sync_mode(self.replication_mode)
         self._iroh_status = self.strings.text("network.not_connected")
 
     def _initialize_runtime_state(self) -> None:

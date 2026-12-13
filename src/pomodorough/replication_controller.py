@@ -24,7 +24,12 @@ from .controller_outcomes import (
 from .destructive_confirmation import confirm_destructive_action
 from .failure_notice import describe_failure
 from .iroh_protocol import IrohProtocolError, parse_invite, room_id_for_secret
-from .sentry_monitoring import capture_exception
+from .sentry_monitoring import (
+    add_domain_breadcrumb,
+    capture_exception,
+    normalize_sync_mode,
+    set_sync_mode,
+)
 from .shared_core import SharedCoreError
 
 
@@ -105,6 +110,7 @@ class ReplicationController:
         context = self._context()
         if context.closed or self.iroh_join_pending:
             return done()
+        set_sync_mode(self.mode)
         if self.mode == "centralized":
             context.cloud.restore()
             return done()
@@ -157,8 +163,23 @@ class ReplicationController:
             return self._mode_persist_failed(error, cancelled_join=cancelled_join)
         previous = self.mode
         self.mode = mode
+        self._record_mode_switch(previous, mode, cancelled_join=cancelled_join)
         self._activate_replication_mode_value(previous, mode)
         return done(LoadState(), Render())
+
+    def _record_mode_switch(
+        self, previous: str, mode: str, *, cancelled_join: bool
+    ) -> None:
+        set_sync_mode(mode)
+        add_domain_breadcrumb(
+            "sync.mode",
+            "replication mode switched",
+            data={
+                "from_mode": normalize_sync_mode(previous) or "unknown",
+                "to_mode": normalize_sync_mode(mode) or "unknown",
+                "cancelled_join": cancelled_join,
+            },
+        )
 
     def _mode_persist_failed(
         self, error: Exception, *, cancelled_join: bool
@@ -314,6 +335,8 @@ class ReplicationController:
         except ValueError as error:
             return done(EmitFailure(error))
         self.mode = "iroh"
+        set_sync_mode(self.mode)
+        add_domain_breadcrumb("iroh.room", "iroh room created")
         # A late NOT CONNECTED from the room stopped for Cloud must not restore it now.
         self.cloud_restore_after_iroh_stop = False
         context.cloud.cancel_restore()
@@ -364,6 +387,7 @@ class ReplicationController:
         context = self._context()
         self.iroh_status = context.strings.text("network.status.joining_room")
         self.iroh_join_pending = True
+        add_domain_breadcrumb("iroh.room", "iroh room join started")
         self.cloud_restore_after_iroh_stop = False
         self._joining_room_id = invite.room_id
         self._join_generation += 1
@@ -380,6 +404,9 @@ class ReplicationController:
             # D32: join infrastructure failure is unexpected after invite
             # validation, so report it staying non-fatal. User-visible
             # outcome still surfaces via iroh_failure below.
+            add_domain_breadcrumb(
+                "iroh.room", "iroh room join failed", level="warning"
+            )
             capture_exception(error)
             self._cancel_iroh_join()
             if self.mode == "centralized":
@@ -398,6 +425,8 @@ class ReplicationController:
             context.iroh.stop()
         if not context.closed:
             self.mode = context.store.replication_mode
+            set_sync_mode(self.mode)
+        add_domain_breadcrumb("iroh.room", "iroh room join cancelled")
 
     @_workspace_transition
     def leave_iroh_room(self) -> ControllerOutcome[None]:
@@ -413,6 +442,10 @@ class ReplicationController:
             except ValueError as error:
                 return self._mode_persist_failed(error, cancelled_join=True)
             self.mode = "offline"
+            set_sync_mode(self.mode)
+            add_domain_breadcrumb(
+                "iroh.room", "iroh room left", data={"outcome": "cancelled_join"}
+            )
             self._ports.set_replication_mode(self.mode)
             return done(LoadState(), Render())
         confirmed = confirm_destructive_action(
@@ -435,6 +468,8 @@ class ReplicationController:
         if context.iroh is not None:
             context.iroh.stop()
         self.mode = "offline"
+        set_sync_mode(self.mode)
+        add_domain_breadcrumb("iroh.room", "iroh room left", data={"outcome": "left"})
         self.iroh_invite = ""
         self._ports.set_replication_mode(self.mode)
         return done(LoadState(), Render())
@@ -507,6 +542,8 @@ class ReplicationController:
         self.iroh_join_pending = False
         self._joining_room_id = None
         self.mode = "iroh"
+        set_sync_mode(self.mode)
+        add_domain_breadcrumb("iroh.room", "iroh room joined")
         self._ports.set_replication_mode(self.mode)
         self._ports.clear_invite_input()
         return done(LoadState(), Render())
@@ -529,6 +566,10 @@ class ReplicationController:
         self.iroh_join_pending = False
         self._joining_room_id = None
         self._join_generation += 1
+        if join_failed:
+            add_domain_breadcrumb(
+                "iroh.room", "iroh room join failed", level="warning"
+            )
         self._ports.apply_outcome(done(ShowStatus(message, 15_000)))
         if join_failed and context.store.replication_mode == "centralized":
             context.cloud.resume_restore()

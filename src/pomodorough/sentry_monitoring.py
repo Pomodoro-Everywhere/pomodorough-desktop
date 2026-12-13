@@ -370,17 +370,23 @@ def _disable_flag_set(environment: Mapping[str, str]) -> bool:
     return _is_truthy(environment.get(POMODOROUGH_SENTRY_DISABLE_ENV_VAR))
 
 
+def _env_sentry_disabled(environment: Mapping[str, str]) -> bool:
+    if _disable_flag_set(environment):
+        return True
+    for key in (SENTRY_DSN_ENV_VAR, POMODOROUGH_SENTRY_DSN_ENV_VAR):
+        if key in environment and not str(environment.get(key) or "").strip():
+            return True
+    return False
+
+
 def sentry_disabled(
     *,
     env: Mapping[str, str] | None = None,
     config_path: Path | None = None,
 ) -> bool:
     environment = env if env is not None else os.environ
-    if _disable_flag_set(environment):
+    if _env_sentry_disabled(environment):
         return True
-    for key in (SENTRY_DSN_ENV_VAR, POMODOROUGH_SENTRY_DSN_ENV_VAR):
-        if key in environment and not str(environment.get(key) or "").strip():
-            return True
     return _read_config_disabled(config_path or (_config_root() / SENTRY_CONFIG_FILENAME))
 
 
@@ -1071,6 +1077,202 @@ def capture_exception(error: BaseException | None = None) -> None:
         sentry_sdk.capture_exception(error)
     except Exception:  # noqa: BLE001 - reporting must stay non-fatal.
         _note_capture_fallback()
+
+
+SYNC_MODE_TAG = "sync.mode"
+SYNC_MODES = frozenset({"local", "cloud", "iroh"})
+_SYNC_MODE_ALIASES: dict[str, str] = {
+    "local": "local",
+    "offline": "local",
+    "none": "local",
+    "on_device": "local",
+    "on-device": "local",
+    "cloud": "cloud",
+    "centralized": "cloud",
+    "iroh": "iroh",
+}
+_BREADCRUMB_CATEGORY_RE = re.compile(r"[a-z][a-z0-9_.-]{0,63}")
+_BREADCRUMB_LEVELS = frozenset({"debug", "info", "warning", "error"})
+_BREADCRUMB_MESSAGE_LIMIT = 160
+_BREADCRUMB_DATA_VALUE_LIMIT = 64
+_BREADCRUMB_MAX_DATA_ITEMS = 8
+_KEY_TOKEN_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z]|\b)|[A-Z]?[a-z]+|[0-9]+")
+_BREADCRUMB_FORBIDDEN_KEY_TOKENS = frozenset(
+    {
+        "id",
+        "ids",
+        "title",
+        "name",
+        "text",
+        "body",
+        "content",
+        "message",
+        "path",
+        "file",
+        "dir",
+        "folder",
+        "url",
+        "uri",
+        "host",
+        "addr",
+        "address",
+        "ip",
+        "user",
+        "owner",
+        "account",
+        "task",
+        "note",
+        "desc",
+        "description",
+        "query",
+        "payload",
+        "raw",
+        "input",
+        "prompt",
+    }
+)
+_BREADCRUMB_FORBIDDEN_SUBSTRINGS = frozenset(
+    {
+        "title",
+        "filepath",
+        "filename",
+        "taskid",
+        "userid",
+        "ownerid",
+        "payload",
+    }
+)
+_BREADCRUMB_WHITESPACE_RE = re.compile(r"\s+")
+_BREADCRUMB_WINDOWS_PATH_RE = re.compile(r"(?i)[A-Za-z]:[\\/][^\s\"']+")
+_BREADCRUMB_POSIX_PATH_RE = re.compile(r"(?<![A-Za-z0-9:/])~?/(?:[^\s/\"']+/?)+")
+
+
+def _active_sentry_sdk() -> Any | None:
+    """Return the active ``sentry_sdk`` module, or None when disabled/inactive."""
+    if _sentry_init_blocked(None) or _env_sentry_disabled(os.environ):
+        return None
+    sdk = sys.modules.get("sentry_sdk")
+    if sdk is None:
+        return None
+    try:
+        client = sdk.get_client()
+        if not client.is_active():
+            return None
+    except Exception:  # noqa: BLE001 - SDK probe must stay non-fatal.
+        return None
+    return sdk
+
+
+def normalize_sync_mode(mode: Any) -> str | None:
+    """Map desktop replication modes onto the fixed ``sync.mode`` allowlist."""
+    if not isinstance(mode, str):
+        return None
+    return _SYNC_MODE_ALIASES.get(mode.strip().lower())
+
+
+def set_sync_mode(mode: str) -> bool:
+    """Set the ``sync.mode`` scope tag when Sentry is active and mode is valid."""
+    normalized = normalize_sync_mode(mode)
+    if normalized is None:
+        return False
+    sdk = _active_sentry_sdk()
+    if sdk is None:
+        return False
+    try:
+        sdk.set_tag(SYNC_MODE_TAG, normalized)
+    except Exception:  # noqa: BLE001 - tagging must stay non-fatal.
+        _note_capture_fallback()
+        return False
+    return True
+
+
+def _valid_breadcrumb_category(category: Any) -> str | None:
+    if type(category) is not str:
+        return None
+    normalized = category.strip().lower()
+    if not _BREADCRUMB_CATEGORY_RE.fullmatch(normalized):
+        return None
+    if _opaque_key(normalized) or _PRIVATE_KEY_TEXT_RE.search(normalized):
+        return None
+    return normalized
+
+
+def _breadcrumb_key_allowed(key: Any) -> bool:
+    if not _diagnostic_key_name(key) or _sensitive_key(key):
+        return False
+    tokens = {token.lower() for token in _KEY_TOKEN_RE.findall(key)}
+    if tokens & _BREADCRUMB_FORBIDDEN_KEY_TOKENS:
+        return False
+    lowered = key.lower()
+    return not any(part in lowered for part in _BREADCRUMB_FORBIDDEN_SUBSTRINGS)
+
+
+def _scrub_breadcrumb_text(text: str, *, limit: int) -> str:
+    collapsed = _BREADCRUMB_WHITESPACE_RE.sub(" ", text).strip()
+    if not collapsed:
+        return ""
+    scrubbed = _scrub_string(collapsed)
+    scrubbed = _BREADCRUMB_WINDOWS_PATH_RE.sub(_FILTERED, scrubbed)
+    scrubbed = _BREADCRUMB_POSIX_PATH_RE.sub(_FILTERED, scrubbed)
+    if len(scrubbed) > limit:
+        return scrubbed[:limit].rstrip()
+    return scrubbed
+
+
+def _clean_breadcrumb_data(
+    data: Mapping[str, object] | None,
+) -> dict[str, bool | int | float | str] | None:
+    if not isinstance(data, Mapping):
+        return None
+    cleaned: dict[str, bool | int | float | str] = {}
+    for key, value in data.items():
+        if len(cleaned) >= _BREADCRUMB_MAX_DATA_ITEMS:
+            break
+        if not _breadcrumb_key_allowed(key):
+            continue
+        if isinstance(value, (bool, int, float)):
+            cleaned[key] = value
+        elif isinstance(value, str):
+            text = _scrub_breadcrumb_text(value, limit=_BREADCRUMB_DATA_VALUE_LIMIT)
+            if text:
+                cleaned[key] = text
+    return cleaned or None
+
+
+def add_domain_breadcrumb(
+    category: str,
+    message: str,
+    *,
+    data: dict[str, object] | None = None,
+    level: str = "info",
+) -> bool:
+    """Record a static, payload-free domain breadcrumb when Sentry is active."""
+    valid_category = _valid_breadcrumb_category(category)
+    if valid_category is None or type(message) is not str:
+        return False
+    clean_message = _scrub_breadcrumb_text(message, limit=_BREADCRUMB_MESSAGE_LIMIT)
+    if not clean_message:
+        return False
+    sdk = _active_sentry_sdk()
+    if sdk is None:
+        return False
+    clean_level = (
+        level if isinstance(level, str) and level in _BREADCRUMB_LEVELS else "info"
+    )
+    clean_data = _clean_breadcrumb_data(data)
+    crumb: dict[str, Any] = {
+        "category": valid_category,
+        "message": clean_message,
+        "level": clean_level,
+    }
+    if clean_data is not None:
+        crumb["data"] = clean_data
+    try:
+        sdk.add_breadcrumb(crumb)
+    except Exception:  # noqa: BLE001 - breadcrumbs must stay non-fatal.
+        _note_capture_fallback()
+        return False
+    return True
 
 
 CLOCK_FAILURE_REPORT_INTERVAL_SECONDS = 5.0

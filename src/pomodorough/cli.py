@@ -12,7 +12,11 @@ from .arrival_minutes_wording import arrival_minutes
 from .arrival_time_wording import arrival_ended_at
 from .core import BREAK_PHASES
 from .localization import Strings
-from .sentry_monitoring import capture_exception, init_sentry_from_environment
+from .sentry_monitoring import (
+    capture_exception,
+    init_sentry_from_environment,
+    set_sync_mode,
+)
 from .shared_core import SharedCoreError
 from .storage import Store
 from .terminal import InvalidAction, LocalTimer, normalize_phase
@@ -258,6 +262,7 @@ def _run_with_store(
     runtime_error = None
     try:
         store = store or Store(args.data.expanduser() if args.data else None)
+        set_sync_mode(store.replication_mode)
         run(args, LocalTimer(store, strings=strings), output, strings)
     except STORAGE_ERRORS as error:
         # Sweep: infra failure reports to Sentry; CLI still prints + exits 2.

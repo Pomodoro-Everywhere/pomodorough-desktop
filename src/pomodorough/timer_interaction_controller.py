@@ -38,6 +38,7 @@ from .pending_task_deletion import (
     workspace_owner_id,
 )
 from .sentry_monitoring import (
+    add_domain_breadcrumb,
     capture_exception,
     note_clock_recovery,
     note_pending_break_read_recovery,
@@ -624,6 +625,7 @@ class TimerInteractionController:
             return returning(None)
         self._pending_task_delete_id = None
         self._withdrawn_task_delete_id = task_id
+        add_domain_breadcrumb("task.deletion", "pending task deletion ended")
         failure = self._clear_withdrawn_marker()
         return returning(task_id) if failure is None else returning(task_id, failure)
 
@@ -674,6 +676,7 @@ class TimerInteractionController:
         self._pending_task_delete_owner = workspace_owner_id(context.user)
         # The new marker replaced any withdrawn one.
         self._withdrawn_task_delete_id = None
+        add_domain_breadcrumb("task.deletion", "pending task deletion recorded")
         return returning(True)
 
     def withdraw_pending_task_delete(self) -> ControllerOutcome[None]:
@@ -684,6 +687,7 @@ class TimerInteractionController:
         # Undo is final for this run even when the marker cannot be cleared.
         self._pending_task_delete_id = None
         self._withdrawn_task_delete_id = task_id
+        add_domain_breadcrumb("task.deletion", "pending task deletion withdrawn")
         return self._clear_withdrawn_task_delete()
 
     def _clear_withdrawn_task_delete(self) -> ControllerOutcome[None]:
@@ -713,6 +717,9 @@ class TimerInteractionController:
                 # Fail closed: another workspace's marker, a missing task or
                 # an unreadable marker deletes nothing.
                 clear_pending_task_deletion(context.store)
+                add_domain_breadcrumb(
+                    "task.deletion", "recorded task deletion dropped"
+                )
                 return returning(False)
         except (OSError, sqlite3.Error, SharedCoreError) as error:
             # D41: infra failure reports to Sentry, still notice-only for user.
@@ -720,6 +727,7 @@ class TimerInteractionController:
             return returning(False, EmitFailure(error))
         self._pending_task_delete_id = marker.task_id
         self._pending_task_delete_owner = marker.owner_id
+        add_domain_breadcrumb("task.deletion", "recorded task deletion adopted")
         return returning(True)
 
     def complete_pending_task_delete_now(self) -> ControllerOutcome[None]:
@@ -759,6 +767,7 @@ class TimerInteractionController:
         if self._pending_task_delete_id != task_id:
             return
         self._pending_task_delete_id = None
+        add_domain_breadcrumb("task.deletion", "pending task deletion settled")
         try:
             clear_pending_task_deletion(self._context().store)
         except (OSError, sqlite3.Error, SharedCoreError) as error:

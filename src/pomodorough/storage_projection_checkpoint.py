@@ -38,7 +38,7 @@ from .projection_checkpoint import (
     queue_size,
 )
 from .projection_checkpoint_record import ProjectionCheckpointRow
-from .sentry_monitoring import capture_exception
+from .sentry_monitoring import add_domain_breadcrumb, capture_exception
 from .shared_core import (
     ProjectionCheckpointV1,
     SharedCoreABIError,
@@ -131,7 +131,12 @@ class ProjectionCheckpointStorage:
         except (SharedCoreOperationError, SharedCoreABIError) as error:
             rejection = error
         projection = apply(request)
-        self._reject(row, "Shared Core rejected the stored projection checkpoint", rejection)
+        self._reject(
+            row,
+            "Shared Core rejected the stored projection checkpoint",
+            rejection,
+            reason_code="core_reject",
+        )
         return projection
 
     def fold_locked(self, request: Callable[[], ProjectionRequest | None]) -> None:
@@ -157,6 +162,12 @@ class ProjectionCheckpointStorage:
             connection.execute("RELEASE projection_checkpoint")
             self._decoded = None
             self._next_fold_at = self._attempted + FOLD_THRESHOLD
+            add_domain_breadcrumb(
+                "projection.checkpoint",
+                "checkpoint fold storage error",
+                data={"outcome": "rollback"},
+                level="error",
+            )
             capture_exception(error)
             return
         connection.execute("RELEASE projection_checkpoint")
@@ -175,6 +186,12 @@ class ProjectionCheckpointStorage:
             # full queue. fold_locked handles storage errors. A rejected
             # fold may come from the stored base, so the next fold starts
             # again from the source base.
+            add_domain_breadcrumb(
+                "projection.checkpoint",
+                "checkpoint fold core error",
+                data={"had_previous": plan.previous is not None},
+                level="error",
+            )
             capture_exception(error)
             if plan.previous is not None:
                 self._discard()
@@ -228,6 +245,11 @@ class ProjectionCheckpointStorage:
         self._decoded = (row, candidate)
         self._next_fold_at = 0
         self._window = FOLD_CHUNK
+        add_domain_breadcrumb(
+            "projection.checkpoint",
+            "checkpoint folded",
+            data={"retained": plan.retained},
+        )
         return True
 
     def _after_empty_fold(self, plan: _FoldPlan) -> bool:
@@ -259,9 +281,22 @@ class ProjectionCheckpointStorage:
         self._decoded = None
         delete_projection_checkpoint(self._dependencies.connection)
 
-    def _reject(self, row: ProjectionCheckpointRow, reason: str, error: Exception) -> None:
+    def _reject(
+        self,
+        row: ProjectionCheckpointRow,
+        reason: str,
+        error: Exception,
+        *,
+        reason_code: str,
+    ) -> None:
         self._rejected = row
         self._decoded = None
+        add_domain_breadcrumb(
+            "projection.checkpoint",
+            "stored checkpoint rejected",
+            data={"reason": reason_code},
+            level="warning",
+        )
         try:
             raise StaleProjectionCheckpoint(reason) from error
         except StaleProjectionCheckpoint as stale:
@@ -286,7 +321,12 @@ class ProjectionCheckpointStorage:
         except (ValueError, TypeError, KeyError) as error:
             # A row that does not decode is stale: report it once and replay
             # the full queue. The next fold deletes it.
-            self._reject(row, "stored projection checkpoint does not decode", error)
+            self._reject(
+                row,
+                "stored projection checkpoint does not decode",
+                error,
+                reason_code="decode",
+            )
             return None
         if checkpoint is not None:
             self._decoded = (row, checkpoint)

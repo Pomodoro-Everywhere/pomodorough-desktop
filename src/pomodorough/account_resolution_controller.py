@@ -27,9 +27,11 @@ from .controller_outcomes import (
 from .delete_account_dialog import CONFIRMATION_WORD, ask_delete_account_confirmation
 from .destructive_confirmation import add_cancel_button, confirm_destructive_action
 from .pending_task_deletion import unfinished_task_deletion_count
-from .sentry_monitoring import capture_exception
+from .sentry_monitoring import add_domain_breadcrumb, capture_exception
 from .secure_store import SecureStoreError
 from .shared_core import SharedCoreError
+
+_BOOTSTRAP_STRATEGIES = frozenset({"replace_remote", "keep_remote", "merge"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -248,12 +250,10 @@ class AccountResolutionController:
             self.resolution_retry_paused = True
             return done(EmitFailure(error))
         self.resolution_preview = response
-        strategy = plan["strategy"]
+        strategy = self._select_bootstrap_strategy(plan)
         if strategy is None:
-            strategy = self._ports.prompt_history_resolution()
-            if strategy is None or not self._ports.confirm_history_resolution(strategy):
-                self.resolution_retry_paused = True
-                return done()
+            self.resolution_retry_paused = True
+            return done()
         try:
             context.store.prepare_resolution(
                 self.resolution_user,
@@ -271,6 +271,23 @@ class AccountResolutionController:
             return done(EmitFailure(error))
         self.resolution_phase = "resolve"
         return self.continue_history_resolution()
+
+    def _select_bootstrap_strategy(self, plan: dict[str, Any]) -> str | None:
+        strategy = plan["strategy"]
+        source = "auto"
+        if strategy is None:
+            source = "prompt"
+            strategy = self._ports.prompt_history_resolution()
+            if strategy is None or not self._ports.confirm_history_resolution(strategy):
+                add_domain_breadcrumb("bootstrap", "bootstrap choice cancelled")
+                return None
+        safe_strategy = strategy if strategy in _BOOTSTRAP_STRATEGIES else "other"
+        add_domain_breadcrumb(
+            "bootstrap",
+            "bootstrap strategy selected",
+            data={"strategy": safe_strategy, "source": source},
+        )
+        return strategy
 
     def prompt_history_resolution(self) -> ControllerOutcome[str | None]:
         strings = self._context().strings
@@ -356,6 +373,11 @@ class AccountResolutionController:
             self.resolution_retry_paused = True
             return done(EmitFailure(error))
         self._clear_history_resolution_value()
+        add_domain_breadcrumb(
+            "bootstrap",
+            "bootstrap resolution applied",
+            data={"has_notices": bool(notices)},
+        )
         self._ports.apply_outcome(
             done(
                 LoadState(),
@@ -424,6 +446,9 @@ class AccountResolutionController:
         self.resolution_preview = None
         self.resolution_request_id = None
         self.resolution_retry_paused = False
+        add_domain_breadcrumb(
+            "bootstrap", "bootstrap conflict detected", level="warning"
+        )
         # ``details`` holds the server's own text; the status bar shows ours.
         self._ports.apply_outcome(
             done(
@@ -518,6 +543,12 @@ class AccountResolutionController:
         self.account_switch_user = user
         phase = "resolve" if has_pending_resolution else None
         self._begin_history_resolution_value(owner, phase, paused=True)
+        add_domain_breadcrumb(
+            "workspace",
+            "account switch quarantined",
+            data={"has_pending_resolution": has_pending_resolution},
+            level="warning",
+        )
         self._ports.clear_sync_request()
         return done(Render(), SetAccountState(False))
 
@@ -566,6 +597,7 @@ class AccountResolutionController:
         self._sign_out_phase = None
         self.account_switch_user = None
         self._clear_history_resolution_value()
+        add_domain_breadcrumb("workspace", "account signed out")
         self._ports.clear_sync_request()
         return done(
             LoadState(),

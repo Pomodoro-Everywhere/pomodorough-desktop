@@ -40,7 +40,7 @@ from .replication_controller import (
     ReplicationPorts,
 )
 from .shared_core import ProjectionApplyV2, SharedCoreError
-from .sentry_monitoring import capture_exception
+from .sentry_monitoring import add_domain_breadcrumb, capture_exception
 from .synchronization_controller import (
     SynchronizationContext,
     SynchronizationController,
@@ -559,6 +559,12 @@ class ApplicationController:
             )
         except (OSError, sqlite3.Error, SharedCoreError) as error:
             # D50: projection chain guarded; infra reports, keep old state.
+            add_domain_breadcrumb(
+                "projection",
+                "state projection failed",
+                data={"stage": "project"},
+                level="error",
+            )
             capture_exception(error)
             self._show_failure(EmitFailure(error))
             return
@@ -570,6 +576,12 @@ class ApplicationController:
             self._install_projected_state(state, projection)
         except (OSError, sqlite3.Error, SharedCoreError) as error:
             # D50: projection install guarded; infra reports, keep old state.
+            add_domain_breadcrumb(
+                "projection",
+                "state projection failed",
+                data={"stage": "install"},
+                level="error",
+            )
             capture_exception(error)
             self._show_failure(EmitFailure(error))
             return

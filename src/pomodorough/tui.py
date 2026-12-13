@@ -15,7 +15,11 @@ from .arrival_minutes_wording import arrival_minutes
 from .arrival_time_wording import arrival_ended_at
 from .core import BREAK_PHASES
 from .localization import Strings
-from .sentry_monitoring import capture_exception, init_sentry_from_environment
+from .sentry_monitoring import (
+    capture_exception,
+    init_sentry_from_environment,
+    set_sync_mode,
+)
 from .shared_core import SharedCoreError
 from .storage import Store
 from .terminal import InvalidAction, LocalTimer
@@ -349,6 +353,7 @@ def main(argv: Sequence[str] | None = None, *, locale: str | None = None) -> int
         # reports to Sentry and exits 2 like the CLI, never via traceback.
         # D63: SharedCoreError rides STORAGE_ERRORS (wasm load is infra).
         store = Store(args.data.expanduser() if args.data else None)
+        set_sync_mode(store.replication_mode)
         timer = LocalTimer(store)
         timer.strings = strings
         curses.wrapper(_run, timer)
