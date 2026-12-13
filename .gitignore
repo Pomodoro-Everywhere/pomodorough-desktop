@@ -58,3 +58,8 @@ graphify-out/
 *.pem
 *.p8
 *.p12
+.uv/
+/result
+/result-*
+Thumbs.db
+._*
