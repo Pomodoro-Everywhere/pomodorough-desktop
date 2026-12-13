@@ -299,6 +299,22 @@ class MainWindowDurationTests(unittest.TestCase):
             ],
         )
 
+    def test_start_from_board_and_control_floating_timer(self) -> None:
+        self.window.task_input.setText("Draft")
+        self.window._add_task()
+        task_id = self.window.tasks[0]["id"]
+        self.window._start_board_task(task_id)
+        self.assertEqual(self.window.timer["taskId"], task_id)
+        self.assertTrue(self.window._immersive)
+        self.window._toggle_floating_timer()
+        self.assertTrue(self.window._mini.isVisible())
+        self.assertEqual(self.window._mini.task.text(), "Draft")
+        self.window._mini.primary.click()
+        self.assertEqual(self.window.timer["status"], "paused")
+        self.assertFalse(self.window._immersive)
+        self.window._mini.finish.click()
+        self.assertEqual(self.window.timer["status"], "completed")
+
     def test_active_pattern_and_task_edits_are_explicitly_for_next_timer(self) -> None:
         settings = self.store.load()["settings"]
         now_ms = int(time.time() * 1_000)

@@ -6,7 +6,7 @@ from datetime import datetime
 from functools import partial
 from typing import Any
 
-from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import (
     QAbstractItemDelegate,
@@ -68,6 +68,7 @@ class PendingDeletion:
 class TasksScreen(QFrame):
     add_task_requested = Signal(str)
     focus_task_requested = Signal(str)
+    start_task_requested = Signal(str)
     delete_task_requested = Signal(str)
     rename_task_requested = Signal(str, str)
     # A delete is about to wait in the undo window. The owner of task
@@ -98,6 +99,14 @@ class TasksScreen(QFrame):
         layout.addLayout(self._build_header())
         layout.addLayout(self._build_form())
         self._build_table(layout)
+        self.can_start = True
+        self._preferences = QSettings("Pomodorough", "TaskBoard")
+        self._done = set(self._preferences.value("completed", [], type=list))
+        self._completed_button = QPushButton()
+        self._completed_button.setCheckable(True)
+        self._completed_button.hide()
+        self._completed_button.toggled.connect(self._apply_board)
+        layout.addWidget(self._completed_button)
         # Below the rows, so the banner never moves a row under the pointer.
         layout.addWidget(self._build_undo_banner())
 
@@ -189,7 +198,11 @@ class TasksScreen(QFrame):
             ) + (self.strings.text("phase.focus"),)
         )
         self._configure_table_headers()
-        self.task_table.verticalHeader().hide()
+        grip = self.task_table.verticalHeader()
+        grip.setSectionsMovable(True)
+        grip.setSectionsClickable(True)
+        self._applying_order = False
+        grip.sectionMoved.connect(self._save_order)
         self.task_table.installEventFilter(self)
         self.task_table.viewport().installEventFilter(self)
         self.task_table.horizontalHeader().sectionResized.connect(
@@ -430,11 +443,53 @@ class TasksScreen(QFrame):
         self.add_task_button.setEnabled(mutations_enabled)
         focused_action = self._focused_task_action()
         self._populate_task_table(tasks, summaries, mutations_enabled)
+        self._apply_board()
         self.task_table.setVisible(bool(tasks))
         self.tasks_empty.setVisible(not tasks)
         self._restore_action_focus(*focused_action)
         self.link_undo_tab_order()
         self._schedule_row_resize()
+
+    def _save_order(self) -> None:
+        if self._applying_order:
+            return
+        header = self.task_table.verticalHeader()
+        ids = [self._row_id(header.logicalIndex(i)) for i in range(header.count())]
+        if all(ids):
+            self._preferences.setValue("order", ids)
+
+    def _row_id(self, row: int) -> str:
+        button = self.task_table.cellWidget(row, 3)
+        return button.property("taskId") if button else ""
+
+    def _apply_board(self) -> None:
+        header = self.task_table.verticalHeader()
+        order = self._preferences.value("order", [], type=list)
+        rank = {task_id: index for index, task_id in enumerate(order)}
+        rows = {row: self._row_id(row) for row in range(header.count())}
+        sorted_rows = sorted(rows, key=lambda row: (
+            rows[row] in self._done, rank.get(rows[row], len(rank))
+        ))
+        self._applying_order = True
+        count = 0
+        try:
+            for index, row in enumerate(sorted_rows):
+                if index != header.visualIndex(row):
+                    header.moveSection(header.visualIndex(row), index)
+                done = rows[row] in self._done
+                count += int(done)
+                self.task_table.setRowHidden(row, done and not self._completed_button.isChecked())
+        finally:
+            self._applying_order = False
+        self._completed_button.setVisible(bool(count))
+        marker = "▾" if self._completed_button.isChecked() else "▸"
+        self._completed_button.setText(f"{marker} {self.strings.text('arrivals.status.completed')} ({count})")
+
+    def _toggle_done(self, task_id: str) -> None:
+        self._done.symmetric_difference_update({task_id})
+        self._preferences.setValue("completed", sorted(self._done))
+        self._completed_button.setChecked(False)
+        self._apply_board()
 
     def _populate_task_table(
         self,
@@ -769,13 +824,19 @@ class TasksScreen(QFrame):
         menu.exec(self.task_table.viewport().mapToGlobal(position))
 
     def _task_context_menu(self, row: int) -> QMenu | None:
-        if self._task_id_at(row) is None:
+        task_id = self._task_id_at(row)
+        if task_id is None:
             return None
         menu = QMenu(self.task_table)
         rename = menu.addAction(self.strings.text("task.rename"))
         rename.triggered.connect(
             lambda checked=False, row=row: self._begin_rename(row)
         )
+        if self.can_start and task_id not in self._done:
+            start = menu.addAction(self.strings.text("tray.primary.start", phase=self.strings.text("phase.focus")))
+            start.triggered.connect(lambda: self.start_task_requested.emit(task_id))
+        done = menu.addAction(self.strings.text("task.undo" if task_id in self._done else "task.mark_complete"))
+        done.triggered.connect(lambda: self._toggle_done(task_id))
         return menu
 
     def _begin_rename(self, row: int) -> None:

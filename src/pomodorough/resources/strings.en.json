@@ -15,6 +15,8 @@
   "destination.network": "Network",
   "action.pause": "pause",
   "action.resume": "resume",
+  "timer.floating": "Floating timer",
+  "task.mark_complete": "Mark complete",
   "action.finish": "finish",
   "action.cancel": "cancel",
   "action.clear": "clear",
