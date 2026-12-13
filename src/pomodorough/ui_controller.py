@@ -789,8 +789,11 @@ class ApplicationController:
             button.setText(presentation.text)
             # The label width takes header width from the navigation.
             self._schedule_nav_reflow()
-        button.setToolTip(presentation.tooltip)
-        button.setAccessibleName(presentation.accessible_name)
+        if self.replication_mode == "centralized":
+            if button.toolTip() != presentation.tooltip:
+                button.setToolTip(presentation.tooltip)
+            if button.accessibleName() != presentation.accessible_name:
+                button.setAccessibleName(presentation.accessible_name)
 
     def _set_stop_sound_control(self, visible: bool) -> None:
         self.stop_sound_button.setVisible(visible)
