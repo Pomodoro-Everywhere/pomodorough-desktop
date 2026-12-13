@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
 
 from .account_resolution_controller import build_account_presentation
 from .arrivals_screen import ArrivalsScreen
-from .core import completed_focus_count_for_day, format_remaining
+from .core import _local_tz_signature, completed_focus_count_for_day, format_remaining
 from .font_families import DISPLAY_CONDENSED_CSS, MONO_CSS, UI_SANS_CSS
 from .network_screen import PRIVACY_POLICY_URL as PRIVACY_POLICY_URL, NetworkScreen
 from .screen_navigation import ScreenNavigation as ScreenNavigation
@@ -790,8 +790,15 @@ class MainWindowViewMixin:
             return None
         phase = self._selected_phase()
         now_ms = self._fallback_timer_now_ms()
-        # One Core dispatch per minute and history revision, not per tick.
-        memo_key = (phase, now_ms // 60_000, id(self.history), len(self.history))
+        # One Core dispatch per minute, state revision, and local timezone, not per tick.
+        memo_key = (
+            phase,
+            now_ms // 60_000,
+            getattr(self, "_state_generation", 0),
+            id(self.history),
+            len(self.history),
+            _local_tz_signature(),
+        )
         memo = getattr(self, "_skip_destination_memo", None)
         if memo is not None and memo[0] == memo_key:
             return memo[1]
