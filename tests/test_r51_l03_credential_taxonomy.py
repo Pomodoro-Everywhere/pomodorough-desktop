@@ -1,9 +1,10 @@
 """R51-L03: credential taxonomy survives scrubbed SDK envelopes.
 
 Every finite operation/cause pair stays distinguishable in tags and
-context after production `before_send` scrubbing. The fixed exception
-`value` stays `[Filtered]`; arbitrary nested `key`/`value` dicts stay
-filtered; no original exception chain or secret canary survives.
+context after production `before_send` scrubbing. R56-D01: safe fixed
+exception `value` messages are text-scrubbed (not wiped to `[Filtered]`),
+while secret-bearing exception messages and arbitrary nested `key`/`value`
+dicts stay filtered; no original exception chain or secret canary survives.
 Uses a real SDK client with in-memory transport and dummy DSN.
 """
 
@@ -98,7 +99,7 @@ def test_all_pairs_distinguishable_post_sdk(sdk_events) -> None:
         assert inner == {"operation": operation, "cause": cause}
         values = (event.get("exception") or {}).get("values") or []
         assert len(values) == 1 and values[0].get("type") == "RuntimeError"
-        assert values[0].get("value") == "[Filtered]"
+        assert values[0].get("value") == f"cloud credential {operation} failed: {cause}"
         assert not values[0].get("stacktrace", {}).get("frames")
     assert seen == {(op, ca) for op in OPERATIONS for ca in CAUSES}
 
@@ -122,7 +123,9 @@ def test_nested_key_value_stays_filtered() -> None:
         },
         "contexts": {"nested": {"key": "k", "value": CANARY}},
         "extra": {"nested": {"key": "k", "value": CANARY}},
-        "exception": {"values": [{"type": "RuntimeError", "value": CANARY}]},
+        "exception": {
+            "values": [{"type": "RuntimeError", "value": f"Bearer {CANARY}"}]
+        },
     }
     scrubbed = monitoring.scrub_sentry_event(json.loads(json.dumps(event)), None)
     rendered = json.dumps(scrubbed)
@@ -130,7 +133,9 @@ def test_nested_key_value_stays_filtered() -> None:
     assert scrubbed["tags"]["cloud_credential.operation"] == "[Filtered]"
     assert scrubbed["tags"]["cloud_credential.cause"] == "[Filtered]"
     assert "cloud_credential" not in (scrubbed.get("contexts") or {})
+    assert scrubbed["contexts"]["nested"] == {"key": "[Filtered]", "value": "[Filtered]"}
     assert scrubbed["extra"]["nested"] == {"key": "[Filtered]", "value": "[Filtered]"}
+    assert scrubbed["exception"]["values"][0]["value"] == "Bearer [Filtered]"
 
 
 def test_message_only_envelope_gains_taxonomy() -> None:
@@ -147,4 +152,4 @@ def test_message_only_envelope_gains_taxonomy() -> None:
         "cause": "unexpected",
     }
     values = scrubbed["exception"]["values"]
-    assert values[0]["value"] == "[Filtered]"
+    assert values[0]["value"] == "cloud credential restore failed: unexpected"

@@ -126,6 +126,23 @@ _KEY_SUFFIX_ALLOWLIST = frozenset(
     }
 )
 _BARE_SECRET_KEYS = frozenset({"key", "value"})
+# R56-D01: Sentry's exception interface stores the exception message at
+# `exception.values[i]["value"]` (and legacy list form `exception[i]["value"]`).
+# Text-scrub those structural message fields instead of letting D38's bare
+# `"value"` rule wipe every exception message to `[Filtered]`. Frame `vars`,
+# `extra`, `contexts`, and arbitrary nested dicts still filter `"key"`/`"value"`.
+_STRUCTURAL_TEXT_PATHS = frozenset(
+    {
+        ("exception", "values", None, "value"),
+        ("exception", None, "value"),
+    }
+)
+_STRUCTURAL_TAG_LIST_PATH = ("tags",)
+_STRUCTURAL_PATH_PREFIXES = frozenset(
+    path[:length]
+    for path in (*_STRUCTURAL_TEXT_PATHS, _STRUCTURAL_TAG_LIST_PATH)
+    for length in range(len(path) + 1)
+)
 _SIGNATURE_KEY_SUFFIXES = ("signature", "signatures")
 # R54-L03: a mapping key keeps its exact text only when it reads as a static
 # diagnostic name. Any other key can carry private text (an email, an invite,
@@ -484,6 +501,9 @@ def _is_bare_secret_key(lowered: str) -> bool:
     # D38: exact `key`/`value` frame vars hold 32B endpoint secrets
     # (Endpoint.bind, SecretStore.save). Substring `key` over-filters
     # `keyboard`/`monkey`, so match exact only, like `_is_code_key`.
+    # R56-D01: structural Sentry paths (`exception.values[i]["value"]`,
+    # `tags` list entries) are handled by path before this check so frame
+    # vars and arbitrary dicts stay filtered.
     return lowered in _BARE_SECRET_KEYS
 
 
@@ -790,14 +810,69 @@ def _scrub_url_part(value: Any, separator: str, depth: int) -> Any:
     return _scrub_value(value, depth)
 
 
-def _scrub_mapping_item(key: Any, item: Any, depth: int) -> Any:
+def _child_structural_path(
+    path: tuple[str | None, ...] | None, segment: str | None
+) -> tuple[str | None, ...] | None:
+    if path is None:
+        return None
+    candidate = (*path, segment)
+    return candidate if candidate in _STRUCTURAL_PATH_PREFIXES else None
+
+
+def _scrub_tag_entry(
+    entry: Any, placeholders: collections.abc.Iterator[str], depth: int
+) -> Any:
+    # R56-D01: Sentry tag lists use `[key, value]` pairs or `{"key", "value"}`
+    # objects. Validate the tag name with the mapping-key rule and apply
+    # `_scrub_mapping_item` under that tag name; malformed entries stay opaque.
+    if (
+        isinstance(entry, dict)
+        and set(entry) == {"key", "value"}
+        and all(type(name) is str for name in entry)
+    ):
+        tag_key, tag_value = entry["key"], entry["value"]
+        if _diagnostic_key_name(tag_key):
+            return {
+                "key": tag_key,
+                "value": _scrub_mapping_item(tag_key, tag_value, depth + 1),
+            }
+        return {"key": next(placeholders), "value": _FILTERED}
+    if isinstance(entry, (list, tuple)) and len(entry) == 2:
+        tag_key, tag_value = entry
+        if _diagnostic_key_name(tag_key):
+            pair = [tag_key, _scrub_mapping_item(tag_key, tag_value, depth + 1)]
+        else:
+            pair = [next(placeholders), _FILTERED]
+        return pair if isinstance(entry, list) else tuple(pair)
+    return _FILTERED
+
+
+def _scrub_tag_list(value: list[Any] | tuple[Any, ...], depth: int) -> Any:
+    if depth > _SCRUB_DEPTH_LIMIT:
+        return _FILTERED
+    placeholders = _filtered_key_names()
+    entries = [_scrub_tag_entry(entry, placeholders, depth) for entry in value]
+    return entries if isinstance(value, list) else tuple(entries)
+
+
+def _scrub_mapping_item(
+    key: Any,
+    item: Any,
+    depth: int,
+    path: tuple[str | None, ...] | None = None,
+) -> Any:
+    child_path = _child_structural_path(path, key)
+    if child_path in _STRUCTURAL_TEXT_PATHS:
+        return _scrub_value(item, depth)
+    if child_path == _STRUCTURAL_TAG_LIST_PATH and isinstance(item, (list, tuple)):
+        return _scrub_tag_list(item, depth)
     # Sensitive parents stay opaque: recurse would leak unknown
     # leaves (roomId under invite, ticket parts in lists).
     if _sensitive_key(key):
         return _FILTERED
     if key in _URL_PART_SEPARATORS:
         return _scrub_url_part(item, _URL_PART_SEPARATORS[key], depth)
-    return _scrub_value(item, depth)
+    return _scrub_value(item, depth, child_path)
 
 
 def _scrub_mapping(
@@ -815,20 +890,34 @@ def _scrub_mapping(
     return cleaned
 
 
-def _scrub_value(value: Any, depth: int = 0) -> Any:
+def _scrub_value(
+    value: Any,
+    depth: int = 0,
+    path: tuple[str | None, ...] | None = None,
+) -> Any:
     if depth > _SCRUB_DEPTH_LIMIT:
         return _FILTERED
     if isinstance(value, dict):
-        return _scrub_mapping(value, depth + 1)
+        if path is None:
+            return _scrub_mapping(value, depth + 1)
+        return _scrub_mapping(
+            value,
+            depth + 1,
+            lambda key, item, item_depth: _scrub_mapping_item(
+                key, item, item_depth, path
+            ),
+        )
     if isinstance(value, collections.abc.Mapping):
         # Non-dict mappings (proxies, immutable views) stay opaque: their
         # iteration contract is unknown, so recursing could leak sensitive
         # leaves through a custom items() view.
         return _FILTERED
     if isinstance(value, list):
-        return [_scrub_value(item, depth + 1) for item in value]
+        item_path = _child_structural_path(path, None)
+        return [_scrub_value(item, depth + 1, item_path) for item in value]
     if isinstance(value, tuple):
-        return tuple(_scrub_value(item, depth + 1) for item in value)
+        item_path = _child_structural_path(path, None)
+        return tuple(_scrub_value(item, depth + 1, item_path) for item in value)
     if isinstance(value, (set, frozenset)):
         # D28: sets are unordered and not JSON-serializable, so Sentry
         # cannot ingest them as-is; emit a scrubbed list. Ordering is
@@ -908,14 +997,14 @@ def scrub_sentry_event(event: Any, hint: Any | None = None) -> Any:
     original event on internal error. Returning None drops the event in
     Sentry's before_send contract, which is safer than leaking PII.
     R51-L03: validated cloud-credential taxonomy is re-attached after
-    scrubbing so finite operation/cause survives `[Filtered]` values.
+    scrubbing so finite operation/cause survives `[Filtered]` tags/context.
     """
     del hint
     try:
         if not isinstance(event, dict):
             return event
         operation, cause = _extract_cloud_taxonomy(event)
-        cleaned = _scrub_value(_without_databag_reprs(event))
+        cleaned = _scrub_value(_without_databag_reprs(event), path=())
         # Privacy: drop hostname even if the SDK re-adds it; init also
         # sets server_name="" (separate hunk, same privacy fix).
         cleaned.pop("server_name", None)
@@ -1296,8 +1385,8 @@ def reset_cloud_credential_budget() -> None:
 def capture_cloud_credential(operation: str, cause: str) -> bool:
     """R51-L01: gated payload-free capture; True when budget allowed.
 
-    R51-L03: taxonomy also rides in tags/context so scrubbing the
-    fixed `value` message cannot erase it; scrubber re-attaches it.
+    R51-L03: taxonomy also rides in tags/context; scrubber re-attaches
+    validated operation/cause after `"credential"` key filtering.
     """
     if not should_capture_cloud_credential(operation, cause):
         return False
