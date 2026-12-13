@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .account_resolution_controller import build_account_presentation
 from .arrivals_screen import ArrivalsScreen
 from .core import completed_focus_count_for_day, format_remaining
 from .font_families import DISPLAY_CONDENSED_CSS, MONO_CSS, UI_SANS_CSS
@@ -874,16 +875,33 @@ class MainWindowViewMixin:
             cloud_authenticated=self.cloud.authenticated,
             cloud_deleting_account=self.cloud.deleting_account,
         )
+        self._render_account_button_mode()
+
+    def _render_account_button_mode(self) -> None:
         enabled = self.replication_mode == "centralized"
         if self.account_button.isEnabled() != enabled:
             self.account_button.setEnabled(enabled)
-        if not enabled:
+        if enabled:
+            presentation = build_account_presentation(
+                self.strings,
+                authenticated=bool(self.cloud.authenticated),
+                account_switch_pending=(
+                    getattr(self, "_account_switch_user", None) is not None
+                ),
+                history_resolution_active=bool(
+                    getattr(self, "_history_resolution_active", False)
+                ),
+                account_synced=bool(getattr(self, "_account_synced", False)),
+            )
+            tooltip = presentation.tooltip
+            accessible = presentation.accessible_name
+        else:
             tooltip = self.strings.text("network.account_inactive")
-            if self.account_button.toolTip() != tooltip:
-                self.account_button.setToolTip(tooltip)
             accessible = self.strings.text("network.account_inactive_accessible")
-            if self.account_button.accessibleName() != accessible:
-                self.account_button.setAccessibleName(accessible)
+        if self.account_button.toolTip() != tooltip:
+            self.account_button.setToolTip(tooltip)
+        if self.account_button.accessibleName() != accessible:
+            self.account_button.setAccessibleName(accessible)
 
     def _cached_iroh_room_value(self) -> Any:
         try:

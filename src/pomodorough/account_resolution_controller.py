@@ -48,6 +48,50 @@ class AccountPresentation:
     accessible_name: str
 
 
+def build_account_presentation(
+    strings: Any,
+    *,
+    authenticated: bool,
+    account_switch_pending: bool = False,
+    history_resolution_active: bool = False,
+    account_synced: bool = False,
+) -> AccountPresentation:
+    if not authenticated:
+        return AccountPresentation(
+            authenticated=False,
+            text=strings.text("account.sign_in"),
+            tooltip=strings.text("account.sign_in_google"),
+            accessible_name=strings.text("account.sign_in_google"),
+        )
+    if account_switch_pending:
+        return AccountPresentation(
+            authenticated=True,
+            text="!",
+            tooltip=strings.text("account.switch_tooltip"),
+            accessible_name=strings.text("account.switch_required"),
+        )
+    if history_resolution_active:
+        return AccountPresentation(
+            authenticated=True,
+            text="!",
+            tooltip=strings.text("account.resolution_tooltip"),
+            accessible_name=strings.text("account.resolution_required"),
+        )
+    if account_synced:
+        return AccountPresentation(
+            authenticated=True,
+            text="✓",
+            tooltip=strings.text("account.synced_tooltip"),
+            accessible_name=strings.text("account.synced"),
+        )
+    return AccountPresentation(
+        authenticated=True,
+        text="…",
+        tooltip=strings.text("account.pending_tooltip"),
+        accessible_name=strings.text("account.pending"),
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class AccountResolutionPorts:
     context: Callable[[], AccountResolutionContext]
@@ -546,46 +590,20 @@ class AccountResolutionController:
             SchedulePendingAutoBreak(),
         )
 
+    def account_presentation(self) -> AccountPresentation:
+        context = self._context()
+        return build_account_presentation(
+            context.strings,
+            authenticated=bool(context.cloud.authenticated),
+            account_switch_pending=self.account_switch_user is not None,
+            history_resolution_active=self.history_resolution_active,
+            account_synced=self.account_synced,
+        )
+
     def set_account_state(self, synced: bool) -> ControllerOutcome[None]:
         context = self._context()
         self.account_synced = synced and context.cloud.authenticated
-        authenticated = context.cloud.authenticated
-        if not authenticated:
-            presentation = AccountPresentation(
-                authenticated=False,
-                text=context.strings.text("account.sign_in"),
-                tooltip=context.strings.text("account.sign_in_google"),
-                accessible_name=context.strings.text("account.sign_in_google"),
-            )
-        elif self.account_switch_user is not None:
-            presentation = AccountPresentation(
-                authenticated=True,
-                text="!",
-                tooltip=context.strings.text("account.switch_tooltip"),
-                accessible_name=context.strings.text("account.switch_required"),
-            )
-        elif self.history_resolution_active:
-            presentation = AccountPresentation(
-                authenticated=True,
-                text="!",
-                tooltip=context.strings.text("account.resolution_tooltip"),
-                accessible_name=context.strings.text("account.resolution_required"),
-            )
-        elif self.account_synced:
-            presentation = AccountPresentation(
-                authenticated=True,
-                text="✓",
-                tooltip=context.strings.text("account.synced_tooltip"),
-                accessible_name=context.strings.text("account.synced"),
-            )
-        else:
-            presentation = AccountPresentation(
-                authenticated=True,
-                text="…",
-                tooltip=context.strings.text("account.pending_tooltip"),
-                accessible_name=context.strings.text("account.pending"),
-            )
-        self._ports.present_account(presentation)
+        self._ports.present_account(self.account_presentation())
         return done()
 
     def delete_account_action(self) -> ControllerOutcome[None]:
