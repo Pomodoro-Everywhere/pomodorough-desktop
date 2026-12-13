@@ -308,8 +308,8 @@ class ApplicationController:
                 task_input_text=lambda: self.task_input.text(),
                 clear_task_input=lambda: self.task_input.clear(),
                 task_item_data=lambda index: self.task_combo.itemData(index),
-                invalidate_task_selector=lambda: setattr(
-                    self, "_task_selector_signature", None
+                invalidate_task_selector=lambda: (
+                    self.timer_screen.invalidate_task_selector()
                 ),
                 render_task_selector=lambda timer, active: self._render_task_selector(
                     timer, active
