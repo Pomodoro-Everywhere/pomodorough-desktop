@@ -101,6 +101,8 @@ def _railway_stylesheet() -> str:
         f'QPushButton[screen="true"] {{ background: {PLATFORM}; color: {PORCELAIN}; border: 2px solid {PLATFORM}; border-left: 4px solid {PLATFORM}; }}\n'
         f'QPushButton[screen="true"]:hover {{ border-color: {STEEL}; }}\n'
         f'QPushButton[screen="true"]:checked {{ background: {PLATFORM_DEEP}; color: {TICKET}; border-color: {PLATFORM_DEEP}; border-left-color: {SIGNAL}; }}\n'
+        f'QPushButton[screen="true"]:disabled {{ background: {PLATFORM}; color: {STEEL}; border-color: {PLATFORM}; border-left-color: {PLATFORM}; }}\n'
+        f'QPushButton[screen="true"]:checked:disabled {{ background: {PLATFORM_DEEP}; color: {STEEL}; border-color: {PLATFORM_DEEP}; border-left-color: {STEEL}; }}\n'
         f'QPushButton[screen="true"]:focus {{ border-color: {TICKET}; }}\n'
         # The collapsed navigation names the current screen, so it wears
         # the current-tab colors. An ID rule outranks the :focus rule above.
@@ -109,8 +111,11 @@ def _railway_stylesheet() -> str:
         f"QToolButton#settingsButton {{ background: transparent; color: {PORCELAIN}; border: 2px solid transparent; }}\n"
         f"QToolButton#settingsButton:hover {{ border-color: {STEEL}; }}\n"
         f"QToolButton#settingsButton:checked {{ background: {PLATFORM_DEEP}; color: {TICKET}; }}\n"
+        f"QToolButton#settingsButton:disabled {{ background: transparent; color: {STEEL}; border-color: transparent; }}\n"
+        f"QToolButton#settingsButton:checked:disabled {{ background: {PLATFORM_DEEP}; color: {STEEL}; }}\n"
         f"QToolButton#settingsButton:focus {{ border-color: {TICKET}; }}\n"
         f"QPushButton#accountButton {{ background: transparent; color: {PORCELAIN}; border-color: {STEEL}; }}\n"
+        f"QPushButton#accountButton:disabled {{ background: transparent; color: {STEEL}; border-color: {PLATFORM_DEEP}; }}\n"
         f"QPushButton#accountButton:hover {{ border-color: {TICKET}; }}\n"
         f"QPushButton#accountButton:focus {{ border: 3px solid {TICKET}; }}\n"
         f"QPushButton#primaryButton {{ background: {TICKET}; color: {TRACK}; border-color: {TRACK}; }}\n"

@@ -1038,6 +1038,7 @@ class TimerScreen(QWidget):
     def stylesheet() -> str:
         return """
         QPushButton[phase="true"]:checked { background: @platform; color: @porcelain; border-bottom: 5px solid @signal; }
+        QPushButton[phase="true"]:checked:disabled { background: palette(midlight); color: palette(window-text); border-color: palette(dark); border-bottom: 5px solid @border; }
         QFrame#controlsPanel { background: palette(base); border: 2px solid @border; border-radius: 18px; }
         QPushButton#skipButton:hover { background: palette(midlight); }
         QScrollArea#timerControlsScroll, QScrollArea#timerControlsScroll > QWidget { background: transparent; }
