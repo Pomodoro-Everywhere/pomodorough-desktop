@@ -549,6 +549,7 @@ class ApplicationController:
 
     def _load_state(self) -> None:
         self._state_generation = getattr(self, "_state_generation", 0) + 1
+        self._skip_destination_memo = None
         previous_timer = getattr(self, "timer", None)
         if self.account_resolution.deletion_pending:
             self.tasks, self.history, self.known_tasks, self.timer = [], [], {}, None
