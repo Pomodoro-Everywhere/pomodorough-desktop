@@ -7,7 +7,7 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSettings, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLineEdit
 
@@ -25,9 +25,11 @@ def _settle() -> None:
 
 
 @pytest.fixture
-def screen():
+def screen(tmp_path):
     app = QApplication.instance() or QApplication([])
     view = TasksScreen(Strings("en"))
+    view._preferences = QSettings(str(tmp_path / "board.ini"), QSettings.Format.IniFormat)
+    view._done.clear()
     view.resize(480, 360)
     view.show()
     view.activateWindow()
@@ -73,6 +75,22 @@ def _press_f2(view: TasksScreen, row: int) -> QLineEdit:
     return _editor(view, row)
 
 
+def test_board_order_and_completed_rows_survive_render(screen):
+    table = screen.task_table
+    header = table.verticalHeader()
+    header.moveSection(0, 1)
+    assert screen._preferences.value("order")[0] == "task-1"
+    screen._task_context_menu(1).actions()[-1].trigger()
+    screen.render(_tasks(), [], mutations_enabled=True)
+    assert table.isRowHidden(1)
+    screen._completed_button.click()
+    assert not table.isRowHidden(1)
+    assert header.visualIndex(1) == 2
+    screen._task_context_menu(1).actions()[-1].trigger()
+    assert not screen._completed_button.isVisible()
+    assert header.visualIndex(1) == 0
+
+
 def test_f2_on_current_row_commits_new_title(screen):
     editor = _press_f2(screen, 1)
     assert editor.text() == "Task 1"
@@ -116,7 +134,7 @@ def test_double_click_on_other_columns_does_not_edit(screen):
 
 def test_context_menu_offers_rename_for_row(screen):
     menu = screen._task_context_menu(1)
-    assert [action.text() for action in menu.actions()] == ["Rename"]
+    assert [action.text() for action in menu.actions()] == ["Rename", "Start Focus", "Mark complete"]
     menu.actions()[0].trigger()
     _settle()
     _commit(_editor(screen, 1), "From menu")

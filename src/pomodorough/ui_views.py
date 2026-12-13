@@ -6,13 +6,14 @@ import time
 from datetime import date
 from typing import Any
 
-from PySide6.QtCore import QSize, Qt, QTimer
-from PySide6.QtGui import QIcon, QKeySequence, QShortcut
+from PySide6.QtCore import QEvent, QPropertyAnimation, QSize, Qt, QTimer
+from PySide6.QtGui import QAction, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QAbstractButton,
     QComboBox,
     QFrame,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLineEdit,
     QPlainTextEdit,
@@ -29,6 +30,7 @@ from PySide6.QtWidgets import (
 from .account_resolution_controller import build_account_presentation
 from .arrivals_screen import ArrivalsScreen
 from .core import _local_tz_signature, completed_focus_count_for_day, format_remaining
+from .floating_timer import FloatingTimer
 from .font_families import DISPLAY_CONDENSED_CSS, MONO_CSS, UI_SANS_CSS
 from .network_screen import PRIVACY_POLICY_URL as PRIVACY_POLICY_URL, NetworkScreen
 from .screen_navigation import ScreenNavigation as ScreenNavigation
@@ -330,11 +332,79 @@ class MainWindowViewMixin:
         tasks = self.tasks_screen
         tasks.add_task_requested.connect(self._add_task)
         tasks.focus_task_requested.connect(self._focus_board_task)
+        tasks.start_task_requested.connect(self._start_board_task)
+        self._build_focus_controls()
         tasks.delete_task_requested.connect(self._delete_task)
         tasks.pending_delete_started.connect(self._record_pending_task_delete)
         tasks.pending_delete_undone.connect(self._withdraw_pending_task_delete)
         tasks.rename_task_requested.connect(self._rename_task)
         self._connect_network_signals()
+
+    def _build_focus_controls(self) -> None:
+        self._immersive = False
+        self._nav_opacity = QGraphicsOpacityEffect(self.navigation)
+        self._nav_opacity.setOpacity(1)
+        self._nav_fade = QPropertyAnimation(self._nav_opacity, b"opacity", self)
+        self._nav_fade.setDuration(280)
+        self._duration_summary = ""
+        self._settings_icon_need = None
+        self.navigation.setGraphicsEffect(self._nav_opacity)
+        self._mini = FloatingTimer(self)
+        self._mini.primary.clicked.connect(lambda: self._primary_action())
+        self._mini.finish.clicked.connect(lambda: self._issue("finish"))
+        action = QAction(self.strings.text("timer.floating"), self)
+        action.setShortcut(QKeySequence("Ctrl+Shift+M"))
+        action.triggered.connect(self._toggle_floating_timer)
+        self.addAction(action)
+        for widget in (self.clock, self.settings_button):
+            widget.addAction(action)
+            widget.setContextMenuPolicy(Qt.ContextMenuPolicy.ActionsContextMenu)
+        self.clock.setToolTip(f"{action.text()}  {action.shortcut().toString(QKeySequence.NativeText)}")
+        self.timer_screen.installEventFilter(self)
+        self.clock.installEventFilter(self)
+        self._header_band.installEventFilter(self)
+        self.timer_screen.active_task_context.setTextFormat(Qt.TextFormat.PlainText)
+        self.timer_screen.active_task_context.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+    def _toggle_floating_timer(self) -> None:
+        self._mini.setVisible(not self._mini.isVisible())
+        if self._mini.isVisible():
+            self._mini.adjustSize()
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.MouseButtonPress and self._immersive:
+            self._set_immersive(False)
+            self.settings_button.setChecked(True)
+        return super().eventFilter(watched, event)
+
+    def _set_immersive(self, active: bool) -> None:
+        self._immersive = active
+        opacity = 0.8 if active else 1.0
+        self._nav_fade.stop()
+        if self.isVisible() and self.style().styleHint(QStyle.StyleHint.SH_Widget_Animate):
+            self._nav_fade.setStartValue(self._nav_opacity.opacity())
+            self._nav_fade.setEndValue(opacity)
+            self._nav_fade.start()
+        else:
+            self._nav_opacity.setOpacity(opacity)
+        self.timer_screen.task_selector_panel.setVisible(not active)
+        self.clock.immersive = active
+        self.clock.update()
+        if not active:
+            self.timer_screen.active_task_context.hide()
+
+    def _start_board_task(self, task_id: str) -> None:
+        if self._render_timer_state().active or self._history_resolution_active:
+            return
+        self._focus_board_task(task_id)
+        if self.settings.get("selectedTaskId") != task_id:
+            return
+        if self._selected_phase() != "focus":
+            self._select_phase("focus")
+        if self._selected_phase() == "focus" and self.settings.get("selectedTaskId") == task_id:
+            self._issue("start")
+            if self._render_timer_state().active:
+                self._show_screen(0)
 
     def _focus_board_task(self, task_id: str) -> None:
         picker = self.timer_screen.task_combo
@@ -418,6 +488,8 @@ class MainWindowViewMixin:
 
     def _settings_toggled(self, visible: bool) -> None:
         self._restore_settings = False
+        if visible and getattr(self, "_immersive", False):
+            self._set_immersive(False)
         self.timer_screen.set_settings_visible(visible)
         # D76: settings panel needs room beside the timer column; derive
         # the window minimum from layout size hints, capped to the
@@ -494,6 +566,8 @@ class MainWindowViewMixin:
 
     def _display_screen(self, index: int) -> None:
         self.page_stack.setCurrentIndex(index)
+        if index and self._immersive:
+            self._set_immersive(False)
         self.navigation.select(index)
         self.settings_button.setVisible(index == 0)
         # The settings action takes header width from the navigation.
@@ -575,6 +649,7 @@ class MainWindowViewMixin:
         if navigation is None:
             return
         need_row, need_menu = navigation.measured_nav_needs()
+        self._fit_duration_summary(need_row)
         avail = self._header_nav_avail()
         if avail <= 0:
             return
@@ -586,6 +661,34 @@ class MainWindowViewMixin:
             width = min(need_menu, avail)
             navigation.fit_menu_label(width)
         self._sync_nav_extent(navigation, width)
+
+    def _fit_duration_summary(self, need_row: int) -> None:
+        button = self.settings_button
+        if button.isHidden():
+            return
+        # The optional summary spends only space left after the one-line account
+        # label and the navigation row fit. Their budget must stay independent of it.
+        if self._settings_icon_need is None:
+            self._settings_icon_need = self._action_need(button)
+        room = self._header_nav_avail() + self._settings_icon_need - need_row
+        summary = self._duration_summary
+        metrics = button.fontMetrics()
+        if not summary or room < self._settings_icon_need + metrics.horizontalAdvance(summary):
+            summary = ""
+        self._show_duration_summary(summary)
+        if summary and self._action_need(button) > room:
+            self._show_duration_summary("")
+
+    def _show_duration_summary(self, summary: str) -> None:
+        button = self.settings_button
+        if button.icon().isNull():
+            button.setText(f"{summary}  ⚙" if summary else "⚙")
+        else:
+            button.setText(summary)
+            style = Qt.ToolButtonStyle
+            button.setToolButtonStyle(style.ToolButtonTextBesideIcon if summary else style.ToolButtonIconOnly)
+        if not summary:
+            self._settings_icon_need = None
 
     def _fit_account_label_for_row(self, shortfall: int) -> bool:
         """Whether the one-row navigation fits, wrapping the account label if needed.
@@ -655,7 +758,9 @@ class MainWindowViewMixin:
         chrome = margins.left() + margins.right() + band.left() + band.right()
         # Header holds nav scroll, stretch, settings, account: 3 gaps.
         chrome += 3 * self._header_gap()
-        chrome += self._action_need(getattr(self, "settings_button", None))
+        settings = getattr(self, "settings_button", None)
+        if settings is not None and not settings.isHidden():
+            chrome += self._settings_icon_need or self._action_need(settings)
         chrome += self._action_need(getattr(self, "account_button", None))
         return chrome
 
@@ -705,11 +810,33 @@ class MainWindowViewMixin:
             date.today(),
         )
 
+    def _render_focus_controls(self, state: TimerRenderState) -> None:
+        self.tasks_screen.can_start = not state.active
+        summary = "" if state.active else " · ".join(str(spin.value()) for spin in self.duration_spins.values())
+        if summary != self._duration_summary:
+            self._duration_summary = summary
+            self._schedule_nav_reflow()
+        title = ""
+        if state.active and state.display_timer.get("phase") == "focus":
+            task_id = state.display_timer.get("taskId") or self.settings.get("selectedTaskId")
+            title = next((task["title"] for task in self.tasks if task["id"] == task_id), "")
+        label = self.timer_screen.active_task_context
+        if self._immersive and title:
+            label.setText(label.fontMetrics().elidedText(
+                title, Qt.TextElideMode.ElideRight, self.clock.width()
+            ))
+            label.setToolTip(title)
+            label.show()
+        else:
+            label.hide()
+        self._mini.render(self.clock.time_text, title, self.primary_button, self.finish_button)
+
     def _sync_timer_settings(self, state: TimerRenderState) -> None:
         running = state.status == "running"
         if running == self._timer_running:
             return
         self._timer_running = running
+        self._set_immersive(running and not self._focused_widget_is_text_input())
         # A remote start must never interrupt an edit. Manual toggles win until the next run.
         if running and self.settings_button.isChecked() and not self._focused_widget_is_text_input():
             self.settings_button.setChecked(False)
@@ -742,6 +869,7 @@ class MainWindowViewMixin:
             sound_active=self._sound_active,
             skip_destination=self._skip_destination(state),
         )
+        self._render_focus_controls(state)
         labels = self.timer_screen.status_labels()
         self._render_tray(state.status, state.remaining, labels)
         if not tick_fast:

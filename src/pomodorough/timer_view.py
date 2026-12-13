@@ -4,7 +4,7 @@ import math
 from dataclasses import dataclass
 from typing import Any
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, QSizeF, Qt
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, QSizeF, Qt, QVariantAnimation
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -170,6 +170,12 @@ class _ClockRenderer:
         dims = (self.geometry.side, dial.width(), dial.height())
         return all(math.isfinite(value) and value > 0 for value in dims)
 
+    def _display_board(self) -> QRectF:
+        board = self.geometry.display_board()
+        if self.status_text:
+            board.translate(0, -self.geometry.radius * 0.08)
+        return board
+
     def paint(self, *, background: QPixmap | None = None) -> None:
         if not self._has_drawable_size():
             return
@@ -178,10 +184,12 @@ class _ClockRenderer:
         else:
             self.paint_static_background()
         self._paint_phase()
+        self._paint_sunrise()
         self._paint_ticks()
         self._paint_progress()
-        self._paint_display()
-        self._paint_labels()
+        board = self._display_board()
+        self._paint_display(board)
+        self._paint_labels(board)
         self._paint_dots()
 
     def paint_static_background(self) -> None:
@@ -200,7 +208,7 @@ class _ClockRenderer:
         for index in range(4):
             x = center.x() + (index - 1.5) * radius * 0.1
             self.painter.setBrush(self._ink(TICKET) if index < self.dots else Qt.BrushStyle.NoBrush)
-            self.painter.drawEllipse(QPointF(x, center.y() + radius * (0.48 if self.status_text else 0.42)), dot_radius, dot_radius)
+            self.painter.drawEllipse(QPointF(x, center.y() + radius * (0.39 if self.status_text else 0.34)), dot_radius, dot_radius)
 
     def _paint_face(self) -> None:
         dial = self.geometry.dial
@@ -413,8 +421,27 @@ class _ClockRenderer:
         self._paint_progress_track()
         self._paint_progress_arc()
 
-    def _paint_display(self) -> None:
-        board = self.geometry.display_board()
+    def _paint_sunrise(self) -> None:
+        light = getattr(self.painter.device(), "sunrise", 0.0)
+        if not light:
+            return
+        radius = self.geometry.radius
+        center = self.geometry.center + QPointF(0, radius * 0.52)
+        fill = QRadialGradient(center, radius * 0.45)
+        fill.setColorAt(0, QColor(255, 229, 157, round(210 * light)))
+        fill.setColorAt(1, QColor(255, 150, 65, 0))
+        self.painter.save()
+        self.painter.setPen(Qt.PenStyle.NoPen)
+        self.painter.setBrush(fill)
+        self.painter.drawEllipse(center, radius * 0.45, radius * 0.45)
+        self.painter.restore()
+
+    def _paint_display(self, board: QRectF | None = None) -> None:
+        board = self._display_board() if board is None else board
+        device = self.painter.device()
+        if getattr(device, "immersive", False):
+            board = board.adjusted(-board.width() * 0.035, -board.height() * 0.035,
+                                   board.width() * 0.035, board.height() * 0.035)
         font = QFont(self.painter.font())
         font.setWeight(QFont.Weight.Bold)
         font.setPixelSize(max(1, round(self.geometry.side * 0.28)))
@@ -428,18 +455,24 @@ class _ClockRenderer:
         )
         font.setPixelSize(max(1, int(font.pixelSize() * scale)))
         self.painter.setFont(font)
+        self._paint_text_halo(board, self.time_text)
         self.painter.setPen(self._ink(TICKET))
+        self.painter.save()
+        self.painter.setOpacity(getattr(device, "digit_opacity", 1.0))
         self.painter.drawText(board, Qt.AlignmentFlag.AlignCenter, self.time_text)
+        self.painter.restore()
 
-    def _paint_labels(self) -> None:
+    def _paint_labels(self, board: QRectF | None = None) -> None:
+        board = self._display_board() if board is None else board
         radius = self.geometry.radius
-        board = self.geometry.display_board()
         font = QFont(self.painter.font())
         font.setLetterSpacing(QFont.SpacingType.PercentageSpacing, 110)
         self.painter.setPen(self._ink(PORCELAIN))
-        for text, offset in ((self.phase_text, -0.41), (self.status_text, 0.38)):
+        for text, offset in ((self.phase_text, -0.32), (self.status_text, 0.32)):
+            if not text:
+                continue
             rect = QRectF(0, 0, board.width() * 0.8, radius * 0.18)
-            rect.moveCenter(self.geometry.center + QPointF(0, radius * offset))
+            rect.moveCenter(board.center() + QPointF(0, radius * offset))
             font.setPixelSize(max(1, round(self.geometry.side * 0.046)))
             self.painter.setFont(font)
             width = self.painter.fontMetrics().horizontalAdvance(text)
@@ -447,20 +480,25 @@ class _ClockRenderer:
                 font.setPixelSize(max(1, int(font.pixelSize() * rect.width() / width)))
                 self.painter.setFont(font)
             # Long translations can extend from the clear sky onto the mountains.
-            if offset > 0 and width > radius * 0.48:
-                self._paint_label_backdrop(rect, text)
+            self._paint_text_halo(rect, text)
             self.painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
 
-    def _paint_label_backdrop(self, rect: QRectF, text: str) -> None:
+    def _paint_text_halo(self, rect: QRectF, text: str) -> None:
         painter = self.painter
+        width = painter.fontMetrics().horizontalAdvance(text)
+        if width <= 0:
+            return
         painter.save()
-        padding = rect.height() * 0.24
-        width = painter.fontMetrics().horizontalAdvance(text) + padding * 2
-        backing = QRectF(0, 0, width, rect.height())
-        backing.moveCenter(rect.center())
+        painter.translate(rect.center())
+        painter.scale(width / 2 + rect.height() * 0.38, rect.height() * 0.75)
+        glow = QColor("#eef9ff" if self.phase_id == "focus" else PLATFORM_DEEP)
+        halo = QRadialGradient(QPointF(), 1)
+        for position, weight in ((0, 0.52), (0.55, 0.45), (0.8, 0.23), (1, 0)):
+            glow.setAlphaF(weight)
+            halo.setColorAt(position, glow)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#e6f6ff" if self.phase_id == "focus" else PLATFORM_DEEP))
-        painter.drawRoundedRect(backing, padding, padding)
+        painter.setBrush(halo)
+        painter.drawEllipse(QPointF(), 1, 1)
         painter.restore()
 
 
@@ -472,6 +510,20 @@ class ClockWidget(QWidget):
         self.time_text = "25:00"
         self.phase_text = self.strings.text("phase.focus").upper()
         self.status_text = self.strings.text("status.rail.idle")
+        self.immersive = False
+        self.digit_opacity = 1.0
+        self.sunrise = 0.0
+        self._light = QVariantAnimation(self)
+        self._light.setDuration(1500)
+        self._light.setStartValue(0.0)
+        self._light.setKeyValueAt(0.35, 1.0)
+        self._light.setEndValue(0.0)
+        self._light.valueChanged.connect(self._sunrise_frame)
+        self._digit = QVariantAnimation(self)
+        self._digit.setDuration(175)
+        self._digit.setStartValue(0.88)
+        self._digit.setEndValue(1.0)
+        self._digit.valueChanged.connect(self._digit_frame)
         self.progress = 0.0
         self.tick_count = 25
         self.dots = 0
@@ -545,9 +597,12 @@ class ClockWidget(QWidget):
             # The readout's size follows the font.
             self.updateGeometry()
 
+    def _visible_status(self) -> str:
+        return "" if self.status_text.upper() == self.strings.text("status.rail.idle").upper() else self.status_text
+
     def _readout_face(self) -> ReadoutFace:
         state = ReadoutState(
-            self.time_text, self.phase_text, self.status_text, self.progress, self.dots
+            self.time_text, self.phase_text, self._visible_status(), self.progress, self.dots
         )
         return ReadoutFace(self.font(), state, self.layoutDirection())
 
@@ -581,6 +636,22 @@ class ClockWidget(QWidget):
             )
         )
 
+    def _digit_frame(self, value: float) -> None:
+        self.digit_opacity = value
+        self.update()
+
+    def _sunrise_frame(self, value: float) -> None:
+        self.sunrise = value
+        self.update()
+
+    def _animate_change(self, text: str, dots: int) -> None:
+        if not self.isVisible() or not self.style().styleHint(QStyle.StyleHint.SH_Widget_Animate):
+            return
+        if text != self.time_text and self.immersive:
+            self._digit.start()
+        if self._visual_state_key and self.dots != dots and (dots > self.dots or self.dots == 3):
+            self._light.start()
+
     def set_state(
         self,
         time_text: str,
@@ -593,6 +664,7 @@ class ClockWidget(QWidget):
         phase_id: str = "focus",
         ended: bool = False,
     ) -> None:
+        self._animate_change(time_text, dots)
         digits_changed = len(time_text) != len(self.time_text)
         self.time_text = time_text
         self.phase_id = phase_id
@@ -665,14 +737,13 @@ class ClockWidget(QWidget):
     def _paint_round_dial(self, painter: QPainter) -> None:
         geometry = _ClockGeometry.for_widget(self)
         background = self._dial_background_pixmap(geometry)
-        idle = self.status_text.upper() == self.strings.text("status.rail.idle").upper()
         _ClockRenderer(
             painter,
             geometry,
             time_text=self.time_text,
             phase_text=self.phase_text,
             phase_id=self.phase_id,
-            status_text="" if idle else self.status_text,
+            status_text=self._visible_status(),
             progress=self.progress,
             tick_count=self.tick_count,
             dots=self.dots,
