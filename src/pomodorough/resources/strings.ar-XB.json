@@ -307,6 +307,7 @@
   "task.error.retry": "⟦‼ Rëtry ‼⟧",
   "task.error.title_too_long": "⟦‼ Thë tåsk nåmë ïs tøø løng; shørtën ït ånd try ågåïn. ‼⟧",
   "task.focus": "⟦‼ Føcüs tåsk ‼⟧",
+  "task.focus_accessible": "⟦‼ Føcüs tåsk, {title} ‼⟧",
   "task.name_accessible": "⟦‼ Tåsk nåmë ‼⟧",
   "task.next_description": "⟦‼ Chångës thë nëxt føcüs tïmër ønly. Thë åctïvë tïmër rëmåïns åssïgnëd tø {task}. ‼⟧",
   "task.next_focus": "⟦‼ Nëxt føcüs tåsk ‼⟧",

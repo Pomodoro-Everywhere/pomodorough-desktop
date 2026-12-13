@@ -601,7 +601,9 @@ class TasksScreen(QFrame):
             button.installEventFilter(self)
             button.clicked.connect(lambda: self._select_focus(task_id))
             self.task_table.setCellWidget(row, FOCUS_COLUMN, button)
-        button.setAccessibleName(f"{self.strings.text('task.focus')}, {title}")
+        button.setAccessibleName(
+            self.strings.text("task.focus_accessible", title=title)
+        )
         button.setToolTip(self.strings.text("task.retarget_hint"))
         button.setEnabled(mutations_enabled and bool(task_id))
         button.show_selection(task_id == self._selected_task_id)
