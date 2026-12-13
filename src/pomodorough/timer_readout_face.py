@@ -80,6 +80,8 @@ class ReadoutFace:
         self._status_font = _sized(font, 1.0)
         self._countdown_font = _sized(font, _COUNTDOWN_SCALE)
         self._countdown_font.setFamily(MONO_FAMILY)
+        self._countdown_font.setStyleHint(QFont.StyleHint.Monospace)
+        self._countdown_font.setFixedPitch(True)
         self._phase_metrics = QFontMetricsF(self._phase_font)
         self._status_metrics = QFontMetricsF(self._status_font)
         self._countdown_metrics = QFontMetricsF(self._countdown_font)
