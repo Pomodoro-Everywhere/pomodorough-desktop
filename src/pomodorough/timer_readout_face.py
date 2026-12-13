@@ -98,28 +98,37 @@ class ReadoutFace:
         )
 
     def paint(self, painter: QPainter, panel: QRectF, palette: QPalette) -> None:
+        if not (panel.width() > 0 and panel.height() > 0):
+            return
+        natural = self.natural_size()
+        if not (natural.width() > 0 and natural.height() > 0):
+            return
+        scale = min(
+            1.0, panel.width() / natural.width(), panel.height() / natural.height()
+        )
+        if not (scale > 0):
+            return
         painter.setPen(QPen(QColor(control_border(palette)), _BORDER_WIDTH))
         painter.setBrush(palette.color(QPalette.ColorRole.AlternateBase))
         inset = _BORDER_WIDTH / 2
         painter.drawRoundedRect(panel.adjusted(inset, inset, -inset, -inset), 14, 14)
-        natural = self.natural_size()
-        scale = min(
-            1.0, panel.width() / natural.width(), panel.height() / natural.height()
-        )
         padding = self._line * _PADDING
         painter.save()
-        painter.translate(
-            panel.left(), panel.top() + (panel.height() - natural.height() * scale) / 2
-        )
-        painter.scale(scale, scale)
-        content = QRectF(
-            padding,
-            padding,
-            panel.width() / scale - 2 * padding,
-            natural.height() - 2 * padding,
-        )
-        self._paint_rows(painter, content, palette)
-        painter.restore()
+        try:
+            painter.translate(
+                panel.left(),
+                panel.top() + (panel.height() - natural.height() * scale) / 2,
+            )
+            painter.scale(scale, scale)
+            content = QRectF(
+                padding,
+                padding,
+                panel.width() / scale - 2 * padding,
+                natural.height() - 2 * padding,
+            )
+            self._paint_rows(painter, content, palette)
+        finally:
+            painter.restore()
 
     def _board_size(self) -> QSizeF:
         if self._board_size_cache is None:
