@@ -23,7 +23,8 @@ from contextlib import contextmanager
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtGui import QFont, QFontInfo
+from conftest import resolved_font_family, restore_application_font
+from PySide6.QtGui import QFont, QFontDatabase
 from PySide6.QtWidgets import QApplication
 from reusable_window import ReusableWindowPool
 from test_dsk12_compact_readout import (
@@ -62,13 +63,28 @@ def _dispose_window_pool() -> Iterator[None]:
     _WINDOW_POOL.close_all()
 
 
+_INSTALLED_FAMILIES: frozenset[str] | None = None
+
+
+def _installed_families() -> frozenset[str]:
+    """Installed family names without fontconfig foundry suffixes."""
+    global _INSTALLED_FAMILIES
+    if _INSTALLED_FAMILIES is None:
+        _INSTALLED_FAMILIES = frozenset(
+            name.split(" [")[0] for name in QFontDatabase.families()
+        )
+    return _INSTALLED_FAMILIES
+
+
 def _resolved_family(font: QFont) -> str:
     """The family Qt draws with, without the foundry fontconfig appends."""
-    return QFontInfo(font).family().split(" [")[0]
+    return resolved_font_family(font)
 
 
 @contextmanager
 def _font_with_scale(app: QApplication, family: str, point_size: float):
+    if family != HOST_FONT and family not in _installed_families():
+        pytest.skip(f"the host has no {family} font")
     previous = QFont(QApplication.font())
     previous_resolved = _resolved_family(previous)
     font = QFont(previous)
@@ -82,16 +98,7 @@ def _font_with_scale(app: QApplication, family: str, point_size: float):
     try:
         yield
     finally:
-        # Clear explicit app-font overrides before restoring previous so
-        # Windows Qt cannot retain the tested family after teardown.
-        QApplication.setFont(QFont())
-        if previous.resolveMask() != 0:
-            QApplication.setFont(previous)
-        if _resolved_family(QApplication.font()) != previous_resolved:
-            restored = QFont(previous)
-            restored.setFamily(previous_resolved)
-            QApplication.setFont(restored)
-        _process(app, 4)
+        restore_application_font(app, previous, previous_resolved)
 
 
 @contextmanager

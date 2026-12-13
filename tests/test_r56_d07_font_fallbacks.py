@@ -69,8 +69,10 @@ def test_windows_font_families_use_windows_stacks_without_dejavu() -> None:
         resolved.display_condensed_family,
         resolved.mono_css,
         resolved.mono_family,
+        *resolved.mono_fallback_families,
     ):
         assert "DejaVu" not in value
+    assert resolved.mono_fallback_families == ("Courier New", "Lucida Console")
 
 
 @pytest.mark.parametrize("platform", ["linux", "freebsd"])
@@ -109,6 +111,7 @@ def test_module_constants_match_current_platform() -> None:
     assert font_families.DISPLAY_CONDENSED_FAMILY == expected.display_condensed_family
     assert font_families.MONO_CSS == expected.mono_css
     assert font_families.MONO_FAMILY == expected.mono_family
+    assert font_families.MONO_FALLBACK_FAMILIES == expected.mono_fallback_families
 
 
 def test_stylesheets_include_resolved_generic_font_fallbacks(
@@ -147,6 +150,57 @@ def test_readout_countdown_font_falls_back_to_fixed_pitch_when_family_missing(
         timer_readout_face, "MONO_FAMILY", "PomodoroughMissingMonoFamily"
     ):
         face = ReadoutFace(QFont(app.font()), state, Qt.LayoutDirection.LeftToRight)
+    assert face._countdown_font.family() == "PomodoroughMissingMonoFamily"
+    fallback_count = len(font_families.MONO_FALLBACK_FAMILIES)
+    assert face._countdown_font.families()[1 : 1 + fallback_count] == list(
+        font_families.MONO_FALLBACK_FAMILIES
+    )
     assert face._countdown_font.styleHint() == QFont.StyleHint.Monospace
     assert face._countdown_font.fixedPitch() is True
     assert QFontInfo(face._countdown_font).fixedPitch() is True
+
+
+def test_readout_countdown_font_probes_database_when_style_hint_is_not_fixed_pitch(
+    app: QApplication,
+) -> None:
+    """Windows offscreen (QFreeTypeFontDatabase) ignores StyleHint.Monospace when
+    every named family is absent; ReadoutFace must still append an installed
+    fixed-pitch family from QFontDatabase."""
+    state = ReadoutState("25:00", "Focus", "Running", 0.5, 2)
+
+    class _NoStyleHintInfo:
+        def __init__(self, font: QFont) -> None:
+            self._font = font
+
+        def fixedPitch(self) -> bool:
+            return "SyntheticFixedMono" in self._font.families()
+
+    with (
+        patch.object(timer_readout_face, "MONO_FAMILY", "MissingPrimaryMono"),
+        patch.object(
+            timer_readout_face,
+            "MONO_FALLBACK_FAMILIES",
+            ("MissingFallbackMono",),
+        ),
+        patch.object(
+            timer_readout_face.QFontDatabase,
+            "families",
+            return_value=["ProportionalSans", "SyntheticFixedMono"],
+        ),
+        patch.object(
+            timer_readout_face.QFontDatabase,
+            "isFixedPitch",
+            side_effect=lambda name: name == "SyntheticFixedMono",
+        ),
+        patch.object(timer_readout_face, "QFontInfo", _NoStyleHintInfo),
+    ):
+        face = ReadoutFace(QFont(app.font()), state, Qt.LayoutDirection.LeftToRight)
+
+    assert face._countdown_font.family() == "MissingPrimaryMono"
+    assert face._countdown_font.families() == [
+        "MissingPrimaryMono",
+        "MissingFallbackMono",
+        "SyntheticFixedMono",
+    ]
+    assert face._countdown_font.styleHint() == QFont.StyleHint.Monospace
+    assert face._countdown_font.fixedPitch() is True
