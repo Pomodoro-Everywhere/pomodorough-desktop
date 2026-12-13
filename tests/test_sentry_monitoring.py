@@ -1645,5 +1645,216 @@ class TestRunnerCaptureSilenceTests(unittest.TestCase):
             sentry_monitoring._ORIGINAL_SYS_EXCEPTHOOK = saved
 
 
+class R56D01ExceptionValueScrubTests(unittest.TestCase):
+    def test_safe_exception_message_survives_scrub(self) -> None:
+        abi_msg = "malformed projection.apply.v2 output: unexpected status"
+        event = {
+            "exception": {
+                "values": [
+                    {"type": "ValueError", "value": "invalid payload version"},
+                    {"type": "SharedCoreABIError", "value": abi_msg},
+                ]
+            }
+        }
+        scrubbed = scrub_sentry_event(event, None)
+        values = scrubbed["exception"]["values"]
+        self.assertEqual(values[0]["value"], "invalid payload version")
+        self.assertEqual(values[1]["value"], abi_msg)
+        legacy = {"exception": [{"type": "SharedCoreABIError", "value": abi_msg}]}
+        self.assertEqual(
+            scrub_sentry_event(legacy, None)["exception"][0]["value"], abi_msg
+        )
+
+    def test_real_sdk_exception_message_survives_before_send(self) -> None:
+        import sentry_sdk
+        from sentry_sdk.transport import Transport
+
+        from pomodorough.shared_core import SharedCoreABIError
+
+        events: list[dict] = []
+
+        class _MemoryTransport(Transport):
+            def capture_envelope(self, envelope) -> None:  # type: ignore[override]
+                payload = envelope.get_event()
+                if payload is not None:
+                    events.append(payload)
+
+        abi_msg = "malformed projection.apply.v2 output: unexpected status"
+        client = sentry_sdk.Client(
+            dsn=DSN,
+            transport=_MemoryTransport(),
+            default_integrations=False,
+            include_local_variables=False,
+            send_client_reports=False,
+            before_send=scrub_sentry_event,
+        )
+        try:
+            with sentry_sdk.isolation_scope() as scope:
+                scope.set_client(client)
+                try:
+                    raise SharedCoreABIError(abi_msg)
+                except SharedCoreABIError as exc:
+                    sentry_sdk.capture_exception(exc)
+        finally:
+            client.close()
+        self.assertEqual(len(events), 1)
+        exc_entry = events[0]["exception"]["values"][0]
+        self.assertEqual(exc_entry["type"], "SharedCoreABIError")
+        self.assertEqual(exc_entry["value"], abi_msg)
+
+    def test_exception_message_still_scrubs_secrets_and_pii(self) -> None:
+        invite = "pomodorough1.eyJ2IjoxLCJyb29tSWQiOiJhYmMifQ"
+        pw = "pass" + "word"
+        message = (
+            "SharedCoreABIError for alice@example.com at /Users/alice/db.sqlite3 "
+            "and C:\\Users\\Bob\\app.log Bearer ya29.secret-tok "
+            f"{invite} https://x/cb?code=oauth-secret&next=1 "
+            '{"' + pw + '":"pw-secret","key":"k-secret","value":"v-secret"} '
+            "peer 192.168.1.10"
+        )
+        scrubbed = scrub_sentry_event(
+            {"exception": {"values": [{"type": "RuntimeError", "value": message}]}},
+            None,
+        )
+        value = scrubbed["exception"]["values"][0]["value"]
+        self.assertNotEqual(value, "[Filtered]")
+        self.assertIn("SharedCoreABIError for", value)
+        self.assertIn("next=1", value)
+        for raw in (
+            "alice@example.com", "/Users/alice", "C:\\Users\\Bob",
+            "ya29.secret-tok", invite, "oauth-secret",
+            "pw-secret", "k-secret", "v-secret", "192.168.1.10",
+        ):
+            with self.subTest(raw=raw):
+                self.assertNotIn(raw, value)
+
+    def test_frame_vars_and_nested_key_value_dicts_stay_filtered(self) -> None:
+        event = {
+            "key": "root-key-secret",
+            "value": "root-value-secret",
+            "extra": {
+                "nested": {"key": "extra-key", "value": "extra-val"},
+                "exception": {"values": [{"value": "spoofed-exc-secret"}]},
+            },
+            "contexts": {"nested": {"key": "ctx-key", "value": "ctx-val"}},
+            "exception": {
+                "values": [
+                    {
+                        "type": "SharedCoreABIError",
+                        "value": "unexpected status",
+                        "mechanism": {"data": {"key": "m-key", "value": "m-val"}},
+                        "stacktrace": {
+                            "frames": [
+                                {
+                                    "function": "bind",
+                                    "vars": {"key": b"K" * 32, "value": b"V" * 32},
+                                }
+                            ]
+                        },
+                    },
+                    {"type": "RuntimeError", "value": {"key": "d-k", "value": "d-v"}},
+                ]
+            },
+        }
+        scrubbed = scrub_sentry_event(event, None)
+        rendered = json.dumps(scrubbed)
+        for raw in (
+            "root-key-secret", "root-value-secret", "extra-key", "extra-val",
+            "spoofed-exc-secret", "ctx-key", "ctx-val", "m-key", "m-val",
+            "K" * 32, "V" * 32, "d-k", "d-v",
+        ):
+            with self.subTest(raw=raw):
+                self.assertNotIn(raw, rendered)
+        exc0 = scrubbed["exception"]["values"][0]
+        self.assertEqual(exc0["value"], "unexpected status")
+        self.assertEqual(
+            exc0["stacktrace"]["frames"][0]["vars"],
+            {"key": "[Filtered]", "value": "[Filtered]"},
+        )
+        self.assertEqual(
+            scrubbed["exception"]["values"][1]["value"],
+            {"key": "[Filtered]", "value": "[Filtered]"},
+        )
+
+    def test_breadcrumb_and_non_schema_exception_keys_stay_filtered(self) -> None:
+        event = {
+            "breadcrumbs": {
+                "values": [
+                    {
+                        "message": "sync ok",
+                        "data": {"key": "crumb-key", "value": "crumb-val"},
+                    }
+                ]
+            },
+            "exception": {
+                "values": [
+                    {
+                        "type": "SharedCoreABIError",
+                        "value": "unexpected status",
+                        "key": "exc-key-secret",
+                        "VALUE": "exc-upper-secret",
+                    }
+                ]
+            },
+        }
+        scrubbed = scrub_sentry_event(event, None)
+        rendered = json.dumps(scrubbed)
+        for raw in ("crumb-key", "crumb-val", "exc-key-secret", "exc-upper-secret"):
+            with self.subTest(raw=raw):
+                self.assertNotIn(raw, rendered)
+        exc0 = scrubbed["exception"]["values"][0]
+        self.assertEqual(exc0["value"], "unexpected status")
+        self.assertEqual(exc0["key"], "[Filtered]")
+        self.assertEqual(exc0["VALUE"], "[Filtered]")
+        self.assertEqual(
+            scrubbed["breadcrumbs"]["values"][0]["data"],
+            {"key": "[Filtered]", "value": "[Filtered]"},
+        )
+        crumb_spoof = {"exception": {"values": [{"value": "crumb-spoof-secret"}]}}
+        spoofed = scrub_sentry_breadcrumb(crumb_spoof, None)
+        self.assertEqual(spoofed["exception"]["values"][0]["value"], "[Filtered]")
+
+    def test_tags_list_forms_keep_safe_tags_and_filter_secrets(self) -> None:
+        object_tags = {
+            "tags": [
+                {"key": "component", "value": "shared_core"},
+                {"key": "detail", "value": "user alice@example.com at /Users/alice/x"},
+                {"key": "token", "value": "secret-tok"},
+                {"key": "key", "value": "secret-bare-key"},
+                {"key": "value", "value": "secret-bare-value"},
+                {"key": "alice@example.com", "value": "private-key-val"},
+                {"key": "component", "value": "extra-shape", "other": "x"},
+            ]
+        }
+        cleaned = scrub_sentry_event(object_tags, None)["tags"]
+        self.assertEqual(cleaned[0], {"key": "component", "value": "shared_core"})
+        self.assertEqual(
+            cleaned[1],
+            {"key": "detail", "value": "user [Filtered] at /Users/[Filtered]/x"},
+        )
+        self.assertEqual(cleaned[2], {"key": "token", "value": "[Filtered]"})
+        self.assertEqual(cleaned[3], {"key": "key", "value": "[Filtered]"})
+        self.assertEqual(cleaned[4], {"key": "value", "value": "[Filtered]"})
+        self.assertEqual(cleaned[5], {"key": "[Filtered key 1]", "value": "[Filtered]"})
+        self.assertEqual(cleaned[6], "[Filtered]")
+        pair_tags = {
+            "tags": [
+                ["component", "shared_core"],
+                ["token", "pair-secret"],
+                ["to\tken", "tab-secret"],
+                "flattened-secret",
+            ]
+        }
+        self.assertEqual(
+            scrub_sentry_event(pair_tags, None)["tags"],
+            [
+                ["component", "shared_core"],
+                ["token", "[Filtered]"],
+                ["[Filtered key 1]", "[Filtered]"],
+                "[Filtered]",
+            ],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
