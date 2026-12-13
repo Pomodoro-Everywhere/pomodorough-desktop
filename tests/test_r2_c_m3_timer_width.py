@@ -62,11 +62,11 @@ def _timer_window(app: QApplication, tmp_path: Path, locale: str, size: str):
     window.tick_timer.stop()
     window.sync_timer.stop()
     window.show()
-    _process(app, 6)
+    _process(app, 12)
     try:
         if size == "minimum":
             window.resize(window.minimumSize())
-            _process(app, 6)
+            _process(app, 12)
             assert window.size() == window.minimumSize()
         yield window
     finally:

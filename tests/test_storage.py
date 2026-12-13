@@ -154,6 +154,7 @@ class StorageTests(unittest.TestCase):
         ):
             with self.subTest(error=type(platform_error).__name__):
                 with patch.object(storage_model, "datetime") as datetime_type:
+                    storage_model.utc_timestamp.cache_clear()
                     datetime_type.fromtimestamp.side_effect = platform_error
                     with self.assertRaisesRegex(
                         ValueError, "^timestamp is out of range$"

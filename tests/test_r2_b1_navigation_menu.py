@@ -30,7 +30,7 @@ from pomodorough.screen_navigation import ScreenNavigation
 from pomodorough.task_undo_banner import TaskUndoBanner
 from pomodorough.timer_screen import TimerScreen
 
-LONG_LABEL_REPEAT = 12
+LONG_LABEL_REPEAT = 24
 
 
 @pytest.fixture(scope="module")

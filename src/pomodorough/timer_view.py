@@ -23,9 +23,10 @@ from .railway_palette import (
     PLATFORM,
     PLATFORM_DEEP,
     PORCELAIN,
-    SIGNAL,
+    SIGNAL_DEEP,
     STEEL,
     TICKET,
+    TRACK,
     signal_accent,
 )
 from .timer_readout_face import LEAST_SCALE, ReadoutFace, ReadoutState
@@ -294,14 +295,14 @@ class _ClockRenderer:
         arc = self.geometry.arc_rect()
         stroke = self.geometry.side * 0.023
         self.painter.setBrush(Qt.BrushStyle.NoBrush)
-        self.painter.setPen(QPen(QColor("#2b415f"), stroke))
+        self.painter.setPen(QPen(QColor(TRACK), stroke))
         self.painter.drawEllipse(arc)
 
     def _paint_progress_arc(self) -> None:
         arc = self.geometry.arc_rect()
         stroke = self.geometry.side * 0.023
         self.painter.setBrush(Qt.BrushStyle.NoBrush)
-        accent = {"short_break": "#a8d9cb", "long_break": TICKET}.get(self.phase_id, SIGNAL)
+        accent = {"short_break": "#a8d9cb", "long_break": TICKET}.get(self.phase_id, SIGNAL_DEEP)
         self.painter.setPen(QPen(QColor(accent), stroke, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         self.painter.drawArc(arc, 90 * 16, -round(self.progress * 360 * 16))
         angle = math.radians(self.progress * 360 - 90)
