@@ -57,6 +57,7 @@ class V2EmulatingSharedCore:
     """Real Core plus a spec-derived v2 delivery stage for client tests."""
 
     TEST_ONLY_DOUBLE = True
+    _returns_fresh_json = True
 
     def __init__(self) -> None:
         self.delegate = SharedCore()
@@ -67,9 +68,7 @@ class V2EmulatingSharedCore:
             result = self._rebase_v2(input_value)
             self.calls.append((operation, deepcopy(input_value), deepcopy(result)))
             return result
-        result = self.delegate.dispatch(operation, input_value)
-        self.calls.append((operation, deepcopy(input_value), deepcopy(result)))
-        return result
+        return self.delegate.dispatch(operation, input_value)
 
     def _rebase_v2(self, input_value: object) -> dict[str, Any]:
         if not isinstance(input_value, dict):

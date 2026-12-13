@@ -89,7 +89,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        os: [ubuntu-24.04]
         python-version: ["3.14"]
     steps:
       - name: Check out source
@@ -104,6 +104,17 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
+
+      - name: Cache uv and Wasmtime
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cache/uv
+            ~/.cache/wasmtime
+          key: uv-wasmtime-${{ runner.os }}-${{ matrix.python-version }}-${{ env.CORE_COMMIT }}-${{ hashFiles('uv.lock') }}
+          restore-keys: |
+            uv-wasmtime-${{ runner.os }}-${{ matrix.python-version }}-${{ env.CORE_COMMIT }}-
+            uv-wasmtime-${{ runner.os }}-${{ matrix.python-version }}-
 
       - name: Install Qt runtime libraries
         if: runner.os == 'Linux'
@@ -122,15 +133,6 @@ jobs:
 
       - name: Import application entry points
         run: python -c "import pomodorough.app, pomodorough.cli, pomodorough.tui"
-
-      - name: Smoke installed macOS package
-        if: runner.os == 'macOS'
-        run: |
-          python -m pip check
-          python -c 'from importlib.metadata import distribution; from inspect import signature; expected = {"pomodorough": "pomodorough.app:main", "pomodorough-cli": "pomodorough.cli:main", "pomodorough-tui": "pomodorough.tui:main"}; entries = {entry.name: entry for entry in distribution("pomodorough-linux").entry_points if entry.group == "console_scripts"}; assert set(entries) == set(expected); assert all(entries[name].value == target for name, target in expected.items()); loaded = {name: entries[name].load() for name in expected}; assert all(callable(target) and signature(target).bind() is not None for target in loaded.values())'
-          python -c 'import os; from contextlib import ExitStack; from importlib.metadata import distribution; from unittest.mock import patch; entry = next(entry for entry in distribution("pomodorough-linux").entry_points if entry.group == "console_scripts" and entry.name == "pomodorough"); target = entry.load(); stack = ExitStack(); application = stack.enter_context(patch("pomodorough.app.QApplication")); stack.enter_context(patch("pomodorough.app.QIcon")); lock = stack.enter_context(patch("pomodorough.app._instance_lock")); stack.enter_context(patch("pomodorough.app.Store")); stack.enter_context(patch("pomodorough.app.CloudService")); stack.enter_context(patch("pomodorough.app._iroh_service")); stack.enter_context(patch("pomodorough.app.MainWindow")); stack.enter_context(patch("pomodorough.app.QTimer")); stack.enter_context(patch("pomodorough.app.signal.signal")); os.environ.pop("POMODOROUGH_SCREENSHOT", None); lock.return_value.tryLock.return_value = True; application.return_value.exec.return_value = 0; assert target() == 0; application.return_value.exec.assert_called_once_with(); stack.close()'
-          pomodorough-cli --help
-          pomodorough-tui --help
 
       - name: Run tests
         env:
@@ -153,13 +155,6 @@ jobs:
       - name: Test optional Iroh runtime
         if: runner.os == 'Linux' || runner.os == 'Windows'
         shell: bash
-        run: |
-          python -m pip install ".[iroh]"
-          python -c "import iroh; assert len(iroh.SecretKey.generate().to_bytes()) == 32"
-          QT_QPA_PLATFORM=offscreen python -m unittest tests.test_iroh_network -v
-
-      - name: Test optional Iroh runtime on macOS
-        if: runner.os == 'macOS'
         run: |
           python -m pip install ".[iroh]"
           python -c "import iroh; assert len(iroh.SecretKey.generate().to_bytes()) == 32"
@@ -302,11 +297,11 @@ jobs:
       - name: Review dependency changes
         uses: actions/dependency-review-action@2031cfc080254a8a887f58cffee85186f0e49e48 # v4
 
-  tests-windows:
+  tests-macos:
     needs: candidate-source
-    name: Tests (windows-2025, Python ${{ matrix.python-version }}, shard ${{ matrix.shard }}/2)
-    runs-on: windows-2025
-    timeout-minutes: 20
+    name: Tests (macos-15, Python ${{ matrix.python-version }}, shard ${{ matrix.shard }}/2)
+    runs-on: macos-15
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -326,6 +321,92 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
 
+      - name: Cache uv and Wasmtime
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cache/uv
+            ~/Library/Caches/BytecodeAlliance.wasmtime
+          key: uv-wasmtime-${{ runner.os }}-${{ matrix.python-version }}-${{ env.CORE_COMMIT }}-${{ hashFiles('uv.lock') }}
+          restore-keys: |
+            uv-wasmtime-${{ runner.os }}-${{ matrix.python-version }}-${{ env.CORE_COMMIT }}-
+            uv-wasmtime-${{ runner.os }}-${{ matrix.python-version }}-
+
+      - name: Install macOS package and test runner
+        run: |
+          python -m pip install . pytest==9.1.1 pytest-xdist==3.8.0
+          python -m pip install --disable-pip-version-check --no-deps uv==0.12.5
+
+      - name: Import macOS application entry points
+        run: python -c "import pomodorough.app, pomodorough.cli, pomodorough.tui"
+
+      - name: Smoke installed macOS package
+        if: runner.os == 'macOS'
+        run: |
+          python -m pip check
+          python -c 'from importlib.metadata import distribution; from inspect import signature; expected = {"pomodorough": "pomodorough.app:main", "pomodorough-cli": "pomodorough.cli:main", "pomodorough-tui": "pomodorough.tui:main"}; entries = {entry.name: entry for entry in distribution("pomodorough-linux").entry_points if entry.group == "console_scripts"}; assert set(entries) == set(expected); assert all(entries[name].value == target for name, target in expected.items()); loaded = {name: entries[name].load() for name in expected}; assert all(callable(target) and signature(target).bind() is not None for target in loaded.values())'
+          python -c 'import os; from contextlib import ExitStack; from importlib.metadata import distribution; from unittest.mock import patch; entry = next(entry for entry in distribution("pomodorough-linux").entry_points if entry.group == "console_scripts" and entry.name == "pomodorough"); target = entry.load(); stack = ExitStack(); application = stack.enter_context(patch("pomodorough.app.QApplication")); stack.enter_context(patch("pomodorough.app.QIcon")); lock = stack.enter_context(patch("pomodorough.app._instance_lock")); stack.enter_context(patch("pomodorough.app.Store")); stack.enter_context(patch("pomodorough.app.CloudService")); stack.enter_context(patch("pomodorough.app._iroh_service")); stack.enter_context(patch("pomodorough.app.MainWindow")); stack.enter_context(patch("pomodorough.app.QTimer")); stack.enter_context(patch("pomodorough.app.signal.signal")); os.environ.pop("POMODOROUGH_SCREENSHOT", None); lock.return_value.tryLock.return_value = True; application.return_value.exec.return_value = 0; assert target() == 0; application.return_value.exec.assert_called_once_with(); stack.close()'
+          pomodorough-cli --help
+          pomodorough-tui --help
+
+      - name: Run macOS test shard
+        env:
+          QT_QPA_PLATFORM: offscreen
+          FONTCONFIG_FILE: ${{ runner.os == 'Linux' && format('{0}/tests/fonts/dejavu-sans.conf', github.workspace) || '' }}
+          UV_PYTHON: ${{ matrix.python-version }}
+        run: uv run --frozen --with pytest==9.1.1 --with pytest-xdist==3.8.0 python -m pytest tests -v -n auto --dist worksteal --pomodorough-shard=${{ matrix.shard }}/2 --junitxml=pytest-results.xml
+
+      - name: Retain macOS pytest evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: pytest-macos-15-python-${{ matrix.python-version }}-shard-${{ matrix.shard }}
+          path: pytest-results.xml
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Test optional Iroh runtime on macOS
+        if: runner.os == 'macOS' && matrix.shard == 1
+        run: |
+          python -m pip install ".[iroh]"
+          python -c "import iroh; assert len(iroh.SecretKey.generate().to_bytes()) == 32"
+          QT_QPA_PLATFORM=offscreen python -m unittest tests.test_iroh_network -v
+
+  tests-windows:
+    needs: candidate-source
+    name: Tests (windows-2025, Python ${{ matrix.python-version }}, shard ${{ matrix.shard }}/3)
+    runs-on: windows-2025
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.14"]
+        shard: [1, 2, 3]
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Verify checked out source
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Cache uv and Wasmtime
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/AppData/Local/uv/cache
+            ~/AppData/Local/BytecodeAlliance/wasmtime
+          key: uv-wasmtime-${{ runner.os }}-${{ matrix.python-version }}-${{ env.CORE_COMMIT }}-${{ hashFiles('uv.lock') }}
+          restore-keys: |
+            uv-wasmtime-${{ runner.os }}-${{ matrix.python-version }}-${{ env.CORE_COMMIT }}-
+            uv-wasmtime-${{ runner.os }}-${{ matrix.python-version }}-
+
       - name: Install Windows package and test runner
         run: |
           python -m pip install . pytest==9.1.1 pytest-xdist==3.8.0
@@ -339,7 +420,7 @@ jobs:
           QT_QPA_PLATFORM: offscreen
           FONTCONFIG_FILE: ${{ runner.os == 'Linux' && format('{0}/tests/fonts/dejavu-sans.conf', github.workspace) || '' }}
           UV_PYTHON: ${{ matrix.python-version }}
-        run: uv run --frozen --with pytest==9.1.1 --with pytest-xdist==3.8.0 python -m pytest tests -v -n auto --dist worksteal --pomodorough-shard=${{ matrix.shard }}/2 --junitxml=pytest-results.xml
+        run: uv run --frozen --with pytest==9.1.1 --with pytest-xdist==3.8.0 python -m pytest tests -v -n auto --dist worksteal --pomodorough-shard=${{ matrix.shard }}/3 --junitxml=pytest-results.xml
 
       - name: Retain Windows pytest evidence
         if: always()

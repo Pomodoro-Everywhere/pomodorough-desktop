@@ -23,11 +23,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PySide6.QtCore import QSize
 from PySide6.QtWidgets import QApplication
+from reusable_window import ReusableWindowPool
 from test_r2_c_m3_timer_width import (
     _assert_label_room,
     _assert_whole,
     _rect_in,
-    _timer_window,
 )
 from test_r52_d05_nav_reflow import _process, _scaled_font
 
@@ -38,6 +38,7 @@ SCALES = (1, 2, 3)
 # The audit's 800 px screen, and a common laptop width.
 SCREEN_WIDTHS = (800, 1280)
 WINDOW_HEIGHT = 760
+_WINDOW_POOL = ReusableWindowPool(authenticated=False)
 
 
 @pytest.fixture(scope="module")
@@ -45,19 +46,25 @@ def app():
     yield QApplication.instance() or QApplication([])
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _dispose_window_pool():
+    yield
+    _WINDOW_POOL.close_all()
+
+
 @contextmanager
-def _settings_open(app, tmp_path, locale, scale, screen_width):
+def _settings_open(app, _tmp_path, locale, scale, screen_width):
     base = QApplication.font().pointSizeF()
     screen = QSize(screen_width, WINDOW_HEIGHT + base * 6)
     with (
         patch.object(MainWindow, "_available_screen_size", return_value=screen),
         _scaled_font(app, base * scale),
-        _timer_window(app, tmp_path, locale, "default") as window,
+        _WINDOW_POOL.timer_window(app, locale, "default") as window,
     ):
         window.resize(screen_width, WINDOW_HEIGHT)
-        _process(app, 12)
+        _process(app, 6)
         window.settings_button.setChecked(True)
-        _process(app, 12)
+        _process(app, 6)
         yield window
 
 

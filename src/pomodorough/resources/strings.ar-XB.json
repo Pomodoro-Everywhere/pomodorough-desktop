@@ -350,5 +350,5 @@
   "tui.pending_mark": "⟦‼  | pëndïng sync ‼⟧",
   "tui.phase_task": "⟦‼ {phase}: {task} ‼⟧",
   "tui.too_small": "⟦‼ Tërmïnål tøø småll (mïnïmüm 40x12). ‼⟧",
-  "window.title": "⟦‼ Pømødørøügh — Tïmë, ïn trånsït ‼⟧"
+  "window.title": "⟦‼ Pømødørøügh ‼⟧"
 }

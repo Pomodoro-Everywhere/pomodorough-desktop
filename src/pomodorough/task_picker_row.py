@@ -15,7 +15,26 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from PySide6.QtWidgets import QBoxLayout, QFrame, QLayoutItem
+from PySide6.QtWidgets import QBoxLayout, QFrame, QLabel, QLayoutItem
+
+
+def _item_height_for_width(item: QLayoutItem, width: int) -> int:
+    if not item.hasHeightForWidth():
+        return item.sizeHint().height()
+    widget = item.widget()
+    if not isinstance(widget, QLabel):
+        return item.heightForWidth(width)
+    state = (widget.font(), widget.text(), widget.wordWrap(), widget.styleSheet())
+    if getattr(widget, "_cached_hfw_state", None) != state:
+        widget._cached_hfw_state = state  # type: ignore[attr-defined]
+        widget._cached_hfw = {}  # type: ignore[attr-defined]
+    cache: dict[int, int] = widget._cached_hfw  # type: ignore[attr-defined]
+    cached = cache.get(width)
+    if cached is not None:
+        return cached
+    height = item.heightForWidth(width)
+    cache[width] = height
+    return height
 
 
 @dataclass(frozen=True)
@@ -67,12 +86,7 @@ def stacked_height(panel: QFrame, width: int) -> int:
     """Height of the label above the picker in a panel this wide."""
     chrome_width, chrome_height = _chrome(panel)
     inner = width - chrome_width
-    heights = [
-        item.heightForWidth(inner)
-        if item.hasHeightForWidth()
-        else item.sizeHint().height()
-        for item in _items(panel)
-    ]
+    heights = [_item_height_for_width(item, inner) for item in _items(panel)]
     gaps = panel.layout().spacing() * (len(heights) - 1)
     return sum(heights) + gaps + chrome_height
 
@@ -97,9 +111,7 @@ def _wrapped_row_height(panel: QFrame, width: int) -> int:
     """Height of the label beside the picker in a panel this wide. The
     label wraps onto more lines when the row gets less than it asks for."""
     heights = [
-        item.heightForWidth(share)
-        if item.hasHeightForWidth()
-        else item.sizeHint().height()
+        _item_height_for_width(item, share)
         for item, share in zip(_items(panel), _row_shares(panel, width), strict=True)
     ]
     return max(heights) + _chrome(panel)[1]

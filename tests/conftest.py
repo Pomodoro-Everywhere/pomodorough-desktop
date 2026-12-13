@@ -82,13 +82,48 @@ def pinned_font_problem(
     )
 
 
+def _belongs_to_reused_window(widget: object) -> bool:
+    current = widget
+    while current is not None:
+        if getattr(current, "_pomodorough_reused_window", False):
+            return True
+        parent = getattr(current, "parent", None)
+        current = parent() if callable(parent) else None
+    return False
+
+
+def _release_top_level_widgets() -> None:
+    """Destroy deferred-deleted objects and any top-level widgets a test leaked."""
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    leftover = [
+        widget
+        for widget in QApplication.topLevelWidgets()
+        if not _belongs_to_reused_window(widget)
+    ]
+    if not leftover:
+        return
+    for widget in leftover:
+        try:
+            if hasattr(widget, "quitting"):
+                widget.quitting = True
+            for timer_name in ("tick_timer", "sync_timer"):
+                timer = getattr(widget, timer_name, None)
+                if timer is not None:
+                    timer.stop()
+            widget.close()
+            widget.deleteLater()
+        except RuntimeError:
+            pass
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> Iterator[None]:
-    """Delete the objects a test released with deleteLater.
+    """Delete the objects a test released with deleteLater or left alive.
 
     The suite never runs a Qt event loop, and processEvents does not deliver
-    a deferred delete posted outside one, so every released window stayed
-    alive for the rest of the process. Thousands of leftover widgets made
+    a deferred delete posted outside one, so every released or unclosed
+    window stayed alive for the rest of the process. Leftover windows made
     each later application font, palette or style change and each
     processEvents call slower, which pushed CI past its time limit. This
     runs after the fixture finalizers, so their deleteLater calls count too.
@@ -96,7 +131,7 @@ def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> 
     try:
         return (yield)
     finally:
-        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        _release_top_level_widgets()
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -198,17 +233,41 @@ def isolated_lock_folder(
         pytest.fail("\n".join(violations), pytrace=False)
 
 
+@pytest.fixture(autouse=True)
+def fast_test_sqlite_sync(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Skip physical fsync barriers on disposable test SQLite files.
+
+    WAL mode, transactions, locks, and multi-process visibility stay identical,
+    while avoiding NTFS/APFS FlushFileBuffers stalls on hundreds of test commits.
+    """
+    from pomodorough.storage import Store
+
+    original = Store._enable_write_ahead_log
+
+    def enable_wal_without_disk_sync(store: Store) -> None:
+        original(store)
+        store.connection.execute("PRAGMA synchronous=OFF")
+
+    monkeypatch.setattr(Store, "_enable_write_ahead_log", enable_wal_without_disk_sync)
+
+
+def _shard_for_position(position: int, shard_total: int) -> int:
+    """Deterministic snake assignment so 2-locale parametrized suites split evenly."""
+    block, offset = divmod(position, shard_total)
+    return offset if block % 2 == 0 else shard_total - 1 - offset
+
+
 def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(
         "--pomodorough-shard",
         action="store",
         default="",
-        help="Optional deterministic round-robin shard selector (i/n).",
+        help="Optional deterministic balanced shard selector (i/n).",
     )
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    """Optional deterministic round-robin sharding via --pomodorough-shard=i/n."""
+    """Optional deterministic balanced sharding via --pomodorough-shard=i/n."""
     raw = str(config.getoption("--pomodorough-shard") or "").strip()
     if not raw:
         return
@@ -219,5 +278,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     if not (1 <= shard_index <= shard_total):
         raise pytest.UsageError(f"--pomodorough-shard={raw!r} out of range")
     items[:] = [
-        item for position, item in enumerate(items) if position % shard_total == shard_index - 1
+        item
+        for position, item in enumerate(items)
+        if _shard_for_position(position, shard_total) == shard_index - 1
     ]

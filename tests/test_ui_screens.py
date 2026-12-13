@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QApplication, QPushButton
 from pomodorough.arrivals_screen import ArrivalsScreen
 from pomodorough.localization import Strings
 from pomodorough.network_screen import NetworkScreen
-from pomodorough.tasks_screen import TasksScreen
+from pomodorough.tasks_screen import FOCUS_COLUMN, TasksScreen
 from pomodorough.timer_screen import TimerScreen
 from pomodorough.ui_controller import WindowApplicationController
 from pomodorough.ui_views import ScreenNavigation
@@ -262,6 +262,44 @@ class ScreenSignalTests(unittest.TestCase):
         self.assertTrue(screen.task_combo.isEnabled())
         self.assertEqual(screen.task_combo.currentData(), "task-1")
         self.assertEqual(screen.active_task_context.text(), "")
+
+    def test_board_focus_follows_projection_and_preserves_the_title_editor(self) -> None:
+        screen = TasksScreen(self.strings)
+        requests = []
+        screen.focus_task_requested.connect(requests.append)
+        tasks = [{"id": "a", "title": "Plan"}, {"id": "b", "title": "Draft"}]
+        screen.render(tasks, [], mutations_enabled=True, selected_task_id="a")
+        first, second = (screen.task_table.cellWidget(row, FOCUS_COLUMN) for row in range(2))
+        self.assertEqual(second.accessibleName(), "Focus task, Draft")
+        first.click()
+        second.click()
+        self.assertEqual(requests, ["b"])
+        self.assertTrue(first.isChecked())
+        self.assertFalse(second.isChecked())
+        screen._begin_rename(0)
+        editor = screen._rename_editor()
+        self.assertIsNotNone(editor)
+        screen.render(tasks, [], mutations_enabled=True, selected_task_id="b")
+        self.assertIs(screen._rename_editor(), editor)
+        self.assertFalse(first.isChecked())
+        self.assertTrue(second.isChecked())
+        screen.render(tasks, [], mutations_enabled=False, selected_task_id="b")
+        first.click()
+        self.assertEqual(requests, ["b"])
+
+    def test_keyboard_focus_stays_on_the_same_focus_button_after_reordering(self) -> None:
+        screen = TasksScreen(self.strings)
+        self.addCleanup(screen.close)
+        tasks = [{"id": "a", "title": "Plan"}, {"id": "b", "title": "Draft"}]
+        screen.render(tasks, [], mutations_enabled=True)
+        screen.show()
+        screen.activateWindow()
+        self.app.processEvents()
+        previous = screen.task_table.cellWidget(1, FOCUS_COLUMN)
+        previous.setFocus()
+        screen.render(tasks[::-1], [], mutations_enabled=True)
+        self.assertFalse(previous.isVisible())
+        self.assertIs(self.app.focusWidget(), screen.task_table.cellWidget(0, FOCUS_COLUMN))
 
     def test_tasks_screen_renders_and_emits_task_payloads(self) -> None:
         screen = TasksScreen(self.strings)

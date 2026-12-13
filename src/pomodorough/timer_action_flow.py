@@ -52,9 +52,24 @@ def fill_line(widths: list[int], room: int, spacing: int) -> list[int]:
 
 def flowed_height(sizes: list[tuple[int, int]], room: int, spacing: int) -> int:
     """Height of items of these (width, height) sizes when they flow into room."""
-    lines = pack_lines([width for width, _ in sizes], room, spacing)
-    heights = [max(sizes[index][1] for index in line) for line in lines]
-    return sum(heights) + spacing * max(0, len(lines) - 1)
+    if not sizes:
+        return 0
+    total = 0
+    used = 0
+    line_height = 0
+    first = True
+    for width, height in sizes:
+        if not first and used + spacing + width <= room:
+            used += spacing + width
+            if height > line_height:
+                line_height = height
+        else:
+            if not first:
+                total += line_height + spacing
+            used = width
+            line_height = height
+            first = False
+    return total + line_height
 
 
 class TimerActionFlow(QLayout):

@@ -7,11 +7,12 @@ import json
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
+from functools import lru_cache
 from importlib.resources import files
 from threading import Lock
 from typing import Any, Final, Protocol, Self
 
-from wasmtime import Engine, Func, Instance, Memory, Module, Store, WasmtimeError
+from wasmtime import Config, Engine, Func, Instance, Memory, Module, Store, WasmtimeError
 
 CORE_COMMIT: Final = "7bd3d769e1b3c2c1bd40c3eccefc779c37a53f82"
 CORE_SHA256: Final = "9b5241e700f24ffb2c9f547753d37197865ec1469de36e5f2e0054520cbdc19f"
@@ -27,6 +28,16 @@ _COMPILED_MODULE_LOCK = Lock()
 _COMPILED_MODULE: tuple[Engine, Module] | None = None
 
 
+def _new_wasm_engine() -> Engine:
+    """Create a Wasmtime engine with on-disk compilation caching when writable."""
+    try:
+        config = Config()
+        config.cache = True
+        return Engine(config)
+    except WasmtimeError:
+        return Engine()
+
+
 def _compiled_core_module(wasm: bytes) -> tuple[Engine, Module]:
     """Compile the verified pinned WASM module once per process."""
     global _COMPILED_MODULE
@@ -35,7 +46,7 @@ def _compiled_core_module(wasm: bytes) -> tuple[Engine, Module]:
         return cached
     with _COMPILED_MODULE_LOCK:
         if _COMPILED_MODULE is None:
-            engine = Engine()
+            engine = _new_wasm_engine()
             _COMPILED_MODULE = (engine, Module(engine, wasm))
         return _COMPILED_MODULE
 
@@ -125,11 +136,13 @@ def _reject_json_constant(value: str) -> object:
 
 
 def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    result: dict[str, object] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError(f"duplicate JSON object key: {key}")
-        result[key] = value
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        seen: set[str] = set()
+        for key, _value in pairs:
+            if key in seen:
+                raise ValueError(f"duplicate JSON object key: {key}")
+            seen.add(key)
     return result
 
 
@@ -200,6 +213,8 @@ class _DispatchBuffers:
 
 class SharedCore:
     """Locked adapter around shared core exports and linear memory."""
+
+    _returns_fresh_json: Final = True
 
     def __init__(self) -> None:
         self._initialize(_read_packaged_wasm())
@@ -465,7 +480,8 @@ def apply_projection_v2(
 ) -> ProjectionApplyV2:
     """Use one strict adapter for production and injected SharedCore dispatchers."""
     value = dispatcher.dispatch("projection.apply.v2", input_value)
-    return _validated_projection(value, input_value)
+    copy_output = not getattr(dispatcher, "_returns_fresh_json", False)
+    return _validated_projection(value, input_value, copy_output=copy_output)
 
 
 _PENDING_DOMAINS: Final = (
@@ -490,8 +506,9 @@ def checkpoint_projection_v1(
 ) -> ProjectionCheckpointV1:
     """Fold the oldest settled pending items into a new projection base."""
     value = dispatcher.dispatch("projection.checkpoint.v1", input_value)
+    copy_output = not getattr(dispatcher, "_returns_fresh_json", False)
     try:
-        return _validated_checkpoint(value, input_value)
+        return _validated_checkpoint(value, input_value, copy_output=copy_output)
     except SharedCoreABIError as error:
         raise SharedCoreABIError(
             f"malformed projection.checkpoint.v1 output: {error}"
@@ -499,14 +516,14 @@ def checkpoint_projection_v1(
 
 
 def _validated_checkpoint(
-    value: object, input_value: object
+    value: object, input_value: object, *, copy_output: bool = True
 ) -> ProjectionCheckpointV1:
     output = _exact_object(value, {"checkpoint", "folded"}, label="output")
     base = validated_projection_base(output["checkpoint"], "checkpoint", source="checkpoint base")
     operations = _input_operations(input_value)
     folded = _exact_object(output["folded"], set(_PENDING_DOMAINS), label="folded")
     return ProjectionCheckpointV1(
-        checkpoint=deepcopy(base),
+        checkpoint=deepcopy(base) if copy_output else base,
         folded={
             domain: _folded_ids(folded[domain], operations[domain], domain)
             for domain in _PENDING_DOMAINS
@@ -692,6 +709,38 @@ def _completion_plan_error(detail: str) -> SharedCoreABIError:
 
 
 _PROJECTION_ERROR_PREFIX: Final = "malformed projection.apply.v2 output: "
+_TIMER_REQUIRED_KEYS: Final = frozenset(
+    {
+        "id",
+        "phase",
+        "status",
+        "plannedDurationMs",
+        "elapsedAtAnchorMs",
+        "anchorAt",
+    }
+)
+_TIMER_ALLOWED_KEYS: Final = _TIMER_REQUIRED_KEYS | frozenset(
+    {"taskId", "startedByDeviceId", "lastIntent"}
+)
+_INTENT_KEYS: Final = frozenset({"type", "commandId", "occurredAt"})
+_HISTORY_REQUIRED_KEYS: Final = frozenset(
+    {"id", "timerId", "phase", "status", "plannedDurationMs"}
+)
+_HISTORY_ALLOWED_KEYS: Final = _HISTORY_REQUIRED_KEYS | frozenset(
+    {"taskId", "commandId", "completedAt", "endedAt", "elapsedMs"}
+)
+_TASK_KEYS: Final = frozenset({"id", "title"})
+_OUTCOME_KEYS: Final = frozenset({"outcome", "reason"})
+_PENDING_OPERATION_KEYS: Final = frozenset(
+    {
+        "commands",
+        "taskOperations",
+        "durationOperations",
+        "autoStartOperations",
+        "selectedTaskOperations",
+    }
+)
+_WINNERS_KEYS: Final = frozenset({"tasks", "durations", "autoStart", "selectedTask"})
 
 
 def _projection_error(detail: str) -> SharedCoreABIError:
@@ -700,18 +749,38 @@ def _projection_error(detail: str) -> SharedCoreABIError:
 
 def _exact_object(
     value: object,
-    required: set[str],
+    required: set[str] | frozenset[str],
     *,
-    optional: set[str] | None = None,
+    optional: set[str] | frozenset[str] | None = None,
     label: str,
 ) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise _projection_error(f"{label} is not an object")
-    allowed = required | (optional or set())
-    if not required.issubset(value) or not set(value).issubset(allowed):
+    keys = value.keys()
+    if optional is None:
+        if keys != required:
+            raise _projection_error(f"{label} has invalid fields")
+    elif not (required <= keys <= (required | optional)):
         raise _projection_error(f"{label} has invalid fields")
-    if not all(isinstance(key, str) for key in value):
+    if not all(isinstance(key, str) for key in keys):
         raise _projection_error(f"{label} has a non-string field")
+    return value
+
+
+def _exact_known_object(
+    value: object,
+    required: frozenset[str],
+    allowed: frozenset[str] | None,
+    label: str,
+) -> dict[str, Any]:
+    if type(value) is not dict and not isinstance(value, dict):
+        raise _projection_error(f"{label} is not an object")
+    keys = value.keys()
+    if allowed is None:
+        if keys != required:
+            raise _projection_error(f"{label} has invalid fields")
+    elif not (required <= keys <= allowed):
+        raise _projection_error(f"{label} has invalid fields")
     return value
 
 
@@ -727,14 +796,22 @@ def _integer(value: object, label: str) -> int:
     return value
 
 
-def _timestamp(value: object, label: str) -> str:
-    timestamp = _nonempty_string(value, label)
+@lru_cache(maxsize=2048)
+def _rfc3339_status(timestamp: str) -> str | None:
     try:
         parsed = datetime.fromisoformat(timestamp)
-    except ValueError as cause:
-        raise _projection_error(f"{label} is not RFC 3339") from cause
+    except ValueError:
+        return "is not RFC 3339"
     if parsed.tzinfo is None:
-        raise _projection_error(f"{label} has no UTC offset")
+        return "has no UTC offset"
+    return None
+
+
+def _timestamp(value: object, label: str) -> str:
+    timestamp = _nonempty_string(value, label)
+    error = _rfc3339_status(timestamp)
+    if error is not None:
+        raise _projection_error(f"{label} {error}")
     return timestamp
 
 
@@ -748,18 +825,8 @@ def _duration(value: object, label: str) -> int:
 def _validated_timer(value: object) -> dict[str, Any] | None:
     if value is None:
         return None
-    timer = _exact_object(
-        value,
-        {
-            "id",
-            "phase",
-            "status",
-            "plannedDurationMs",
-            "elapsedAtAnchorMs",
-            "anchorAt",
-        },
-        optional={"taskId", "startedByDeviceId", "lastIntent"},
-        label="canonicalTimer",
+    timer = _exact_known_object(
+        value, _TIMER_REQUIRED_KEYS, _TIMER_ALLOWED_KEYS, "canonicalTimer"
     )
     _nonempty_string(timer["id"], "canonicalTimer.id")
     if timer["phase"] not in _PHASES:
@@ -775,10 +842,8 @@ def _validated_timer(value: object) -> dict[str, Any] | None:
         if key in timer:
             _nonempty_string(timer[key], f"canonicalTimer.{key}")
     if "lastIntent" in timer:
-        intent = _exact_object(
-            timer["lastIntent"],
-            {"type", "commandId", "occurredAt"},
-            label="canonicalTimer.lastIntent",
+        intent = _exact_known_object(
+            timer["lastIntent"], _INTENT_KEYS, None, "canonicalTimer.lastIntent"
         )
         _nonempty_string(intent["type"], "canonicalTimer.lastIntent.type")
         _nonempty_string(intent["commandId"], "canonicalTimer.lastIntent.commandId")
@@ -793,36 +858,60 @@ def _history_elapsed(value: object, planned: int, label: str) -> int:
     return elapsed
 
 
+def _validated_history_optional_fields(
+    item: dict[str, Any], index: int, planned: int
+) -> None:
+    if "elapsedMs" in item:
+        elapsed = item["elapsedMs"]
+        if type(elapsed) is not int or not 0 <= elapsed <= planned:
+            _history_elapsed(elapsed, planned, f"history[{index}].elapsedMs")
+    for key in ("taskId", "commandId"):
+        if key in item:
+            val = item[key]
+            if type(val) is not str or not val:
+                _nonempty_string(val, f"history[{index}].{key}")
+    for key in ("completedAt", "endedAt"):
+        if key in item:
+            ts = item[key]
+            if type(ts) is not str or not ts or _rfc3339_status(ts) is not None:
+                _timestamp(ts, f"history[{index}].{key}")
+
+
+def _validated_history_item(
+    raw_item: object, index: int, ids: set[str], timer_ids: set[str]
+) -> None:
+    if type(raw_item) is not dict or not (
+        _HISTORY_REQUIRED_KEYS <= raw_item.keys() <= _HISTORY_ALLOWED_KEYS
+    ):
+        _exact_known_object(
+            raw_item, _HISTORY_REQUIRED_KEYS, _HISTORY_ALLOWED_KEYS, f"history[{index}]"
+        )
+    item = raw_item
+    item_id = item["id"]
+    timer_id = item["timerId"]
+    if type(item_id) is not str or not item_id:
+        item_id = _nonempty_string(item_id, "history.id")
+    if type(timer_id) is not str or not timer_id:
+        timer_id = _nonempty_string(timer_id, "history.timerId")
+    if item_id in ids or timer_id in timer_ids:
+        raise _projection_error("history identities are not unique")
+    ids.add(item_id)
+    timer_ids.add(timer_id)
+    if item["phase"] not in _PHASES or item["status"] not in _TERMINAL_STATUSES:
+        raise _projection_error(f"history[{index}] phase or status is invalid")
+    planned = item["plannedDurationMs"]
+    if type(planned) is not int or not 1 <= planned <= 10_800_000:
+        planned = _duration(planned, "history.plannedDurationMs")
+    _validated_history_optional_fields(item, index, planned)
+
+
 def _validated_history(value: object) -> list[dict[str, Any]]:
     if not isinstance(value, list):
         raise _projection_error("history is not an array")
     ids: set[str] = set()
     timer_ids: set[str] = set()
     for index, raw_item in enumerate(value):
-        label = f"history[{index}]"
-        item = _exact_object(
-            raw_item,
-            {"id", "timerId", "phase", "status", "plannedDurationMs"},
-            optional={"taskId", "commandId", "completedAt", "endedAt", "elapsedMs"},
-            label=label,
-        )
-        item_id = _nonempty_string(item["id"], f"{label}.id")
-        timer_id = _nonempty_string(item["timerId"], f"{label}.timerId")
-        if item_id in ids or timer_id in timer_ids:
-            raise _projection_error("history identities are not unique")
-        ids.add(item_id)
-        timer_ids.add(timer_id)
-        if item["phase"] not in _PHASES or item["status"] not in _TERMINAL_STATUSES:
-            raise _projection_error(f"{label} phase or status is invalid")
-        planned = _duration(item["plannedDurationMs"], f"{label}.plannedDurationMs")
-        if "elapsedMs" in item:
-            _history_elapsed(item["elapsedMs"], planned, f"{label}.elapsedMs")
-        for key in ("taskId", "commandId"):
-            if key in item:
-                _nonempty_string(item[key], f"{label}.{key}")
-        for key in ("completedAt", "endedAt"):
-            if key in item:
-                _timestamp(item[key], f"{label}.{key}")
+        _validated_history_item(raw_item, index, ids, timer_ids)
     return value
 
 
@@ -831,10 +920,10 @@ def _validated_tasks(value: object) -> list[dict[str, Any]]:
         raise _projection_error("tasks is not an array")
     ids: set[str] = set()
     for index, raw_task in enumerate(value):
-        label = f"tasks[{index}]"
-        task = _exact_object(raw_task, {"id", "title"}, label=label)
-        task_id = _nonempty_string(task["id"], f"{label}.id")
-        title = _nonempty_string(task["title"], f"{label}.title")
+        if type(raw_task) is not dict or raw_task.keys() != _TASK_KEYS:
+            _exact_known_object(raw_task, _TASK_KEYS, None, f"tasks[{index}]")
+        task_id = _nonempty_string(raw_task["id"], "tasks.id")
+        title = _nonempty_string(raw_task["title"], "tasks.title")
         if task_id in ids or len(title.encode("utf-8")) > 512:
             raise _projection_error("tasks contain invalid identity or title")
         ids.add(task_id)
@@ -855,17 +944,10 @@ def _input_operations(input_value: object) -> dict[str, list[dict[str, Any]]]:
     ):
         raise _projection_error("adapter input has no pending object")
     pending = input_value["pending"]
-    keys = {
-        "commands",
-        "taskOperations",
-        "durationOperations",
-        "autoStartOperations",
-        "selectedTaskOperations",
-    }
-    if set(pending) != keys:
+    if pending.keys() != _PENDING_OPERATION_KEYS:
         raise _projection_error("adapter input pending fields are invalid")
     result: dict[str, list[dict[str, Any]]] = {}
-    for key in keys:
+    for key in _PENDING_OPERATION_KEYS:
         operations = pending[key]
         if not isinstance(operations, list) or not all(
             isinstance(operation, dict) for operation in operations
@@ -897,7 +979,9 @@ def _group_operations(
 ) -> dict[str, list[dict[str, Any]]]:
     groups: dict[str, list[dict[str, Any]]] = {}
     for operation in operations:
-        key = _nonempty_string(operation.get(field), f"input {label}.{field}")
+        key = operation.get(field)
+        if not isinstance(key, str) or not key:
+            _nonempty_string(key, f"input {label}.{field}")
         groups.setdefault(key, []).append(operation)
     return groups
 
@@ -907,19 +991,23 @@ def _validated_outcomes(
 ) -> dict[str, dict[str, str]]:
     if not isinstance(value, dict):
         raise _projection_error("timerOutcomes is not an object")
-    command_ids = [
-        _nonempty_string(command.get("id"), "input command.id") for command in commands
-    ]
-    if len(set(command_ids)) != len(command_ids) or set(value) != set(command_ids):
+    command_ids: set[str] = set()
+    for command in commands:
+        command_id = command.get("id")
+        if not isinstance(command_id, str) or not command_id:
+            _nonempty_string(command_id, "input command.id")
+        if command_id in command_ids:
+            raise _projection_error("timerOutcomes keys do not match pending commands")
+        command_ids.add(command_id)
+    if value.keys() != command_ids:
         raise _projection_error("timerOutcomes keys do not match pending commands")
     for command_id, raw_outcome in value.items():
-        outcome = _exact_object(
-            raw_outcome,
-            {"outcome", "reason"},
-            label=f"timerOutcomes.{command_id}",
-        )
-        if outcome["outcome"] not in _OUTCOMES or not isinstance(
-            outcome["reason"], str
+        if type(raw_outcome) is not dict or raw_outcome.keys() != _OUTCOME_KEYS:
+            _exact_known_object(
+                raw_outcome, _OUTCOME_KEYS, None, f"timerOutcomes.{command_id}"
+            )
+        if raw_outcome["outcome"] not in _OUTCOMES or not isinstance(
+            raw_outcome["reason"], str
         ):
             raise _projection_error(f"timerOutcomes.{command_id} is invalid")
     return value
@@ -996,10 +1084,8 @@ def _validated_winners(
     auto_start: bool,
     selected_task_id: str | None,
 ) -> ProjectionWinningOperationIds:
-    winners = _exact_object(
-        value,
-        {"tasks", "durations", "autoStart", "selectedTask"},
-        label="winningOperationIds",
+    winners = _exact_known_object(
+        value, _WINNERS_KEYS, None, "winningOperationIds"
     )
     task_groups = _group_operations(operations["taskOperations"], "taskId", "task")
     duration_groups = _group_operations(
@@ -1038,7 +1124,9 @@ def _validated_winners(
     )
 
 
-def _validated_projection(value: object, input_value: object) -> ProjectionApplyV2:
+def _validated_projection(
+    value: object, input_value: object, *, copy_output: bool = True
+) -> ProjectionApplyV2:
     projection = _exact_object(value, _PROJECTION_KEYS, label="projection")
     timer = _validated_timer(projection["canonicalTimer"])
     history = _validated_history(projection["history"])
@@ -1063,13 +1151,13 @@ def _validated_projection(value: object, input_value: object) -> ProjectionApply
         selected_task_id=selected_task_id,
     )
     return ProjectionApplyV2(
-        canonical_timer=deepcopy(timer),
-        history=deepcopy(history),
-        tasks=deepcopy(tasks),
+        canonical_timer=deepcopy(timer) if copy_output else timer,
+        history=deepcopy(history) if copy_output else history,
+        tasks=deepcopy(tasks) if copy_output else tasks,
         durations_ms=durations,
         auto_start_breaks=auto_start,
         selected_task_id=selected_task_id,
-        timer_outcomes=deepcopy(outcomes),
+        timer_outcomes=deepcopy(outcomes) if copy_output else outcomes,
         winning_operation_ids=winning_ids,
     )
 

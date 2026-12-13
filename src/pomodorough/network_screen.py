@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from .eliding_combo import ElidingComboBox
+from .font_families import MONO_CSS
 from .localization import Strings
 from .railway_palette import control_border, signal_accent
 from .reflow_row import ReflowRow
@@ -90,6 +91,7 @@ class NetworkScreen(QFrame):
         self._rendered_mode = replication_mode
         self._first_room_missing = False
         self._iroh_route_requested = False
+        self._render_signature: tuple[Any, ...] | None = None
         self.setObjectName("ticket")
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -207,6 +209,7 @@ class NetworkScreen(QFrame):
         # The Iroh route is refused until a room exists and the selector
         # snaps back. The guidance then explains the refusal on any route.
         self._iroh_route_requested = mode == "iroh"
+        self._render_signature = None
         self._render_first_room_guidance()
         self.replication_mode_requested.emit(mode)
 
@@ -214,6 +217,7 @@ class NetworkScreen(QFrame):
         combo = getattr(self, "replication_mode_combo", None)
         if combo is None:
             return
+        self._render_signature = None
         previous = combo.blockSignals(True)
         combo.setCurrentIndex(max(0, combo.findData(mode)))
         combo.blockSignals(previous)
@@ -382,6 +386,48 @@ class NetworkScreen(QFrame):
         # end of the screen, with delete as the final control.
         layout.addLayout(self._build_account_row())
 
+    def _signature(
+        self,
+        *,
+        replication_mode: str,
+        iroh_status: str,
+        iroh_details: dict[str, Any],
+        invite: str,
+        room: dict[str, Any] | None,
+        available: bool,
+        unavailable_reason: str,
+        cloud_authenticated: bool,
+        cloud_deleting_account: bool,
+    ) -> tuple[Any, ...]:
+        details = iroh_details if isinstance(iroh_details, dict) else {}
+        room_dict = room if isinstance(room, dict) else None
+        room_key = (
+            (
+                room_dict.get("roomId"),
+                room_dict.get("roomName"),
+                room_dict.get("peerCount"),
+                room_dict.get("operationCount"),
+                bool(room_dict.get("conflict")),
+            )
+            if room_dict is not None
+            else (room is not None)
+        )
+        return (
+            replication_mode,
+            iroh_status,
+            bool(details.get("joinPending")),
+            details.get("peerCount"),
+            details.get("operationCount"),
+            bool(details.get("conflict")),
+            invite,
+            room_key,
+            available,
+            unavailable_reason,
+            cloud_authenticated,
+            cloud_deleting_account,
+            self._iroh_route_requested,
+        )
+
     def render(
         self,
         *,
@@ -395,7 +441,42 @@ class NetworkScreen(QFrame):
         cloud_authenticated: bool,
         cloud_deleting_account: bool,
     ) -> None:
+        signature = self._signature(
+            replication_mode=replication_mode, iroh_status=iroh_status,
+            iroh_details=iroh_details, invite=invite, room=room,
+            available=available, unavailable_reason=unavailable_reason,
+            cloud_authenticated=cloud_authenticated,
+            cloud_deleting_account=cloud_deleting_account,
+        )
+        if (
+            signature == self._render_signature
+            and self.replication_mode_combo.currentData() == replication_mode
+        ):
+            return
         self.set_replication_mode(replication_mode)
+        self._render_signature = signature
+        self._render_status_and_account(
+            replication_mode, iroh_status, cloud_authenticated, cloud_deleting_account
+        )
+        self._render_controls(
+            replication_mode, room, available, unavailable_reason, invite,
+            joining=bool(iroh_details.get("joinPending")),
+        )
+        if room is None:
+            self._render_without_room(available, unavailable_reason)
+        else:
+            self._render_room(room, iroh_details)
+        if iroh_details.get("joinPending"):
+            self.leave_room_button.setText(self.strings.text("action.cancel"))
+            self.leave_room_button.setAccessibleName(self.strings.text("action.cancel"))
+
+    def _render_status_and_account(
+        self,
+        replication_mode: str,
+        iroh_status: str,
+        cloud_authenticated: bool,
+        cloud_deleting_account: bool,
+    ) -> None:
         status = {
             "offline": self.strings.text("network.status.on_device"),
             "centralized": self.strings.text("network.status.cloud_route"),
@@ -412,21 +493,6 @@ class NetworkScreen(QFrame):
                 else "account.delete_disabled_signed_out"
             ),
         )
-        self._render_controls(
-            replication_mode,
-            room,
-            available,
-            unavailable_reason,
-            invite,
-            joining=bool(iroh_details.get("joinPending")),
-        )
-        if room is None:
-            self._render_without_room(available, unavailable_reason)
-        else:
-            self._render_room(room, iroh_details)
-        if iroh_details.get("joinPending"):
-            self.leave_room_button.setText(self.strings.text("action.cancel"))
-            self.leave_room_button.setAccessibleName(self.strings.text("action.cancel"))
 
     def _render_controls(
         self,
@@ -561,11 +627,12 @@ class NetworkScreen(QFrame):
         scale = _app_font_scale()
         sheet = """
         QFrame#networkPanel { background: palette(base); border: 2px solid @border; }
-        QLabel#privacyNotice { color: palette(text); background: palette(alternate-base); border-left: 4px solid @signal; padding: 8px; font-family: "DejaVu Sans Mono"; font-size: 9px; }
+        QLabel#privacyNotice { color: palette(text); background: palette(alternate-base); border-left: 4px solid @signal; padding: 8px; font-family: @mono; font-size: 9px; }
         """
         palette = QApplication.palette()
         return (
-            sheet.replace("@signal", signal_accent(palette))
+            sheet.replace("@mono", MONO_CSS)
+            .replace("@signal", signal_accent(palette))
             .replace("@border", control_border(palette))
             .replace("font-size: 9px", f"font-size: {6.75 * scale:.1f}pt")
         )

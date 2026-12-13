@@ -22,7 +22,8 @@ import pytest
 from PySide6.QtCore import QRect, Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QLabel
-from test_r52_d06_task_header_wrap import _process, _scaled_font, _tasks_window
+from reusable_window import ReusableWindowPool
+from test_r52_d06_task_header_wrap import _process, _scaled_font
 
 from pomodorough.delete_account_dialog import (
     CONFIRMATION_WORD,
@@ -31,10 +32,18 @@ from pomodorough.delete_account_dialog import (
 )
 from pomodorough.localization import Strings
 
+_WINDOW_POOL = ReusableWindowPool(authenticated=True)
+
 
 @pytest.fixture(scope="module")
 def app() -> Iterator[QApplication]:
     yield QApplication.instance() or QApplication([])
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _dispose_window_pool() -> Iterator[None]:
+    yield
+    _WINDOW_POOL.close_all()
 
 
 @pytest.fixture(params=["en", "ar-XB"])
@@ -115,22 +124,22 @@ FONT_SCALES = pytest.mark.parametrize("scale", [1, 1.5, 2])
 
 @contextmanager
 def _delete_dialog(
-    app: QApplication, tmp_path: Path, locale: str, scale: float
+    app: QApplication, _tmp_path: Path, locale: str, scale: float
 ) -> Iterator[DeleteAccountDialog]:
     """The dialog over the default main window, so the app stylesheet applies."""
     with (
         _scaled_font(app, QApplication.font().pointSizeF() * scale),
-        _tasks_window(app, tmp_path, locale, 640, 360) as window,
+        _WINDOW_POOL.dialog_host_window(app, locale, 640, 360) as window,
     ):
         view = DeleteAccountDialog(window, window.strings)
         view.show()
-        _process(app)
+        _process(app, 4)
         try:
             yield view
         finally:
             view.done(QDialog.DialogCode.Rejected)
             view.deleteLater()
-            _process(app)
+            _process(app, 2)
 
 
 def _cut_text(label: QLabel) -> list[str]:
@@ -309,7 +318,7 @@ def test_modal_dialog_from_the_window_shows_the_whole_prompt(
 
     with (
         _scaled_font(app, QApplication.font().pointSizeF() * 2),
-        _tasks_window(app, tmp_path, locale, 640, 360) as window,
+        _WINDOW_POOL.dialog_host_window(app, locale, 640, 360) as window,
     ):
         QTimer.singleShot(0, wrong_word_then_cancel)
         assert ask_delete_account_confirmation(window, window.strings) is None

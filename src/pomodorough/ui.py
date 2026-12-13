@@ -121,6 +121,9 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
         self._auto_break_not_before = 0.0
         self._tray_progress_state: tuple[bool, int] | None = None
         self._palette_key: int | None = None
+        self._shown_once = False
+        self._pending_palette_refresh = False
+        self._pending_font_refresh = False
         self._compact: bool | None = None
         self._landscape: bool | None = None
         self._account_synced = False
@@ -169,24 +172,43 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
             self._apply_responsive_layout()
             self._schedule_nav_reflow()
 
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        self._shown_once = True
+        if self._pending_palette_refresh:
+            self._pending_palette_refresh = False
+            self._apply_palette_change()
+        if self._pending_font_refresh:
+            self._pending_font_refresh = False
+            self._refresh_font_dependent_content()
+
     def changeEvent(self, event: Any) -> None:
         super().changeEvent(event)
         if not hasattr(self, "clock"):
             return
         event_type = event.type()
         if event_type == QEvent.Type.PaletteChange:
-            self._refresh_stylesheet()
-            self._tray_progress_state = None
-            self.clock.update()
-            if hasattr(self, "tray"):
-                self._render()
+            if self._shown_once and not self.isVisible():
+                self._pending_palette_refresh = True
+                return
+            self._apply_palette_change()
         elif event_type in (
             QEvent.Type.FontChange,
             QEvent.Type.ApplicationFontChange,
         ):
+            if self._shown_once and not self.isVisible():
+                self._pending_font_refresh = True
+                return
             self._refresh_font_dependent_content()
         elif event_type == QEvent.Type.LayoutDirectionChange:
             self._schedule_nav_reflow()
+
+    def _apply_palette_change(self) -> None:
+        self._refresh_stylesheet()
+        self._tray_progress_state = None
+        self.clock.update()
+        if hasattr(self, "tray"):
+            self._render()
 
     def _refresh_font_dependent_content(self) -> None:
         previous_scale = getattr(self, "_font_scale", None)

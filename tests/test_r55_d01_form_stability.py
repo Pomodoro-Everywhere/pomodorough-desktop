@@ -17,8 +17,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PySide6.QtCore import QSize
 from PySide6.QtWidgets import QApplication
+from reusable_window import ReusableWindowPool
 from test_dsk12_compact_readout import _forced_form, _settle
-from test_r2_c_m3_timer_width import _timer_window
 from test_r52_d05_nav_reflow import _process, _scaled_font
 from test_ux_r3_timer_flow import SOUND_STATES, _show_state
 
@@ -32,11 +32,18 @@ SWEEP_SCALES = (1.5, 1.75, 2.0)
 LOCALES = ("en", "ar-XB")
 # The page's own choice; _forced_form replaces it on the class.
 PAGE_CHOICE = TimerDialForm._compact_arrangement
+_WINDOW_POOL = ReusableWindowPool(authenticated=False)
 
 
 @pytest.fixture(scope="module")
 def app() -> Iterator[QApplication]:
     yield QApplication.instance() or QApplication([])
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _dispose_window_pool() -> Iterator[None]:
+    yield
+    _WINDOW_POOL.close_all()
 
 
 def _boundary_budgets(button, label: str) -> list[int]:
@@ -67,7 +74,7 @@ def test_label_measurement_does_not_follow_the_focus_history(app, tmp_path, loca
     # the round dial before the sound states and the compact readout after.
     with (
         _scaled_font(app, BASE_POINTS * 2),
-        _timer_window(app, tmp_path, locale, "minimum") as window,
+        _WINDOW_POOL.timer_window(app, locale, "minimum") as window,
     ):
         screen = window.timer_screen
         before = _label_hints(screen)
@@ -90,7 +97,7 @@ def test_one_page_chooses_the_same_form_after_either_form(
     # D4: the choice for a page is the same whichever form shows on it.
     with (
         _scaled_font(app, BASE_POINTS * scale),
-        _timer_window(app, tmp_path, locale, size) as window,
+        _WINDOW_POOL.timer_window(app, locale, size) as window,
     ):
         screen = window.timer_screen
         form = screen.dial_form
@@ -114,7 +121,7 @@ def test_compact_side_is_measured_on_the_settled_page(app, tmp_path, locale):
     # the page the switch was chosen for.
     with (
         _scaled_font(app, BASE_POINTS * 2),
-        _timer_window(app, tmp_path, locale, "default") as window,
+        _WINDOW_POOL.timer_window(app, locale, "default") as window,
     ):
         screen = window.timer_screen
         form = screen.dial_form
@@ -145,9 +152,15 @@ def _forms_over(form, screen, pages: list[QSize]) -> list[bool]:
     """Whether each page shows the compact readout, with the screen as
     wide as it would be around that page."""
     extra = screen.width() - screen.left_layout.geometry().width()
+    current_width = 0
+
+    def fake_width() -> int:
+        return current_width
+
     forms = []
-    for page in pages:
-        with patch.object(screen, "width", return_value=page.width() + extra):
+    with patch.object(screen, "width", fake_width):
+        for page in pages:
+            current_width = page.width() + extra
             forms.append(form.compact_readout_suits(page))
     return forms
 
@@ -174,7 +187,7 @@ def test_form_switches_at_most_once_across_the_page_width(app, tmp_path, locale,
     # 1 px apart, now switches at most once.
     with (
         _scaled_font(app, BASE_POINTS * scale),
-        _timer_window(app, tmp_path, locale, "default") as window,
+        _WINDOW_POOL.timer_window(app, locale, "default") as window,
     ):
         screen = window.timer_screen
         page = screen.left_layout.geometry().size()
@@ -196,7 +209,7 @@ def test_form_switches_at_most_once_across_the_page_height(
     # gets shorter as the window gets taller. The form follows the page.
     with (
         _scaled_font(app, BASE_POINTS * scale),
-        _timer_window(app, tmp_path, locale, "default") as window,
+        _WINDOW_POOL.timer_window(app, locale, "default") as window,
     ):
         screen = window.timer_screen
         page = screen.left_layout.geometry().size()
@@ -231,7 +244,7 @@ def test_real_resize_across_the_switch_flips_once_each_way(app, tmp_path, locale
     # around the default width instead.
     with (
         _scaled_font(app, BASE_POINTS * 1.75),
-        _timer_window(app, tmp_path, locale, "default") as window,
+        _WINDOW_POOL.timer_window(app, locale, "default") as window,
     ):
         screen = window.timer_screen
         page = screen.left_layout.geometry().size()

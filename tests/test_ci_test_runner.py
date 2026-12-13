@@ -136,13 +136,33 @@ def run_tests(command: list[str], directory: Path, home: Path, *arguments: str):
     )
 
 
+_COLLECT_REPLAY_CACHE: dict[
+    tuple[str, ...], tuple[subprocess.CompletedProcess[str], str, bool]
+] = {}
+
+
 def collect_from_checkout(command: list[str], scratch: Path):
     # The ci.yml command writes pytest-results.xml into its working directory,
     # and CI uploads that path even when the real run dies before writing its
     # own. The replay therefore sends its JUnit file to scratch. pytest keeps
     # the last --junitxml, so the replayed workflow command stays exact.
-    return run_tests(command, ROOT, scratch / "home", "--collect-only", "-qq",
-                     f"--junitxml={scratch / 'pytest-results.xml'}")
+    replay_key = tuple(fixture_test_command(command))
+    junit_path = scratch / "pytest-results.xml"
+    cached = _COLLECT_REPLAY_CACHE.get(replay_key)
+    if cached is not None:
+        result, junit_xml, _checkout_unchanged = cached
+        junit_path.write_text(junit_xml, encoding="utf-8")
+        return result
+    checkout_results = ROOT / "pytest-results.xml"
+    before = file_state(checkout_results)
+    result = run_tests(command, ROOT, scratch / "home", "--collect-only", "-qq",
+                       f"--junitxml={junit_path}")
+    unchanged = file_state(checkout_results) == before
+    if result.returncode == 0 and junit_path.exists():
+        _COLLECT_REPLAY_CACHE[replay_key] = (
+            result, junit_path.read_text(encoding="utf-8"), unchanged,
+        )
+    return result
 
 
 def file_state(path: Path):
@@ -234,7 +254,7 @@ def test_ci_runner_rejects_command_drift(before, after):
 ])
 def test_ci_runner_rejects_install_or_environment_drift(before, after):
     workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    assert workflow.count(before) == 2
+    assert workflow.count(before) == 3
     with pytest.raises(AssertionError):
         assert_full_suite_contract(workflow.replace(before, after, 1), *FULL_RUNS[0][1:])
 
@@ -394,6 +414,7 @@ def test_ci_collect_replay_leaves_checkout_results_alone(tmp_path):
     before = file_state(checkout_results)
     result = collect_from_checkout(command, tmp_path)
     assert result.returncode == 0, result.stdout + result.stderr
+    assert _COLLECT_REPLAY_CACHE[tuple(fixture_test_command(command))][2]
     assert file_state(checkout_results) == before
     suites = ElementTree.parse(tmp_path / "pytest-results.xml").getroot().iter("testsuite")
     assert [suite.get("tests") for suite in suites] == ["0"]

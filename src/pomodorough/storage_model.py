@@ -7,6 +7,7 @@ without creating a cycle between their mixins.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from functools import lru_cache
 from threading import Lock
 
 from .shared_core import SharedCore
@@ -42,6 +43,7 @@ def _default_shared_core() -> SharedCore:
         return _DEFAULT_SHARED_CORE
 
 
+@lru_cache(maxsize=2048, typed=True)
 def utc_timestamp(milliseconds: int) -> str:
     try:
         value = datetime.fromtimestamp(milliseconds / 1000, tz=timezone.utc)

@@ -116,6 +116,14 @@ class _ScenarioHTTPServer(HTTPServer):
         self.refreshes = 0
         self.paths: list[str] = []
 
+    def server_bind(self) -> None:
+        # Skip HTTPServer's socket.getfqdn() reverse-DNS lookup on loopback,
+        # which can stall for several seconds per server on macOS CI runners.
+        super(HTTPServer, self).server_bind()
+        host, port = self.server_address[:2]
+        self.server_name = str(host)
+        self.server_port = int(port)
+
     def response(
         self, path: str, *, authorized: bool
     ) -> tuple[int, dict[str, Any] | list[Any]]:
@@ -165,7 +173,11 @@ class _ScenarioHandler(BaseHTTPRequestHandler):
 class _ScenarioTransport:
     def __init__(self, scenario: str) -> None:
         self.server = _ScenarioHTTPServer(scenario)
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread = threading.Thread(
+            target=self.server.serve_forever,
+            kwargs={"poll_interval": 0.05},
+            daemon=True,
+        )
         self.thread.start()
         self.base_url = f"http://127.0.0.1:{self.server.server_port}"
 

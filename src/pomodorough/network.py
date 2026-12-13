@@ -24,7 +24,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer as _StdlibHTTPServer
 from importlib.resources import files
 from pathlib import Path
 from typing import Any, Protocol, cast
@@ -76,6 +76,17 @@ from .sentry_monitoring import (
     note_cloud_credential_recovery,
 )
 from .storage_revocation import PendingSessionRevocations, credential_api_base
+
+
+class HTTPServer(_StdlibHTTPServer):
+    """Loopback HTTPServer that skips socket.getfqdn() reverse-DNS stalls."""
+
+    def server_bind(self) -> None:
+        super(_StdlibHTTPServer, self).server_bind()
+        host, port = self.server_address[:2]
+        self.server_name = str(host)
+        self.server_port = int(port)
+
 
 _RevisionEventParser = RevisionEventParser
 

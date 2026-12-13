@@ -20,6 +20,7 @@ from PySide6.QtCore import QPointF, QRectF, QSizeF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPalette, QPen
 from PySide6.QtWidgets import QStyle
 
+from .font_families import MONO_FAMILY
 from .railway_palette import (
     STEEL,
     TICKET,
@@ -78,7 +79,12 @@ class ReadoutFace:
         self._phase_font = _sized(font, _PHASE_SCALE)
         self._status_font = _sized(font, 1.0)
         self._countdown_font = _sized(font, _COUNTDOWN_SCALE)
-        self._countdown_font.setFamily("DejaVu Sans Mono")
+        self._countdown_font.setFamily(MONO_FAMILY)
+        self._phase_metrics = QFontMetricsF(self._phase_font)
+        self._status_metrics = QFontMetricsF(self._status_font)
+        self._countdown_metrics = QFontMetricsF(self._countdown_font)
+        self._board_size_cache: QSizeF | None = None
+        self._row_heights_cache: list[float] | None = None
 
     def natural_size(self) -> QSizeF:
         """Size at which nothing shrinks. The width follows the countdown
@@ -95,7 +101,7 @@ class ReadoutFace:
         painter.setPen(QPen(QColor(control_border(palette)), _BORDER_WIDTH))
         painter.setBrush(palette.color(QPalette.ColorRole.AlternateBase))
         inset = _BORDER_WIDTH / 2
-        painter.drawRect(panel.adjusted(inset, inset, -inset, -inset))
+        painter.drawRoundedRect(panel.adjusted(inset, inset, -inset, -inset), 14, 14)
         natural = self.natural_size()
         scale = min(
             1.0, panel.width() / natural.width(), panel.height() / natural.height()
@@ -116,21 +122,24 @@ class ReadoutFace:
         painter.restore()
 
     def _board_size(self) -> QSizeF:
-        metrics = QFontMetricsF(self._countdown_font)
-        return QSizeF(
-            metrics.horizontalAdvance(self._state.time_text)
-            + 2 * self._line * _BOARD_PADDING,
-            metrics.height(),
-        )
+        if self._board_size_cache is None:
+            self._board_size_cache = QSizeF(
+                self._countdown_metrics.horizontalAdvance(self._state.time_text)
+                + 2 * self._line * _BOARD_PADDING,
+                self._countdown_metrics.height(),
+            )
+        return self._board_size_cache
 
     def _row_heights(self) -> list[float]:
         """Phase, countdown board, status with dots, progress bar."""
-        return [
-            QFontMetricsF(self._phase_font).height(),
-            self._board_size().height(),
-            max(QFontMetricsF(self._status_font).height(), self._line * _DOT_SIZE),
-            self._line * _BAR_HEIGHT,
-        ]
+        if self._row_heights_cache is None:
+            self._row_heights_cache = [
+                self._phase_metrics.height(),
+                self._board_size().height(),
+                max(self._status_metrics.height(), self._line * _DOT_SIZE),
+                self._line * _BAR_HEIGHT,
+            ]
+        return self._row_heights_cache
 
     def _paint_rows(self, painter: QPainter, content: QRectF, palette: QPalette) -> None:
         rows = []
@@ -140,7 +149,9 @@ class ReadoutFace:
             top += height + self._line * _ROW_GAP
         phase, board, status, bar = rows
         ink = palette.color(QPalette.ColorRole.WindowText)
-        self._paint_label(painter, phase, self._phase_font, self._state.phase_text, ink)
+        self._paint_label(
+            painter, phase, self._phase_font, self._phase_metrics, self._state.phase_text, ink
+        )
         self._paint_board(painter, board)
         dots_width = self._paint_dots(painter, status, palette)
         label = status.adjusted(0, 0, -dots_width - self._line * _ROW_GAP, 0)
@@ -148,6 +159,7 @@ class ReadoutFace:
             painter,
             self._visual(status, label),
             self._status_font,
+            self._status_metrics,
             self._state.status_text,
             ink,
         )
@@ -160,10 +172,16 @@ class ReadoutFace:
         )
 
     def _paint_label(
-        self, painter: QPainter, room: QRectF, font: QFont, text: str, ink: QColor
+        self,
+        painter: QPainter,
+        room: QRectF,
+        font: QFont,
+        metrics: QFontMetricsF,
+        text: str,
+        ink: QColor,
     ) -> None:
-        fitted = QFont(font)
-        width = QFontMetricsF(font).horizontalAdvance(text)
+        fitted = font
+        width = metrics.horizontalAdvance(text)
         if width > room.width() > 0:
             # The whole label stays readable: it shrinks instead of ending
             # in an ellipsis.
@@ -180,11 +198,11 @@ class ReadoutFace:
     def _paint_board(self, painter: QPainter, row: QRectF) -> None:
         size = self._board_size()
         board = self._visual(row, QRectF(row.topLeft(), size))
-        # The departure board of the round dial: track-black panel with
+        # The compact departure board uses a track-black panel with
         # ticket-gold digits in both OS themes.
         painter.setPen(QPen(QColor(STEEL), _BORDER_WIDTH))
         painter.setBrush(QColor(TRACK))
-        painter.drawRect(board)
+        painter.drawRoundedRect(board, 9, 9)
         painter.setFont(self._countdown_font)
         painter.setPen(QColor(TICKET))
         painter.drawText(board, Qt.AlignmentFlag.AlignCenter, self._state.time_text)

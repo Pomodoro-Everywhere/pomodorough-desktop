@@ -12,9 +12,15 @@ FULL_COMMAND = (
     "uv run --frozen --with pytest==9.1.1 --with pytest-xdist==3.8.0 "
     "python -m pytest tests -v -n auto --dist worksteal --junitxml=pytest-results.xml"
 )
+MACOS_SHARD_COMMAND = (
+    "uv run --frozen --with pytest==9.1.1 --with pytest-xdist==3.8.0 "
+    "python -m pytest tests -v -n auto --dist worksteal "
+    "--pomodorough-shard=${{ matrix.shard }}/2 --junitxml=pytest-results.xml"
+)
 UPLOAD_ACTION = "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"
 CHECKOUT_ACTION = "actions/checkout@11d5960a326750d5838078e36cf38b85af677262"
 SETUP_ACTION = "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065"
+CACHE_ACTION = "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830"
 ENTRYPOINT_ASSERTION = (
     "from importlib.metadata import distribution; from inspect import signature; "
     'expected = {"pomodorough": "pomodorough.app:main", '
@@ -124,13 +130,24 @@ TEST_STEP_NAMES = [
     "Check out source",
     "Verify checked out source",
     "Set up Python",
+    "Cache uv and Wasmtime",
     "Install Qt runtime libraries",
     "Install package and test runner",
     "Import application entry points",
-    "Smoke installed macOS package",
     "Run tests",
     "Retain full pytest evidence",
     "Test optional Iroh runtime",
+]
+MACOS_TEST_STEP_NAMES = [
+    "Check out source",
+    "Verify checked out source",
+    "Set up Python",
+    "Cache uv and Wasmtime",
+    "Install macOS package and test runner",
+    "Import macOS application entry points",
+    "Smoke installed macOS package",
+    "Run macOS test shard",
+    "Retain macOS pytest evidence",
     "Test optional Iroh runtime on macOS",
 ]
 ROOT_ENV_KEYS = {"CORE_COMMIT", "CORE_RELEASE_TAG", "CORE_SHA256"}
@@ -293,12 +310,17 @@ def assert_step_keys(step: dict[str, Any], expected: set[str]) -> None:
     assert set(step) == expected, f"Unexpected fields on {step.get('name')} step"
 
 
-def assert_test_step_sequence(job: dict[str, Any]) -> None:
+def assert_test_step_sequence(
+    job: dict[str, Any],
+    expected_names: list[str] = TEST_STEP_NAMES,
+    suite_step: str = "Run tests",
+    evidence_step: str = "Retain full pytest evidence",
+) -> None:
     steps = job["steps"]
     assert isinstance(steps, list)
-    assert [step.get("name") for step in steps] == TEST_STEP_NAMES
-    suite_index = TEST_STEP_NAMES.index("Run tests")
-    evidence_index = TEST_STEP_NAMES.index("Retain full pytest evidence")
+    assert [step.get("name") for step in steps] == expected_names
+    suite_index = expected_names.index(suite_step)
+    evidence_index = expected_names.index(evidence_step)
     assert evidence_index == suite_index + 1
 
 
@@ -362,19 +384,7 @@ def assert_linux_qt_runtime(job: dict[str, Any]) -> None:
     assert executable_commands(step) == QT_INSTALL_COMMANDS
 
 
-def assert_source_and_matrix(job: dict[str, Any]) -> None:
-    assert job.get("needs") == "candidate-source"
-    assert job.get("runs-on") == "${{ matrix.os }}"
-    assert "if" not in job
-    assert "continue-on-error" not in job
-    strategy = job["strategy"]
-    assert strategy.get("fail-fast") is False
-    matrix = strategy["matrix"]
-    assert matrix == {
-        "os": ["ubuntu-24.04", "macos-15"],
-        "python-version": ["3.14"],
-    }
-    assert_test_step_sequence(job)
+def assert_common_setup_steps(job: dict[str, Any]) -> None:
     checkout = named_step(job, "Check out source")
     assert_step_enforced(checkout)
     assert_step_keys(checkout, {"name", "uses"})
@@ -394,7 +404,56 @@ def assert_source_and_matrix(job: dict[str, Any]) -> None:
         "python-version": "${{ matrix.python-version }}",
         "cache": "pip",
     }
+    cache = named_step(job, "Cache uv and Wasmtime")
+    assert_step_enforced(cache)
+    assert_step_keys(cache, {"name", "uses", "with"})
+    assert cache.get("uses") == CACHE_ACTION
+
+
+def assert_source_and_matrix(job: dict[str, Any]) -> None:
+    assert job.get("needs") == "candidate-source"
+    assert job.get("runs-on") == "${{ matrix.os }}"
+    assert "if" not in job
+    assert "continue-on-error" not in job
+    strategy = job["strategy"]
+    assert strategy.get("fail-fast") is False
+    matrix = strategy["matrix"]
+    assert matrix == {
+        "os": ["ubuntu-24.04"],
+        "python-version": ["3.14"],
+    }
+    assert_test_step_sequence(job)
+    assert_common_setup_steps(job)
     assert_linux_qt_runtime(job)
+
+
+def assert_macos_source_and_matrix(job: dict[str, Any]) -> None:
+    assert job.get("needs") == "candidate-source"
+    assert job.get("runs-on") == "macos-15"
+    assert "if" not in job
+    assert "continue-on-error" not in job
+    strategy = job["strategy"]
+    assert strategy.get("fail-fast") is False
+    matrix = strategy["matrix"]
+    assert matrix == {
+        "python-version": ["3.14"],
+        "shard": [1, 2],
+    }
+    assert_test_step_sequence(
+        job,
+        MACOS_TEST_STEP_NAMES,
+        suite_step="Run macOS test shard",
+        evidence_step="Retain macOS pytest evidence",
+    )
+    assert_common_setup_steps(job)
+    cache = named_step(job, "Cache uv and Wasmtime")
+    cache_paths = [
+        line.strip() for line in str(cache["with"]["path"]).splitlines() if line.strip()
+    ]
+    assert cache_paths == [
+        "~/.cache/uv",
+        "~/Library/Caches/BytecodeAlliance.wasmtime",
+    ]
 
 
 def assert_macos_package_smoke(job: dict[str, Any]) -> None:
@@ -433,9 +492,34 @@ def assert_full_suite(model: dict[str, Any], job: dict[str, Any]) -> None:
     }
 
 
+def assert_macos_full_suite(model: dict[str, Any], job: dict[str, Any]) -> None:
+    assert_suite_environment(model, job)
+    step = named_step(job, "Run macOS test shard")
+    assert_step_enforced(step)
+    assert_step_keys(step, {"name", "env", "run"})
+    assert executable_commands(step) == [shlex.split(MACOS_SHARD_COMMAND)]
+    assert step.get("env") == {
+        "QT_QPA_PLATFORM": "offscreen",
+        "FONTCONFIG_FILE": "${{ runner.os == 'Linux' && format('{0}/tests/fonts/dejavu-sans.conf', github.workspace) || '' }}",
+        "UV_PYTHON": "${{ matrix.python-version }}",
+    }
+    evidence = named_step(job, "Retain macOS pytest evidence")
+    assert evidence.get("if") == "always()"
+    assert "continue-on-error" not in evidence
+    assert "run" not in evidence
+    assert_step_keys(evidence, {"name", "if", "uses", "with"})
+    assert evidence.get("uses") == UPLOAD_ACTION
+    assert evidence.get("with") == {
+        "name": "pytest-macos-15-python-${{ matrix.python-version }}-shard-${{ matrix.shard }}",
+        "path": "pytest-results.xml",
+        "if-no-files-found": "error",
+        "retention-days": 14,
+    }
+
+
 def assert_macos_iroh(job: dict[str, Any]) -> None:
     step = named_step(job, "Test optional Iroh runtime on macOS")
-    assert_step_enforced(step, "runner.os == 'macOS'")
+    assert_step_enforced(step, "runner.os == 'macOS' && matrix.shard == 1")
     assert_step_keys(step, {"name", "if", "run"})
     assert executable_commands(step) == IROH_COMMANDS
 
@@ -451,20 +535,32 @@ def assert_cross_platform_iroh(job: dict[str, Any]) -> None:
 
 def assert_macos_runtime_contract(workflow: str) -> None:
     model = workflow_model(workflow)
-    job = model["jobs"]["tests"]
-    assert_source_and_matrix(job)
-    install = named_step(job, "Install package and test runner")
-    assert_step_enforced(install)
-    assert_step_keys(install, {"name", "run"})
-    assert executable_commands(install) == INSTALL_COMMANDS
-    imports = named_step(job, "Import application entry points")
-    assert_step_enforced(imports)
-    assert_step_keys(imports, {"name", "run"})
-    assert executable_commands(imports) == IMPORT_COMMANDS
-    assert_macos_package_smoke(job)
-    assert_full_suite(model, job)
-    assert_cross_platform_iroh(job)
-    assert_macos_iroh(job)
+    linux_job = model["jobs"]["tests"]
+    assert_source_and_matrix(linux_job)
+    linux_install = named_step(linux_job, "Install package and test runner")
+    assert_step_enforced(linux_install)
+    assert_step_keys(linux_install, {"name", "run"})
+    assert executable_commands(linux_install) == INSTALL_COMMANDS
+    linux_imports = named_step(linux_job, "Import application entry points")
+    assert_step_enforced(linux_imports)
+    assert_step_keys(linux_imports, {"name", "run"})
+    assert executable_commands(linux_imports) == IMPORT_COMMANDS
+    assert_full_suite(model, linux_job)
+    assert_cross_platform_iroh(linux_job)
+
+    macos_job = model["jobs"]["tests-macos"]
+    assert_macos_source_and_matrix(macos_job)
+    macos_install = named_step(macos_job, "Install macOS package and test runner")
+    assert_step_enforced(macos_install)
+    assert_step_keys(macos_install, {"name", "run"})
+    assert executable_commands(macos_install) == INSTALL_COMMANDS
+    macos_imports = named_step(macos_job, "Import macOS application entry points")
+    assert_step_enforced(macos_imports)
+    assert_step_keys(macos_imports, {"name", "run"})
+    assert executable_commands(macos_imports) == IMPORT_COMMANDS
+    assert_macos_package_smoke(macos_job)
+    assert_macos_full_suite(model, macos_job)
+    assert_macos_iroh(macos_job)
 
 
 def test_ci_runs_full_installed_package_suite_on_macos() -> None:
@@ -475,9 +571,16 @@ def test_ci_runs_full_installed_package_suite_on_macos() -> None:
     ("before", "after"),
     [
         pytest.param(
-            "ubuntu-24.04, macos-15",
-            "ubuntu-24.04",
+            "    name: Tests (macos-15, Python ${{ matrix.python-version }}, shard ${{ matrix.shard }}/2)\n"
+            "    runs-on: macos-15",
+            "    name: Tests (macos-15, Python ${{ matrix.python-version }}, shard ${{ matrix.shard }}/2)\n"
+            "    runs-on: ubuntu-24.04",
             id="no-macos",
+        ),
+        pytest.param(
+            "        shard: [1, 2]\n",
+            "        shard: [1]\n",
+            id="missing-macos-shard",
         ),
         pytest.param(
             "runs-on: ${{ matrix.os }}", "runs-on: ubuntu-24.04", id="fixed-runner"
@@ -537,23 +640,23 @@ def test_ci_runs_full_installed_package_suite_on_macos() -> None:
             id="smoke-nonblocking",
         ),
         pytest.param(
-            "      - name: Test optional Iroh runtime on macOS\n        if: runner.os == 'macOS'\n",
+            "      - name: Test optional Iroh runtime on macOS\n        if: runner.os == 'macOS' && matrix.shard == 1\n",
             "      - name: Test optional Iroh runtime on macOS\n        if: runner.os == 'Linux'\n",
             id="iroh-wrong-os",
         ),
         pytest.param(
-            "      - name: Test optional Iroh runtime on macOS\n        if: runner.os == 'macOS'\n",
+            "      - name: Test optional Iroh runtime on macOS\n        if: runner.os == 'macOS' && matrix.shard == 1\n",
             "      - name: Test optional Iroh runtime on macOS\n        if: ${{ false }}\n",
             id="iroh-disabled",
         ),
         pytest.param(
-            "      - name: Test optional Iroh runtime on macOS\n        if: runner.os == 'macOS'\n",
+            "      - name: Test optional Iroh runtime on macOS\n        if: runner.os == 'macOS' && matrix.shard == 1\n",
             "      - name: Test optional Iroh runtime on macOS\n        if: runner.os == 'macOS' && false\n",
             id="iroh-false-condition",
         ),
         pytest.param(
-            "      - name: Test optional Iroh runtime on macOS\n        if: runner.os == 'macOS'\n",
-            "      - name: Test optional Iroh runtime on macOS\n        if: runner.os == 'macOS'\n        continue-on-error: true\n",
+            "      - name: Test optional Iroh runtime on macOS\n        if: runner.os == 'macOS' && matrix.shard == 1\n",
+            "      - name: Test optional Iroh runtime on macOS\n        if: runner.os == 'macOS' && matrix.shard == 1\n        continue-on-error: true\n",
             id="iroh-nonblocking",
         ),
     ],
@@ -589,11 +692,11 @@ def test_macos_runtime_contract_rejects_prior_weakenings(
         ),
         pytest.param(
             "      - name: Test optional Iroh runtime on macOS\n"
-            "        if: runner.os == 'macOS'\n"
+            "        if: runner.os == 'macOS' && matrix.shard == 1\n"
             "        run: |\n"
             '          python -m pip install ".[iroh]"\n',
             "      - name: Test optional Iroh runtime on macOS\n"
-            "        if: runner.os == 'macOS'\n"
+            "        if: runner.os == 'macOS' && matrix.shard == 1\n"
             "        run: |\n"
             "          if false; then\n"
             '            python -m pip install ".[iroh]"\n'
@@ -883,7 +986,9 @@ def test_macos_runtime_contract_rejects_upload_before_pytest() -> None:
 
 def test_macos_runtime_contract_rejects_smoke_after_pytest() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
-    mutant = move_named_step_before(workflow, "Run tests", "Smoke installed macOS package")
+    mutant = move_named_step_before(
+        workflow, "Run macOS test shard", "Smoke installed macOS package"
+    )
     assert_workflow_rejected(mutant)
 
 

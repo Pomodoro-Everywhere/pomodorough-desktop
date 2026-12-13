@@ -162,15 +162,19 @@ class MainWindowDurationTests(unittest.TestCase):
         with patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=False):
             self.window = MainWindow(self.store, self.cloud, QIcon())
 
-    def tearDown(self) -> None:
+    def _dispose_window(self) -> None:
         self.window.quitting = True
+        self.window.shutdown()
         self.window.close()
+        self.window.deleteLater()
+
+    def tearDown(self) -> None:
+        self._dispose_window()
         self.store.close()
         self.temporary.cleanup()
 
     def _replace_window(self, cloud: FakeCloud) -> None:
-        self.window.quitting = True
-        self.window.close()
+        self._dispose_window()
         self.cloud = cloud
         with patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=False):
             self.window = MainWindow(self.store, self.cloud, QIcon())
@@ -1786,8 +1790,7 @@ class MainWindowDurationTests(unittest.TestCase):
         self.assertTrue(self.window.history_list.hasFocus())
 
     def test_rtl_pseudolocale_mirrors_layout_and_uses_externalized_labels(self) -> None:
-        self.window.quitting = True
-        self.window.close()
+        self._dispose_window()
         with patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=False):
             self.window = MainWindow(
                 self.store, self.cloud, QIcon(), locale="ar-XB"
@@ -1801,8 +1804,7 @@ class MainWindowDurationTests(unittest.TestCase):
 
     def test_network_page_reports_unavailable_transport_without_fake_sync(self) -> None:
         iroh = FakeIroh(available=False)
-        self.window.quitting = True
-        self.window.close()
+        self._dispose_window()
         with patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=False):
             self.window = MainWindow(self.store, self.cloud, QIcon(), iroh)
 
@@ -1815,8 +1817,7 @@ class MainWindowDurationTests(unittest.TestCase):
 
     def test_network_create_uses_fake_transport_and_exposes_invite(self) -> None:
         iroh = FakeIroh()
-        self.window.quitting = True
-        self.window.close()
+        self._dispose_window()
         with patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=False):
             self.window = MainWindow(self.store, self.cloud, QIcon(), iroh)
         self.window.room_name_input.setText("Design desk")
@@ -1832,8 +1833,7 @@ class MainWindowDurationTests(unittest.TestCase):
 
     def test_selecting_first_iroh_route_guides_setup_without_persisting_it(self) -> None:
         iroh = FakeIroh()
-        self.window.quitting = True
-        self.window.close()
+        self._dispose_window()
         with patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=False):
             self.window = MainWindow(self.store, self.cloud, QIcon(), iroh)
         self.window.show()
@@ -1857,8 +1857,7 @@ class MainWindowDurationTests(unittest.TestCase):
     def test_signed_out_first_room_creation_activates_iroh_only_after_room_exists(self) -> None:
         self.cloud.authenticated = False
         iroh = FakeIroh()
-        self.window.quitting = True
-        self.window.close()
+        self._dispose_window()
         with patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=False):
             self.window = MainWindow(self.store, self.cloud, QIcon(), iroh)
 

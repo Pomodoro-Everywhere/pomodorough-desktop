@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import os
 import stat
 import sys
@@ -24,8 +25,8 @@ def _raise_walk_error(error: OSError) -> None:
     raise error
 
 
-def scan(root: Path, secret: bytes) -> list[Path]:
-    matches: list[Path] = []
+def _collect_regular_files(root: Path) -> list[Path]:
+    files: list[Path] = []
     for directory, directory_names, file_names in os.walk(
         root,
         followlinks=False,
@@ -42,9 +43,24 @@ def scan(root: Path, secret: bytes) -> list[Path]:
             mode = path.lstat().st_mode
             if stat.S_ISLNK(mode) or not stat.S_ISREG(mode):
                 continue
-            if contains_secret(path, secret):
-                matches.append(path.relative_to(root))
-    return matches
+            files.append(path)
+    return files
+
+
+def scan(root: Path, secret: bytes) -> list[Path]:
+    files = _collect_regular_files(root)
+    if not files:
+        return []
+    workers = min(len(files), max(2, os.cpu_count() or 2))
+    if workers == 1:
+        return [path.relative_to(root) for path in files if contains_secret(path, secret)]
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        hits = list(pool.map(lambda path: contains_secret(path, secret), files))
+    return [
+        path.relative_to(root)
+        for path, matched in zip(files, hits, strict=True)
+        if matched
+    ]
 
 
 def main() -> int:

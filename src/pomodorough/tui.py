@@ -126,7 +126,6 @@ def _timer_lines(
     progress = "#" * filled + "-" * (bar_width - filled)
     lines = [
         strings.text("brand.name"),
-        strings.text("brand.tagline"),
         "",
         strings.text(f"phase.{display.get('phase', 'focus')}").upper(),
         display["remaining"],
@@ -140,7 +139,7 @@ def _timer_lines(
         strings.text("tui.keys_quit"),
     ]
     if display["taskTitle"] and display.get("phase") not in BREAK_PHASES:
-        lines.insert(6, strings.text("terminal.task_upper", task=display["taskTitle"]))
+        lines.insert(5, strings.text("terminal.task_upper", task=display["taskTitle"]))
     return lines
 
 
@@ -240,12 +239,11 @@ def _screen_lines(
 ) -> list[str]:
     primary = strings.text("tui.keys_primary")
     secondary = strings.text("tui.keys_secondary")
-    tagline = strings.text("brand.tagline")
     # The quit key lives in the reserved tail, so the legend leaves it out.
     legend = (primary, secondary, strings.text("tui.keys_quit"))
     core = [
         line for line in _timer_lines(state, width, strings)
-        if line not in ("", tagline, *legend)
+        if line not in ("", *legend)
     ]
     core_wrapped = [row for line in core for row in _wrap_line(line, width)]
     # Keep one row per timer field, but a long task cannot consume feedback space.
@@ -255,7 +253,7 @@ def _screen_lines(
     optional = _pending_lines(state, strings)
     optional += _legend_lines(width, strings)
     optional += [strings.text("arrivals.title")]
-    optional += _history_lines(history, width, strings) + [tagline]
+    optional += _history_lines(history, width, strings)
     optional_wrapped = [row for line in optional for row in _wrap_line(line, width)]
     return ordered + optional_wrapped[:height - len(ordered)]
 

@@ -123,7 +123,8 @@ def seed_tasks(store, count, first_index=0):
 def _cover_seeded(store, domain, ids, sequence, wall):
     store.connection.commit()
     proof = store.delivery_proof()
-    proof[domain].extend(item for item in ids if item not in proof[domain])
+    existing = set(proof[domain])
+    proof[domain].extend(item for item in ids if item not in existing)
     store.set_meta("deliveryProof", proof)
     if sequence:
         store.set_meta("deviceSequence", sequence)
@@ -244,9 +245,9 @@ def test_bootstrap_accepts_exactly_8192(store):
 
 @needs_batch_plan
 def test_bootstrap_rejects_8193(store):
+    store.queue_duration_operation("focus", 30 * 60_000, now_ms=BASE_WALL_MS)
     seed_commands(store, 4096)
     seed_tasks(store, 4096)
-    store.queue_duration_operation("focus", 30 * 60_000, now_ms=BASE_WALL_MS)
     with pytest.raises(ValueError, match="oversized|blocked|aggregate|exceed"):
         store.prepare_resolution({"id": "user-1"}, 0, "merge")
 

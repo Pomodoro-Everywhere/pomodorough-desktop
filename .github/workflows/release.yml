@@ -248,6 +248,12 @@ jobs:
           python-version: "3.14"
           cache: pip
 
+      - name: Cache Wasmtime compilation
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/wasmtime
+          key: wasmtime-${{ runner.os }}-${{ hashFiles('src/pomodorough/resources/CORE_COMMIT') }}
+
       - name: Install Qt runtime libraries
         run: |
           sudo apt-get update
@@ -312,6 +318,12 @@ jobs:
         with:
           python-version: "3.14"
           cache: pip
+
+      - name: Cache Wasmtime compilation
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/wasmtime
+          key: wasmtime-${{ runner.os }}-${{ hashFiles('src/pomodorough/resources/CORE_COMMIT') }}
 
       - name: Install Qt runtime libraries
         run: |
@@ -420,6 +432,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends flatpak ostree
           python -m pip install --disable-pip-version-check --no-deps uv==0.12.5
+
+      - name: Cache uv downloads for artifact unpacking
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/uv
+          key: uv-unpacker-${{ runner.os }}-${{ hashFiles('scripts/unpack_release_artifacts.sh') }}
 
       # The verifier also fails the release when the wheel, the source package,
       # the Flatpak or the Windows executable lacks the Sentry DSN default. It

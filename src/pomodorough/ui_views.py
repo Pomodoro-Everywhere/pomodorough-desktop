@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 import sqlite3
 import time
+from datetime import date
 from typing import Any
 
 from PySide6.QtCore import QSize, Qt, QTimer
@@ -26,7 +27,8 @@ from PySide6.QtWidgets import (
 )
 
 from .arrivals_screen import ArrivalsScreen
-from .core import format_remaining
+from .core import completed_focus_count_for_day, format_remaining
+from .font_families import DISPLAY_CONDENSED_CSS, MONO_CSS, UI_SANS_CSS
 from .network_screen import PRIVACY_POLICY_URL as PRIVACY_POLICY_URL, NetworkScreen
 from .screen_navigation import ScreenNavigation as ScreenNavigation
 from .railway_palette import (
@@ -91,13 +93,12 @@ def _railway_stylesheet() -> str:
     the system theme; only the station chrome is pinned.
     """
     return (
-        f"QWidget#headerBand {{ background: {PLATFORM}; }}\n"
+        f"QWidget#headerBand {{ background: {PLATFORM}; border-radius: 15px; }}\n"
         "QScrollArea#navScroll, QScrollArea#navScroll > QWidget > QWidget { background: transparent; }\n"
-        f"QFrame#rule {{ color: {SIGNAL}; background: {SIGNAL}; }}\n"
         # Qt paints a native bevel when background and border are both
         # transparent, so the idle tab wears the band color as its border.
-        f'QPushButton[screen="true"] {{ background: {PLATFORM}; color: {PORCELAIN}; border: 2px solid {PLATFORM}; border-left: 4px solid {STEEL}; }}\n'
-        f'QPushButton[screen="true"]:hover {{ border-left-color: {TICKET}; }}\n'
+        f'QPushButton[screen="true"] {{ background: {PLATFORM}; color: {PORCELAIN}; border: 2px solid {PLATFORM}; border-left: 4px solid {PLATFORM}; }}\n'
+        f'QPushButton[screen="true"]:hover {{ border-color: {STEEL}; }}\n'
         f'QPushButton[screen="true"]:checked {{ background: {PLATFORM_DEEP}; color: {TICKET}; border-color: {PLATFORM_DEEP}; border-left-color: {SIGNAL}; }}\n'
         f'QPushButton[screen="true"]:focus {{ border-color: {TICKET}; }}\n'
         # The collapsed navigation names the current screen, so it wears
@@ -130,7 +131,6 @@ class MainWindowViewMixin:
         self.setCentralWidget(root)
         self.outer_layout = QVBoxLayout(root)
         self._build_header()
-        self._build_rule()
         self._build_pages()
         self._connect_screen_signals()
         self._build_shortcuts()
@@ -140,7 +140,7 @@ class MainWindowViewMixin:
 
     def _build_header(self) -> None:
         # The header is a platform-navy band: navigation, settings and the
-        # account action sit on it, and the signal rule closes it below.
+        # account action share its background in both themes.
         band = QWidget()
         band.setObjectName("headerBand")
         band.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -181,6 +181,8 @@ class MainWindowViewMixin:
         self.outer_layout.addWidget(band)
 
     def _build_header_actions(self, header: QHBoxLayout) -> None:
+        self._timer_running = False
+        self._restore_settings = False
         self.settings_button = QToolButton()
         self.settings_button.setObjectName("settingsButton")
         self.settings_button.setCheckable(True)
@@ -209,12 +211,6 @@ class MainWindowViewMixin:
         self.account_button.clicked.connect(self._account_action)
         header.addWidget(self.settings_button)
         header.addWidget(self.account_button)
-
-    def _build_rule(self) -> None:
-        rule = QFrame()
-        rule.setFrameShape(QFrame.Shape.HLine)
-        rule.setObjectName("rule")
-        self._band_layout.addWidget(rule)
 
     def _build_pages(self) -> None:
         self.page_stack = PageStack()
@@ -327,11 +323,18 @@ class MainWindowViewMixin:
         timer.auto_breaks_changed.connect(self._auto_breaks_changed)
         tasks = self.tasks_screen
         tasks.add_task_requested.connect(self._add_task)
+        tasks.focus_task_requested.connect(self._focus_board_task)
         tasks.delete_task_requested.connect(self._delete_task)
         tasks.pending_delete_started.connect(self._record_pending_task_delete)
         tasks.pending_delete_undone.connect(self._withdraw_pending_task_delete)
         tasks.rename_task_requested.connect(self._rename_task)
         self._connect_network_signals()
+
+    def _focus_board_task(self, task_id: str) -> None:
+        picker = self.timer_screen.task_combo
+        index = picker.findData(task_id)
+        if index >= 0 and picker.isEnabled():
+            self._task_selection_changed(index)
 
     def _connect_network_signals(self) -> None:
         screen = self.network_screen
@@ -408,6 +411,7 @@ class MainWindowViewMixin:
         self.navigation.screen_requested.emit(index)
 
     def _settings_toggled(self, visible: bool) -> None:
+        self._restore_settings = False
         self.timer_screen.set_settings_visible(visible)
         # D76: settings panel needs room beside the timer column; derive
         # the window minimum from layout size hints, capped to the
@@ -680,11 +684,50 @@ class MainWindowViewMixin:
         except RuntimeError:
             return 0
 
+    def _render_data_key(self) -> tuple[Any, ...]:
+        return (
+            getattr(self, "_state_generation", 0),
+            id(self.history),
+            len(self.history),
+            id(self.tasks),
+            len(self.tasks),
+            id(self.known_tasks),
+            len(self.known_tasks),
+            self.settings.get("selectedTaskId"),
+            self._history_resolution_active,
+            self._sync_route_active(),
+            date.today(),
+        )
+
+    def _sync_timer_settings(self, state: TimerRenderState) -> None:
+        running = state.status == "running"
+        if running == self._timer_running:
+            return
+        self._timer_running = running
+        # A remote start must never interrupt an edit. Manual toggles win until the next run.
+        if running and self.settings_button.isChecked() and not self._focused_widget_is_text_input():
+            self.settings_button.setChecked(False)
+            self._restore_settings = True
+        elif not running and self._restore_settings:
+            self.settings_button.setChecked(True)
+
     def _render(self) -> None:
         state = self._render_timer_state()
-        self.timer_screen.render_clock(state, self.history)
+        self._sync_timer_settings(state)
+        data_key = self._render_data_key()
+        tick_fast = (
+            getattr(self, "_tick_only_render", False)
+            and data_key == getattr(self, "_last_full_render_key", None)
+        )
+        if tick_fast:
+            focus_count = getattr(self, "_cached_focus_count", None)
+        else:
+            focus_count = completed_focus_count_for_day(self.history)
+            self._cached_focus_count = focus_count
+        self.timer_screen.render_clock(state, self.history, focus_count=focus_count)
         self._render_network()
-        self._render_task_selector(state.display_timer, state.active)
+        if not tick_fast:
+            self._render_task_selector(state.display_timer, state.active)
         self._update_tray_progress(state.elapsed / state.planned, state.active)
         self.timer_screen.render_controls(
             state,
@@ -695,12 +738,15 @@ class MainWindowViewMixin:
         )
         labels = self.timer_screen.status_labels()
         self._render_tray(state.status, state.remaining, labels)
-        self._render_history()
-        self.tasks_screen.render(
-            self.tasks,
-            self.history,
-            mutations_enabled=not self._history_resolution_active,
-        )
+        if not tick_fast:
+            self._render_history()
+            self.tasks_screen.render(
+                self.tasks,
+                self.history,
+                selected_task_id=self.settings.get("selectedTaskId"),
+                mutations_enabled=not self._history_resolution_active,
+            )
+            self._last_full_render_key = data_key
         self._render_completion_notification(state.source_timer, state.status)
 
     def _render_timer_state(self) -> TimerRenderState:
@@ -828,14 +874,16 @@ class MainWindowViewMixin:
             cloud_authenticated=self.cloud.authenticated,
             cloud_deleting_account=self.cloud.deleting_account,
         )
-        self.account_button.setEnabled(self.replication_mode == "centralized")
-        if self.replication_mode != "centralized":
-            self.account_button.setToolTip(
-                self.strings.text("network.account_inactive")
-            )
-            self.account_button.setAccessibleName(
-                self.strings.text("network.account_inactive_accessible")
-            )
+        enabled = self.replication_mode == "centralized"
+        if self.account_button.isEnabled() != enabled:
+            self.account_button.setEnabled(enabled)
+        if not enabled:
+            tooltip = self.strings.text("network.account_inactive")
+            if self.account_button.toolTip() != tooltip:
+                self.account_button.setToolTip(tooltip)
+            accessible = self.strings.text("network.account_inactive_accessible")
+            if self.account_button.accessibleName() != accessible:
+                self.account_button.setAccessibleName(accessible)
 
     def _cached_iroh_room_value(self) -> Any:
         try:
@@ -874,11 +922,25 @@ class MainWindowViewMixin:
     ) -> None:
         if not self.tray:
             return
+        remaining_text = format_remaining(remaining)
+        status_label = status_labels.get(status, status)
+        selected_phase = self._selected_phase()
+        primary_enabled = self.primary_button.isEnabled()
+        signature = (
+            remaining_text,
+            status_label,
+            status,
+            selected_phase,
+            primary_enabled,
+        )
+        if signature == getattr(self, "_tray_render_signature", None):
+            return
+        self._tray_render_signature = signature
         self.tray.setToolTip(
             self.strings.text(
                 "tray.tooltip",
-                remaining=format_remaining(remaining),
-                status=status_labels.get(status, status),
+                remaining=remaining_text,
+                status=status_label,
             )
         )
         self.tray_primary.setText(
@@ -888,10 +950,10 @@ class MainWindowViewMixin:
             if status == "paused"
             else self.strings.text(
                 "tray.primary.start",
-                phase=self.strings.text(f"phase.{self._selected_phase()}").lower(),
+                phase=self.strings.text(f"phase.{selected_phase}").lower(),
             )
         )
-        self.tray_primary.setEnabled(self.primary_button.isEnabled())
+        self.tray_primary.setEnabled(primary_enabled)
 
     def _render_completion_notification(
         self,
@@ -939,45 +1001,41 @@ class MainWindowViewMixin:
     def _stylesheet() -> str:
         scale = _app_font_scale()
         sheet = """
-        QWidget#root { background: palette(window); color: palette(window-text); font-family: "Noto Sans", "Segoe UI", sans-serif; font-size: 12px; }
-        QLabel#brand { color: palette(window-text); font-family: "DejaVu Sans Condensed"; font-size: 24px; font-weight: 900; letter-spacing: 2px; }
-        QLabel#tagline, QLabel#device { color: palette(window-text); font-family: "DejaVu Sans Mono"; font-size: 9px; letter-spacing: 2px; }
-        QFrame#rule { max-height: 4px; min-height: 4px; border: 0; }
-        QFrame#ticket { background: palette(base); color: palette(text); border: 3px solid @steel; }
-        QLabel#sectionTitle { color: palette(text); font-family: "DejaVu Sans Condensed"; font-size: 14px; font-weight: 900; letter-spacing: 1px; }
-        QPushButton { min-height: 29px; background: palette(button); color: palette(text); border: 2px solid palette(text); padding: 3px 7px; font-weight: 800; }
+        QWidget#root { background: palette(window); color: palette(window-text); font-family: @ui_sans; font-size: 12px; }
+        QLabel#brand { color: palette(window-text); font-family: @condensed; font-size: 24px; font-weight: 900; letter-spacing: 2px; }
+        QLabel#tagline, QLabel#device { color: palette(window-text); font-family: @mono; font-size: 9px; letter-spacing: 2px; }
+        QFrame#ticket { background: palette(base); color: palette(text); border: 1px solid @steel; border-radius: 16px; }
+        QLabel#sectionTitle { color: palette(text); font-family: @condensed; font-size: 14px; font-weight: 900; letter-spacing: 1px; }
+        QPushButton { min-height: 29px; background: palette(button); color: palette(text); border: 2px solid @border; border-radius: 11px; padding: 3px 7px; font-weight: 700; }
         QPushButton:hover { border-color: @steel; }
-        QPushButton:pressed { padding-top: 5px; padding-left: 9px; }
+        QPushButton:pressed { border-color: @signal; }
         QPushButton:focus { border: 3px solid @signal; }
         QPushButton:disabled { color: palette(window-text); border-color: palette(dark); background: palette(midlight); }
         QPushButton#primaryButton:disabled { color: palette(window-text); border-color: palette(dark); background: palette(midlight); }
         QPushButton#dangerButton:disabled { color: palette(window-text); border-color: palette(dark); background: palette(midlight); }
+        QTableWidget QPushButton[checkable="true"] { font-size: 24px; }
         QPushButton#primaryButton { min-height: 36px; font-size: 14px; }
         QPushButton#accountButton { min-width: 72px; max-width: 150px; }
         QPushButton#accountButton[authenticated="true"] { min-width: 36px; max-width: 36px; min-height: 36px; max-height: 36px; padding: 0; }
-        QPushButton[screen="true"] { min-width: 64px; font-family: "DejaVu Sans Condensed"; letter-spacing: 1px; }
+        QPushButton[screen="true"] { min-width: 64px; font-family: @ui_sans; }
         QToolButton#settingsButton { font-size: 24px; }
-        QLabel#microLabel { color: palette(text); font-family: "DejaVu Sans Mono"; font-size: 9px; letter-spacing: 1px; }
-        QLabel#taskSubtitle { color: palette(text); font-family: "DejaVu Sans Mono"; font-size: 9px; letter-spacing: 1px; }
-        QComboBox, QLineEdit, QPlainTextEdit { min-height: 29px; background: palette(base); color: palette(text); border: 2px solid @border; padding: 2px 6px; placeholder-text-color: @placeholder; }
+        QLabel#microLabel { color: palette(text); font-family: @mono; font-size: 9px; letter-spacing: 1px; }
+        QLabel#taskSubtitle { color: palette(text); font-family: @mono; font-size: 9px; letter-spacing: 1px; }
+        QComboBox, QLineEdit, QPlainTextEdit { min-height: 29px; background: palette(base); color: palette(text); border: 2px solid @border; border-radius: 8px; padding: 2px 6px; placeholder-text-color: @placeholder; }
         QComboBox:focus, QLineEdit:focus, QPlainTextEdit:focus, QSpinBox:focus { border: 3px solid @signal; }
         QCheckBox::indicator { border: 2px solid palette(text); background: palette(base); }
         QCheckBox::indicator:checked { background: @signal; background-clip: content; padding: 2px; }
         QCheckBox::indicator:disabled { border-color: palette(dark); }
         QCheckBox::indicator:checked:disabled { background: palette(dark); }
         QStatusBar { background: palette(window); color: palette(window-text); }
-        """
-        sheet += _railway_stylesheet()
+        """ + _railway_stylesheet()
+        palette = QApplication.palette()
         sheet = (
-            sheet.replace("font-size: 12px", f"font-size: {9.0 * scale:.1f}pt")
-            .replace("font-size: 24px", f"font-size: {18.0 * scale:.1f}pt")
-            .replace("font-size: 14px", f"font-size: {10.5 * scale:.1f}pt")
-            .replace("font-size: 9px", f"font-size: {6.75 * scale:.1f}pt")
-            .replace("@steel", STEEL)
-            .replace("@signal", signal_accent(QApplication.palette()))
-            .replace("@danger", danger_text(QApplication.palette()))
-            .replace("@border", control_border(QApplication.palette()))
-            .replace("@placeholder", placeholder_text(QApplication.palette()))
+            sheet.replace("@ui_sans", UI_SANS_CSS).replace("@condensed", DISPLAY_CONDENSED_CSS).replace("@mono", MONO_CSS)
+            .replace("font-size: 12px", f"font-size: {9.0 * scale:.1f}pt").replace("font-size: 24px", f"font-size: {18.0 * scale:.1f}pt")
+            .replace("font-size: 14px", f"font-size: {10.5 * scale:.1f}pt").replace("font-size: 9px", f"font-size: {6.75 * scale:.1f}pt")
+            .replace("@steel", STEEL).replace("@signal", signal_accent(palette)).replace("@danger", danger_text(palette))
+            .replace("@border", control_border(palette)).replace("@placeholder", placeholder_text(palette))
         )
         # R52-D04: scale each pixel dimension once. Chained str.replace
         # calls re-scaled values just created (36px->72px, then 72px->144px).

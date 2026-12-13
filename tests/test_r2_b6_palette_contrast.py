@@ -445,7 +445,9 @@ def test_progress_arc_contrasts_with_the_dial_face(app, themed_window) -> None:
         for x in range(rect.left(), rect.right() + 1):
             if empty.pixel(x, y) != half.pixel(x, y):
                 arc_pixels[half.pixel(x, y)] += 1
-    face = clock.palette().color(QPalette.ColorRole.AlternateBase)
+    # Sample the actual sky just inside the rim, clear of ticks and labels.
+    radius = min(rect.width(), rect.height()) * 0.48
+    face = half.pixelColor(rect.center().x() + round(radius * 0.93), rect.center().y())
     assert _pixel_counts(half, rect)[face.rgb()] > 0, "dial face is not rendered"
     arc = RenderedPair("progress arc", _most_common(arc_pixels), face)
     assert arc.ratio >= NON_TEXT_LIMIT, arc.describe()
@@ -466,7 +468,9 @@ def test_progress_arc_contrasts_with_the_track_ring(app, themed_window) -> None:
             if empty.pixel(x, y) != half.pixel(x, y):
                 arc_pixels[half.pixel(x, y)] += 1
                 under_arc[empty.pixel(x, y)] += 1
-    face = clock.palette().color(QPalette.ColorRole.AlternateBase)
+    # Sample the actual sky just inside the rim, clear of ticks and labels.
+    radius = min(rect.width(), rect.height()) * 0.48
+    face = half.pixelColor(rect.center().x() + round(radius * 0.93), rect.center().y())
     track = _most_common(under_arc)
     # The arc covers the ring, not the face; otherwise this measures nothing.
     assert track != face, f"track ring {track.name()} is the dial face"

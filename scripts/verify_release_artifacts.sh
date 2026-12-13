@@ -16,6 +16,7 @@ expected_oauth_json="$4"
   "$artifact_dir" \
   "$scan_root" \
   "$version"
+
 python "$script_dir/verify_packaged_oauth.py" \
   "$expected_oauth_json" \
   "$scan_root/wheel" \
@@ -27,5 +28,17 @@ python "$script_dir/verify_packaged_sentry.py" \
   "$scan_root/sdist" \
   "$scan_root/flatpak-root" \
   "$scan_root/windows"
-python "$script_dir/scan_secret.py" "$scan_root"
-python "$script_dir/scan_secret.py" "$artifact_dir"
+
+pids=()
+
+python "$script_dir/scan_secret.py" "$scan_root" &
+pids+=("$!")
+
+python "$script_dir/scan_secret.py" "$artifact_dir" &
+pids+=("$!")
+
+failed=0
+for pid in "${pids[@]}"; do
+  wait "$pid" || failed=1
+done
+exit "$failed"

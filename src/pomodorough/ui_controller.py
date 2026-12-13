@@ -534,7 +534,21 @@ class ApplicationController:
         if sync and index and self.replication_mode == "centralized":
             self._sync()
 
+    def _tick(self) -> Any:
+        result = self._owned_controller("timer").tick()
+        if not isinstance(result, ControllerOutcome):
+            return result
+        tick_only = not any(isinstance(effect, LoadState) for effect in result.effects)
+        previous = getattr(self, "_tick_only_render", False)
+        self._tick_only_render = tick_only
+        try:
+            self._apply_outcome(result)
+        finally:
+            self._tick_only_render = previous
+        return result.value
+
     def _load_state(self) -> None:
+        self._state_generation = getattr(self, "_state_generation", 0) + 1
         previous_timer = getattr(self, "timer", None)
         if self.account_resolution.deletion_pending:
             self.tasks, self.history, self.known_tasks, self.timer = [], [], {}, None

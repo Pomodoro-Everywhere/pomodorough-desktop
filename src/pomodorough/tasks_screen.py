@@ -45,6 +45,16 @@ from .task_undo_banner import TaskUndoBanner
 
 _DELETE_KEYS = (Qt.Key.Key_Delete, Qt.Key.Key_Backspace)
 TITLE_COLUMN = 0
+FOCUS_COLUMN = 4
+
+
+class TaskFocusButton(QPushButton):
+    def nextCheckState(self) -> None:
+        """Only the projected timer selection can change the check mark."""
+
+    def show_selection(self, selected: bool) -> None:
+        self.setChecked(selected)
+        self.setText("✓" if selected else "◎")
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +67,7 @@ class PendingDeletion:
 
 class TasksScreen(QFrame):
     add_task_requested = Signal(str)
+    focus_task_requested = Signal(str)
     delete_task_requested = Signal(str)
     rename_task_requested = Signal(str, str)
     # A delete is about to wait in the undo window. The owner of task
@@ -70,6 +81,7 @@ class TasksScreen(QFrame):
     def __init__(self, strings: Strings) -> None:
         super().__init__()
         self.strings = strings
+        self._selected_task_id: str | None = None
         self._render_signature: tuple[Any, ...] | None = None
         self._last_render: tuple[list[dict[str, Any]], list[dict[str, Any]], bool] | None = None
         self._pending_deletion: PendingDeletion | None = None
@@ -166,7 +178,7 @@ class TasksScreen(QFrame):
         QWidget.setTabOrder(banner.undo_button, banner.dismiss_button)
 
     def _build_table(self, layout: QVBoxLayout) -> None:
-        self.task_table = QTableWidget(0, 4)
+        self.task_table = QTableWidget(0, 5)
         self.task_table.setAccessibleName(self.strings.text("task.board_accessible"))
         # DSK-16: name every way to rename, so a screen reader announces it.
         self.task_table.setAccessibleDescription(self.strings.text("task.rename_hint"))
@@ -174,7 +186,7 @@ class TasksScreen(QFrame):
             tuple(
                 self.strings.text(f"task.column.{key}")
                 for key in ("task", "finished", "time", "action")
-            )
+            ) + (self.strings.text("phase.focus"),)
         )
         self._configure_table_headers()
         self.task_table.verticalHeader().hide()
@@ -317,10 +329,10 @@ class TasksScreen(QFrame):
     def _reveal_focused_delete(
         self, table_scroll: tuple[int, int] | None = None
     ) -> None:
-        focused_id, row = self._focused_delete_id()
+        focused_id, row, column = self._focused_task_action()
         if focused_id is None:
             return
-        button = self.task_table.cellWidget(row, 3)
+        button = self.task_table.cellWidget(row, column)
         if button is None:
             return
         table = self.task_table
@@ -337,7 +349,7 @@ class TasksScreen(QFrame):
             )
         ):
             table.scrollTo(
-                table.model().index(row, 3),
+                table.model().index(row, column),
                 QAbstractItemView.ScrollHint.PositionAtCenter,
             )
         page = self.parentWidget()
@@ -379,12 +391,14 @@ class TasksScreen(QFrame):
             Qt.AlignmentFlag.AlignCenter,
             Qt.AlignmentFlag.AlignCenter,
             Qt.AlignmentFlag.AlignCenter,
+            Qt.AlignmentFlag.AlignCenter,
         )
         for column, alignment in enumerate(alignments):
             self.task_table.horizontalHeaderItem(column).setTextAlignment(alignment)
         header = self.task_table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for column in (1, 2, 3):
+        header.moveSection(FOCUS_COLUMN, 1)
+        for column in (1, 2, 3, FOCUS_COLUMN):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
 
     def render(
@@ -393,11 +407,18 @@ class TasksScreen(QFrame):
         history: list[dict[str, Any]],
         *,
         mutations_enabled: bool,
+        selected_task_id: str | None = None,
     ) -> None:
+        selection_changed = selected_task_id != self._selected_task_id
+        self._selected_task_id = selected_task_id
         self._last_render = (tasks, history, mutations_enabled)
         tasks = self._without_pending_deletion(tasks)
         signature = self._signature(tasks, history, mutations_enabled)
         if signature == self._render_signature:
+            if selection_changed:
+                for row in range(self.task_table.rowCount()):
+                    button = self.task_table.cellWidget(row, FOCUS_COLUMN)
+                    button.show_selection(button.property("taskId") == selected_task_id)
             return
         self._render_signature = signature
         # Rows may move under an open title editor; drop the edit instead
@@ -407,20 +428,55 @@ class TasksScreen(QFrame):
         self._render_totals(summaries)
         self.task_input.setEnabled(mutations_enabled)
         self.add_task_button.setEnabled(mutations_enabled)
-        focused_id, focused_row = self._focused_delete_id()
-        self.task_table.setRowCount(len(tasks))
-        for row, task in enumerate(tasks):
-            self._render_task_row(
-                row,
-                task,
-                self._summary_for(task, summaries),
-                mutations_enabled,
-            )
+        focused_action = self._focused_task_action()
+        self._populate_task_table(tasks, summaries, mutations_enabled)
         self.task_table.setVisible(bool(tasks))
         self.tasks_empty.setVisible(not tasks)
-        self._restore_delete_focus(focused_id, focused_row)
+        self._restore_action_focus(*focused_action)
         self.link_undo_tab_order()
         self._schedule_row_resize()
+
+    def _populate_task_table(
+        self,
+        tasks: list[dict[str, Any]],
+        summaries: dict[str, dict[str, Any]],
+        mutations_enabled: bool,
+    ) -> None:
+        header = self.task_table.horizontalHeader()
+        self.task_table.setUpdatesEnabled(False)
+        for column in (1, 2, 3, FOCUS_COLUMN):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Interactive)
+        try:
+            self._remove_replaced_actions(tasks)
+            self.task_table.setRowCount(len(tasks))
+            for row, task in enumerate(tasks):
+                self._render_task_row(
+                    row,
+                    task,
+                    self._summary_for(task, summaries),
+                    mutations_enabled,
+                )
+        finally:
+            for column in (1, 2, 3, FOCUS_COLUMN):
+                header.setSectionResizeMode(
+                    column, QHeaderView.ResizeMode.ResizeToContents
+                )
+            self.task_table.setUpdatesEnabled(True)
+
+    def _remove_replaced_actions(self, tasks: list[dict[str, Any]]) -> None:
+        # Qt defers destruction of replaced cell widgets. They can otherwise
+        # cover a different task after a resize in the same event loop turn.
+        for row in range(self.task_table.rowCount()):
+            task = tasks[row] if row < len(tasks) else None
+            task_id = task.get("id") if isinstance(task, dict) else None
+            for column in (FOCUS_COLUMN, 3):
+                button = self.task_table.cellWidget(row, column)
+                if button is not None and button.property("taskId") != task_id:
+                    # Hiding a focused button would tab through the next rows
+                    # and scroll them into view before we restore focus.
+                    button.clearFocus()
+                    self.task_table.removeCellWidget(row, column)
+                    button.hide()
 
     def _without_pending_deletion(
         self, tasks: list[dict[str, Any]]
@@ -438,7 +494,10 @@ class TasksScreen(QFrame):
         if self._last_render is None:
             return
         tasks, history, mutations_enabled = self._last_render
-        self.render(tasks, history, mutations_enabled=mutations_enabled)
+        self.render(
+            tasks, history, mutations_enabled=mutations_enabled,
+            selected_task_id=self._selected_task_id,
+        )
 
     @staticmethod
     def _signature(
@@ -528,12 +587,34 @@ class TasksScreen(QFrame):
         self._set_text_cell(
             row, 2, self._format_task_time(time_ms), Qt.AlignmentFlag.AlignCenter
         )
+        self._render_focus_cell(row, task_id, title, mutations_enabled)
         self._render_delete_cell(row, task_id, title, mutations_enabled)
+
+    def _render_focus_cell(
+        self, row: int, task_id: str, title: str, mutations_enabled: bool
+    ) -> None:
+        button = self.task_table.cellWidget(row, FOCUS_COLUMN)
+        if button is None or button.property("taskId") != task_id:
+            button = TaskFocusButton()
+            button.setCheckable(True)
+            button.setProperty("taskId", task_id)
+            button.installEventFilter(self)
+            button.clicked.connect(lambda: self._select_focus(task_id))
+            self.task_table.setCellWidget(row, FOCUS_COLUMN, button)
+        button.setAccessibleName(f"{self.strings.text('task.focus')}, {title}")
+        button.setToolTip(self.strings.text("task.retarget_hint"))
+        button.setEnabled(mutations_enabled and bool(task_id))
+        button.show_selection(task_id == self._selected_task_id)
+
+    def _select_focus(self, task_id: str) -> None:
+        if task_id != self._selected_task_id:
+            self.focus_task_requested.emit(task_id)
 
     def _set_text_cell(
         self, row: int, column: int, text: str, alignment: Qt.AlignmentFlag | None
     ) -> None:
         existing = self.task_table.item(row, column)
+        text_changed = False
         if existing is None:
             cell = QTableWidgetItem(text)
             if alignment is not None:
@@ -542,9 +623,11 @@ class TasksScreen(QFrame):
                 cell.setFlags(cell.flags() & ~Qt.ItemFlag.ItemIsEditable)
             self.task_table.setItem(row, column, cell)
             existing = cell
+            text_changed = True
         elif existing.text() != text:
             existing.setText(text)
-        if column == TITLE_COLUMN:
+            text_changed = True
+        if column == TITLE_COLUMN and text_changed:
             # DSK-16: an elided title shows in full, with the ways to rename.
             existing.setToolTip(self.strings.text("task.title_tooltip", task=text))
 
@@ -557,8 +640,6 @@ class TasksScreen(QFrame):
             existing.setAccessibleName(accessible)
             existing.setEnabled(mutations_enabled)
             return
-        if existing is not None:
-            existing.deleteLater()
         delete = QPushButton(self.strings.text("task.delete"))
         delete.setObjectName("dangerButton")
         delete.setProperty("taskId", task_id)
@@ -771,6 +852,16 @@ class TasksScreen(QFrame):
             return True
         return confirm_rename_merge(self, self.strings, original, existing.text())
 
+    def _focused_task_action(self) -> tuple[str | None, int, int]:
+        focused = QApplication.focusWidget()
+        if isinstance(focused, TaskFocusButton):
+            task_id = focused.property("taskId")
+            row = self._row_for_delete_id(task_id)
+            if row >= 0 and self.task_table.cellWidget(row, FOCUS_COLUMN) is focused:
+                return task_id, row, FOCUS_COLUMN
+        task_id, row = self._focused_delete_id()
+        return task_id, row, 3
+
     def _focused_delete_id(self) -> tuple[str | None, int]:
         focused = QApplication.focusWidget()
         for row in range(self.task_table.rowCount()):
@@ -786,23 +877,18 @@ class TasksScreen(QFrame):
                 return row
         return -1
 
-    def _restore_delete_focus(
-        self, focused_id: str | None, focused_row: int
+    def _restore_action_focus(
+        self, focused_id: str | None, focused_row: int, column: int
     ) -> None:
-        if focused_id is None and focused_row < 0:
+        if focused_id is None:
             return
-        if focused_id is not None:
-            row = self._row_for_delete_id(focused_id)
-            if row >= 0:
-                button = self.task_table.cellWidget(row, 3)
-                if button is not None and QApplication.focusWidget() is not button:
-                    button.setFocus()
-                return
         if self.task_table.rowCount() == 0:
             self.task_input.setFocus()
             return
-        neighbor = min(max(0, focused_row), self.task_table.rowCount() - 1)
-        button = self.task_table.cellWidget(neighbor, 3)
+        row = self._row_for_delete_id(focused_id)
+        if row < 0:
+            row = min(focused_row, self.task_table.rowCount() - 1)
+        button = self.task_table.cellWidget(row, column)
         if button is not None and QApplication.focusWidget() is not button:
             button.setFocus()
 
@@ -826,12 +912,13 @@ class TasksScreen(QFrame):
         # DSK-04: focus recolors the table border without changing its width,
         # so focusing the table never reflows the rows.
         return """
-        QLabel#countBadge { background: @platform; color: @porcelain; border: 2px solid @platform_deep; padding: 2px 8px; font-weight: bold; }
+        QLabel#countBadge { background: @platform; color: @porcelain; border: 2px solid @platform_deep; border-radius: 7px; padding: 2px 8px; font-weight: bold; }
         QLabel#emptyState { color: palette(text); padding: 24px; }
         QFrame#undoBanner { background: palette(base); color: palette(text); border: 2px solid @border; padding: 2px 8px; }
         QTableWidget { background: palette(base); color: palette(text); border: 2px solid @border; gridline-color: palette(alternate-base); outline: none; }
+        QTableWidget QPushButton[checkable="true"]:checked { background: @platform; color: @porcelain; }
         QTableWidget:focus { border-color: @signal; }
-        QHeaderView::section { background: palette(button); color: palette(button-text); border: 1px solid @border; padding: 6px; font-weight: 800; }
+        QHeaderView::section { background: palette(button); color: palette(button-text); border: 1px solid palette(button); padding: 6px; font-weight: 800; }
         """.replace("@platform_deep", PLATFORM_DEEP).replace("@platform", PLATFORM).replace(
             "@porcelain", PORCELAIN
         ).replace("@signal", signal_accent(QApplication.palette())).replace(

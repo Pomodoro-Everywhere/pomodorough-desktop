@@ -31,6 +31,7 @@ from .core import (
     long_break_progress,
     timer_for_display,
 )
+from .font_families import MONO_CSS
 from .localization import Strings
 from .railway_palette import PLATFORM, PORCELAIN, SIGNAL, control_border
 from .task_picker import TaskPicker
@@ -121,7 +122,9 @@ class TimerScreen(QWidget):
     def __init__(self, strings: Strings, settings: dict[str, Any]) -> None:
         super().__init__()
         self.strings = strings
+        self._status_labels_cache = self.status_labels_for(strings)
         self._task_selector_signature: tuple[Any, ...] | None = None
+        self._controls_signature: tuple[Any, ...] | None = None
         self.content_layout = QHBoxLayout(self)
         self.content_layout.setContentsMargins(0, 0, 0, 0)
         self._settings_reflow_timer = QTimer(self)
@@ -723,6 +726,10 @@ class TimerScreen(QWidget):
             if scroll.maximumWidth() > base_max + extra:
                 scroll.setMaximumWidth(base_max + extra)
 
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        self.dial_form.settle_if_pending()
+
     def changeEvent(self, event: Any) -> None:
         super().changeEvent(event)
         if event.type() in (QEvent.Type.FontChange, QEvent.Type.ApplicationFontChange, QEvent.Type.StyleChange, QEvent.Type.LayoutDirectionChange):
@@ -813,10 +820,17 @@ class TimerScreen(QWidget):
         self,
         state: TimerRenderState,
         history: list[dict[str, Any]],
+        *,
+        focus_count: int | None = None,
     ) -> None:
         labels = self.status_labels()
         phase_label = self.strings.text(f"phase.{state.display_timer['phase']}")
-        progress = long_break_progress(completed_focus_count_for_day(history))
+        completed = (
+            completed_focus_count_for_day(history)
+            if focus_count is None
+            else focus_count
+        )
+        progress = long_break_progress(completed)
         self.clock.set_state(
             format_remaining(state.remaining),
             phase_label,
@@ -824,6 +838,7 @@ class TimerScreen(QWidget):
             state.elapsed / state.planned,
             ceiling_minutes(state.display_timer.get("plannedDurationMs", state.planned)),
             dots=progress,
+            phase_id=state.display_timer["phase"],
             ended=state.status in TERMINAL_STATUSES,
         )
 
@@ -836,6 +851,20 @@ class TimerScreen(QWidget):
         sound_active: bool,
         skip_destination: str | None = None,
     ) -> None:
+        signature = (
+            state.status,
+            state.active,
+            selected_phase,
+            mutations_enabled,
+            sound_active,
+            skip_destination,
+        )
+        if signature == self._controls_signature and all(
+            button.isChecked() == (phase == selected_phase)
+            for phase, button in self.phase_buttons.items()
+        ):
+            return
+        self._controls_signature = signature
         self.primary_button.setText(
             primary_label(self.strings, state.status, selected_phase)
         )
@@ -901,6 +930,9 @@ class TimerScreen(QWidget):
         return labels
 
     def status_labels(self) -> dict[str, str]:
+        cached = getattr(self, "_status_labels_cache", None)
+        if cached is not None:
+            return cached
         return self.status_labels_for(self.strings)
 
     def render_task_selector(
@@ -916,8 +948,10 @@ class TimerScreen(QWidget):
     ) -> None:
         del timer, active, selected_phase
         selected_task_id = settings.get("selectedTaskId")
-        self.active_task_context.setText("")
-        self.active_task_context.setVisible(False)
+        if self.active_task_context.text():
+            self.active_task_context.setText("")
+        if not self.active_task_context.isHidden():
+            self.active_task_context.setVisible(False)
         choices = self._task_choices(tasks, known_tasks, selected_task_id)
         signature = self._selector_state(
             selected_task_id,
@@ -1004,11 +1038,12 @@ class TimerScreen(QWidget):
     def stylesheet() -> str:
         return """
         QPushButton[phase="true"]:checked { background: @platform; color: @porcelain; border-bottom: 5px solid @signal; }
-        QFrame#controlsPanel { background: palette(alternate-base); border: 2px solid @border; }
+        QFrame#controlsPanel { background: palette(base); border: 2px solid @border; border-radius: 18px; }
+        QPushButton#skipButton:hover { background: palette(midlight); }
         QScrollArea#timerControlsScroll, QScrollArea#timerControlsScroll > QWidget { background: transparent; }
-        QFrame#taskSelector { background: palette(base); border: 2px solid @border; }
-        QSpinBox { font-family: "DejaVu Sans Mono"; background: palette(base); color: palette(text); border: 2px solid @border; padding: 2px 6px; }
+        QFrame#taskSelector { background: palette(base); border: 2px solid @border; border-radius: 9px; }
+        QSpinBox { font-family: @mono; background: palette(base); color: palette(text); border: 2px solid @border; padding: 2px 6px; }
         QCheckBox { spacing: 8px; }
-        """.replace("@platform", PLATFORM).replace("@porcelain", PORCELAIN).replace("@signal", SIGNAL).replace(
+        """.replace("@mono", MONO_CSS).replace("@platform", PLATFORM).replace("@porcelain", PORCELAIN).replace("@signal", SIGNAL).replace(
             "@border", control_border(QApplication.palette())
         )

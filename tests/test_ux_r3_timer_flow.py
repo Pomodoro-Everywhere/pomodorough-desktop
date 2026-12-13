@@ -22,6 +22,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import QApplication, QPushButton, QVBoxLayout, QWidget
+from reusable_window import ReusableWindowPool
 from test_r2_c_m3_timer_width import (
     POINT_SIZES,
     _assert_label_room,
@@ -55,15 +56,24 @@ QUIET_STATES = {
 }
 
 
+_WINDOW_POOL = ReusableWindowPool(authenticated=False)
+
+
 @pytest.fixture(scope="module")
 def app() -> Iterator[QApplication]:
     yield QApplication.instance() or QApplication([])
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _dispose_window_pool() -> Iterator[None]:
+    yield
+    _WINDOW_POOL.close_all()
+
+
 def _show_state(app: QApplication, window, options: dict) -> None:
     options = dict(options)
     _render(window.timer_screen, options.pop("status"), **options)
-    _process(app, 12)
+    _process(app, 6)
 
 
 def _secondary_actions(screen) -> list[QPushButton]:
@@ -184,7 +194,7 @@ def test_timer_controls_stay_whole_while_the_sound_plays(
 ):
     with (
         _scaled_font(app, points),
-        _timer_window(app, tmp_path, locale, size) as window,
+        _WINDOW_POOL.timer_window(app, locale, size) as window,
     ):
         _show_state(app, window, SOUND_STATES[state])
         _assert_controls_whole(window, f"{state} {locale} {points} {size}")
@@ -197,10 +207,10 @@ def test_portrait_controls_stay_whole(app, tmp_path, state, locale, points):
     states = {**QUIET_STATES, **SOUND_STATES}
     with (
         _scaled_font(app, points),
-        _timer_window(app, tmp_path, locale, "minimum") as window,
+        _WINDOW_POOL.timer_window(app, locale, "minimum") as window,
     ):
         window.resize(QSize(window.minimumWidth(), window.minimumWidth() * 3 // 2))
-        _process(app, 20)
+        _process(app, 8)
         assert not window.timer_screen._landscape
         _show_state(app, window, states[state])
         _assert_controls_whole(window, f"portrait {state} {locale} {points}")

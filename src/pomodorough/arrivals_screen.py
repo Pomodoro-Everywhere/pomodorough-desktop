@@ -15,12 +15,13 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QScrollArea,
+    QStyledItemDelegate,
     QVBoxLayout,
     QWidget,
 )
 
 from .arrival_minutes_wording import arrival_minutes
-from .core import TERMINAL_STATUSES
+from .core import TERMINAL_STATUSES, _local_tz_signature
 from .localization import Strings
 from .railway_palette import (
     PLATFORM,
@@ -40,6 +41,56 @@ _PAGE_KEYS = (Qt.Key.Key_PageDown, Qt.Key.Key_PageUp)
 
 # Three arrivals of two text lines each.
 _PREFERRED_TEXT_LINES = 6
+_CACHE_RESET_EVENTS = frozenset(
+    {
+        QEvent.Type.FontChange,
+        QEvent.Type.ApplicationFontChange,
+        QEvent.Type.StyleChange,
+        QEvent.Type.Polish,
+        QEvent.Type.LayoutDirectionChange,
+        QEvent.Type.PaletteChange,
+    }
+)
+_SIZE_HINT_CACHE_LIMIT = 512
+
+
+class _ArrivalItemDelegate(QStyledItemDelegate):
+    """Cache item size hints across QListView's repeated moveCursor probes."""
+
+    def __init__(self, parent: QListWidget) -> None:
+        super().__init__(parent)
+        self._cache: dict[tuple[Any, ...], QSize] = {}
+
+    def invalidate(self) -> None:
+        self._cache.clear()
+
+    def sizeHint(self, option: Any, index: Any) -> QSize:
+        if (
+            index.data(Qt.ItemDataRole.SizeHintRole) is not None
+            or index.data(Qt.ItemDataRole.DecorationRole) is not None
+        ):
+            return super().sizeHint(option, index)
+        widget = option.widget
+        viewport_width = widget.viewport().width() if widget is not None else -1
+        font_override = index.data(Qt.ItemDataRole.FontRole)
+        key = (
+            index.data(Qt.ItemDataRole.DisplayRole),
+            option.font.key(),
+            font_override.key() if hasattr(font_override, "key") else font_override,
+            option.rect.width(),
+            viewport_width,
+            option.direction,
+            option.features.value,
+            index.data(Qt.ItemDataRole.TextAlignmentRole),
+        )
+        cached = self._cache.get(key)
+        if cached is not None:
+            return QSize(cached)
+        hint = super().sizeHint(option, index)
+        if len(self._cache) >= _SIZE_HINT_CACHE_LIMIT:
+            self._cache.clear()
+        self._cache[key] = QSize(hint)
+        return hint
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,10 +145,21 @@ class ArrivalsList(QListWidget):
 
     def __init__(self) -> None:
         super().__init__()
+        self._item_delegate = _ArrivalItemDelegate(self)
+        self.setItemDelegate(self._item_delegate)
         self._line_spacing = self.fontMetrics().lineSpacing()
         self._cut_step: CutStep | None = None
         self._paged_step: PagedStep | None = None
         self._held_anchor: HeldAnchor | None = None
+
+    def event(self, event: QEvent) -> bool:
+        if event.type() in _CACHE_RESET_EVENTS:
+            self._item_delegate.invalidate()
+        return super().event(event)
+
+    def clear(self) -> None:
+        self._item_delegate.invalidate()
+        super().clear()
 
     def sizeHint(self) -> QSize:
         # DSK-13: the page scrolls once the list would get less than this
@@ -393,6 +455,7 @@ class ArrivalsScreen(QFrame):
     def __init__(self, strings: Strings, device_id: str) -> None:
         super().__init__()
         self._render_signature: tuple[Any, ...] | None = None
+        self._time_label_cache: dict[tuple[str, tuple[Any, ...]], str] = {}
         self.strings = strings
         self.setObjectName("ticket")
         outer = QVBoxLayout(self)
@@ -489,9 +552,11 @@ class ArrivalsScreen(QFrame):
         retained = [item for item in history if item.get("status") in TERMINAL_STATUSES]
         # Without a signed-in account or an Iroh room every arrival stays
         # "Pending sync", so the header says what starts the sync.
-        self.sync_hint.setVisible(
-            not sync_route_active and any(item.get("pending") for item in retained)
+        show_hint = not sync_route_active and any(
+            item.get("pending") for item in retained
         )
+        if show_hint != (not self.sync_hint.isHidden()):
+            self.sync_hint.setVisible(show_hint)
         signature = self._signature(retained, known_tasks)
         if signature == self._render_signature:
             return
@@ -500,13 +565,26 @@ class ArrivalsScreen(QFrame):
         current_id = self._current_arrival_id()
         scroll = self._scroll_position()
         anchor = self.history_list.reading_anchor()
-        self.history_list.clear()
-        # Med: show every retained arrival; the list scrolls instead of
-        # hard-truncating at 8 rows.
-        for item in retained:
-            self._render_item(item, known_tasks)
-        if not retained:
-            self._render_empty()
+        locale = QLocale()
+        date_format = locale.dateTimeFormat(QLocale.FormatType.ShortFormat)
+        locale_key = (locale.name(), date_format, _local_tz_signature())
+        self.history_list.setUpdatesEnabled(False)
+        try:
+            self.history_list.clear()
+            # Med: show every retained arrival; the list scrolls instead of
+            # hard-truncating at 8 rows.
+            for item in retained:
+                self._render_item(
+                    item,
+                    known_tasks,
+                    locale=locale,
+                    date_format=date_format,
+                    locale_key=locale_key,
+                )
+            if not retained:
+                self._render_empty()
+        finally:
+            self.history_list.setUpdatesEnabled(True)
         self._restore_arrival(current_id, scroll, anchor)
 
     def _signature(
@@ -579,6 +657,10 @@ class ArrivalsScreen(QFrame):
         self,
         item: dict[str, Any],
         known_tasks: dict[str, dict[str, Any]],
+        *,
+        locale: QLocale | None = None,
+        date_format: str | None = None,
+        locale_key: tuple[Any, ...] | None = None,
     ) -> None:
         phase_value = str(item.get("phase", "timer"))
         phase = self._phase_label(phase_value)
@@ -594,7 +676,12 @@ class ArrivalsScreen(QFrame):
             status=self.strings.text(wording.status_key),
             task=task_label,
             minutes=wording.minutes,
-            when=self._time_label(when),
+            when=self._time_label(
+                when,
+                locale=locale,
+                date_format=date_format,
+                locale_key=locale_key,
+            ),
             pending=self.strings.text("arrivals.pending")
             if item.get("pending")
             else "",
@@ -619,17 +706,37 @@ class ArrivalsScreen(QFrame):
             return self.strings.text("task.deleted")
         return self.strings.text("task.unassigned")
 
-    def _time_label(self, when: object) -> str:
+    def _time_label(
+        self,
+        when: object,
+        *,
+        locale: QLocale | None = None,
+        date_format: str | None = None,
+        locale_key: tuple[Any, ...] | None = None,
+    ) -> str:
+        raw = when if type(when) is str else str(when)
+        if locale is None:
+            locale = QLocale()
+        if date_format is None:
+            date_format = locale.dateTimeFormat(QLocale.FormatType.ShortFormat)
+        if locale_key is None:
+            locale_key = (locale.name(), date_format, _local_tz_signature())
+        cache_key = (raw, locale_key)
+        cached = self._time_label_cache.get(cache_key)
+        if cached is not None:
+            return cached
         try:
-            moment = datetime.fromisoformat(
-                str(when).replace("Z", "+00:00")  # noqa: FURB162
-            )
+            moment = datetime.fromisoformat(raw)
         except (ValueError, TypeError):
             return self.strings.text("arrivals.time_pending")
         # DSK-18: arrivals are retained for weeks, so a weekday alone is
         # ambiguous. The short date and time follow the system locale.
         local = QDateTime.fromMSecsSinceEpoch(round(moment.timestamp() * 1000))
-        return QLocale().toString(local, QLocale.FormatType.ShortFormat)
+        formatted = locale.toString(local, date_format)
+        if len(self._time_label_cache) >= 2048:
+            self._time_label_cache.clear()
+        self._time_label_cache[cache_key] = formatted
+        return formatted
 
     def _render_empty(self) -> None:
         text = self.strings.text("arrivals.empty")

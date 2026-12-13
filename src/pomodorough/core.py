@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
+import time
 import unicodedata
 import uuid
 from collections.abc import Mapping
 from copy import deepcopy
-from datetime import datetime
+from datetime import date, datetime
 from functools import lru_cache
 from math import ceil
 from typing import Any
@@ -181,10 +183,26 @@ def project_durations(
     return durations
 
 
+def _local_tz_signature() -> tuple[str | None, tuple[str, str], int, int, int]:
+    return (os.environ.get("TZ"), time.tzname, time.timezone, time.altzone, time.daylight)
+
+
+@lru_cache(maxsize=4096)
+def _local_day_for_timestamp(
+    timestamp: str, tz_signature: tuple[str | None, tuple[str, str], int, int, int]
+) -> date | None:
+    del tz_signature
+    try:
+        return datetime.fromisoformat(timestamp).astimezone().date()
+    except (TypeError, ValueError):
+        return None
+
+
 def task_summaries_today(
     tasks: list[dict[str, Any]], history: list[dict[str, Any]], now: datetime | None = None
 ) -> dict[str, dict[str, int]]:
     local_day = (now or datetime.now().astimezone()).astimezone().date()
+    tz_signature = _local_tz_signature()
     summaries = {
         str(task["id"]): {"finished": 0, "timeMs": 0}
         for task in tasks
@@ -199,13 +217,10 @@ def task_summaries_today(
         ):
             continue
         completed_at = item.get("completedAt") or item.get("endedAt")
-        try:
-            completed_day = datetime.fromisoformat(
-                str(completed_at).replace("Z", "+00:00")
-            ).astimezone().date()
-        except (TypeError, ValueError):
+        if completed_at is None:
             continue
-        if completed_day == local_day:
+        raw = completed_at if type(completed_at) is str else str(completed_at)
+        if _local_day_for_timestamp(raw, tz_signature) == local_day:
             summaries[task_id]["finished"] += 1
             summaries[task_id]["timeMs"] += counted_run_ms(item)
     return summaries
@@ -242,24 +257,22 @@ def completed_focus_count_for_day(
 ) -> int:
     if isinstance(now, str):
         try:
-            reference = datetime.fromisoformat(now.replace("Z", "+00:00"))
+            reference = datetime.fromisoformat(now)
         except ValueError:
             return 0
     else:
         reference = now or datetime.now().astimezone()
     local_day = reference.astimezone().date()
+    tz_signature = _local_tz_signature()
     count = 0
     for item in history:
         if item.get("phase") != "focus" or item.get("status") != "completed":
             continue
         completed_at = item.get("completedAt") or item.get("endedAt")
-        try:
-            completed_day = datetime.fromisoformat(
-                str(completed_at).replace("Z", "+00:00")
-            ).astimezone().date()
-        except (TypeError, ValueError):
+        if completed_at is None:
             continue
-        if completed_day == local_day:
+        raw = completed_at if type(completed_at) is str else str(completed_at)
+        if _local_day_for_timestamp(raw, tz_signature) == local_day:
             count += 1
     return count
 
@@ -268,11 +281,12 @@ def long_break_progress(completed_focus_count: int) -> int:
     return ((completed_focus_count - 1) % 4) + 1 if completed_focus_count > 0 else 0
 
 
+@lru_cache(maxsize=2048)
 def parse_timestamp_ms(value: str | None) -> int | None:
     if not value or _RFC3339_OFFSET.fullmatch(value) is None:
         return None
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(value)
         if parsed.utcoffset() is None:
             return None
         return int(parsed.timestamp() * 1000)

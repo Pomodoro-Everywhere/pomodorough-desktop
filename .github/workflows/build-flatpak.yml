@@ -149,6 +149,14 @@ jobs:
           sudo flatpak remote-add --if-not-exists \
             flathub https://flathub.org/repo/flathub.flatpakrepo
 
+      - name: Cache Flatpak user runtimes
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.local/share/flatpak
+          key: flatpak-user-runtime-kde-6.10-${{ runner.os }}
+          restore-keys: |
+            flatpak-user-runtime-kde-6.10-
+
       - name: Verify secure persistence from installed Flatpak
         shell: bash
         run: |

@@ -133,7 +133,7 @@ def test_roomy_screen_keeps_pending_history_full_help_and_title(
     assert strings.text("tui.keys_primary") in frame
     assert strings.text("tui.keys_secondary") in frame
     assert strings.text("arrivals.title") in frame
-    assert strings.text("brand.tagline") in frame
+    assert strings.text("brand.tagline") not in frame
     assert running_timer.store.load() == before
 
 

@@ -25,14 +25,14 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PySide6.QtGui import QFont, QFontInfo
 from PySide6.QtWidgets import QApplication
+from reusable_window import ReusableWindowPool
 from test_dsk12_compact_readout import (
     BASE_POINTS,
     LOCALES,
     _assert_chosen_form_serves,
     _title_cut,
 )
-from test_r2_c_m3_timer_width import _timer_window
-from test_r52_d05_nav_reflow import _process, _scaled_font
+from test_r52_d05_nav_reflow import _process
 from test_ux_r3_timer_flow import SOUND_STATES, _show_state
 
 # The empty family keeps the host's font.
@@ -48,11 +48,18 @@ FONT_FAMILIES = (
 )
 WINDOW_SIZES = ("default", "minimum")
 FONT_SCALES = (1.5, 1.75, 2.0, 2.5)
+_WINDOW_POOL = ReusableWindowPool(authenticated=False)
 
 
 @pytest.fixture(scope="module")
 def app() -> Iterator[QApplication]:
     yield QApplication.instance() or QApplication([])
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _dispose_window_pool() -> Iterator[None]:
+    yield
+    _WINDOW_POOL.close_all()
 
 
 def _resolved_family(font: QFont) -> str:
@@ -61,28 +68,28 @@ def _resolved_family(font: QFont) -> str:
 
 
 @contextmanager
-def _font_family(app: QApplication, family: str):
+def _font_with_scale(app: QApplication, family: str, point_size: float):
     previous = QFont(QApplication.font())
     font = QFont(previous)
     if family != HOST_FONT:
         font.setFamily(family)
-    if family != HOST_FONT and _resolved_family(font) != family:
-        pytest.skip(f"the host has no {family} font")
+        if _resolved_family(font) != family:
+            pytest.skip(f"the host has no {family} font")
+    font.setPointSizeF(point_size)
     QApplication.setFont(font)
-    _process(app)
+    _process(app, 4)
     try:
         yield
     finally:
         QApplication.setFont(previous)
-        _process(app)
+        _process(app, 4)
 
 
 @contextmanager
-def _timer_window_with_font(app, tmp_path, family, scale, locale, size):
+def _timer_window_with_font(app, _tmp_path, family, scale, locale, size):
     with (
-        _font_family(app, family),
-        _scaled_font(app, BASE_POINTS * scale),
-        _timer_window(app, tmp_path, locale, size) as window,
+        _font_with_scale(app, family, BASE_POINTS * scale),
+        _WINDOW_POOL.timer_window(app, locale, size) as window,
     ):
         yield window
 

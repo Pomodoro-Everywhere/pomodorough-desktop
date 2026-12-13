@@ -58,38 +58,64 @@ class TrayProgressIcon:
         root = ElementTree.parse(svg_path).getroot()
         clock = [child for child in root if child.get("id") not in ARTWORK_RING_IDS]
         self._clock = QSvgRenderer(_artwork(root, clock))
+        self._view_box = self._clock.viewBoxF()
+        self._ring = QRectF(
+            self._view_box.center() - QPointF(RING_RADIUS, RING_RADIUS),
+            self._view_box.center() + QPointF(RING_RADIUS, RING_RADIUS),
+        )
+        self._track_pen = _ring_pen(TRACK_COLOR)
+        self._arc_pen = _ring_pen(ARC_COLOR)
+        self._base_pixmaps = {size: self._base_pixmap(size) for size in ICON_SIZES}
+        self._idle_icon = self._icon_from_pixmaps(self._base_pixmaps)
 
     def icon(self, progress: float | None) -> QIcon:
         """The tray icon for a running timer's progress, or None when idle."""
         sweep = visible_sweep(progress)
+        if sweep <= 0.0:
+            return self._idle_icon
         icon = QIcon()
+        span = -round(sweep * 360 * 16)
         for size in ICON_SIZES:
-            icon.addPixmap(self._pixmap(size, sweep))
+            icon.addPixmap(self._pixmap(size, span))
         return icon
 
-    def _pixmap(self, size: int, sweep: float) -> QPixmap:
+    @staticmethod
+    def _icon_from_pixmaps(pixmaps: dict[int, QPixmap]) -> QIcon:
+        icon = QIcon()
+        for pixmap in pixmaps.values():
+            icon.addPixmap(pixmap)
+        return icon
+
+    def _base_pixmap(self, size: int) -> QPixmap:
         pixmap = QPixmap(size, size)
         pixmap.fill(Qt.GlobalColor.transparent)
         bounds = QRectF(pixmap.rect())
         painter = QPainter(pixmap)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         self._clock.render(painter, bounds)
-        view_box = self._clock.viewBoxF()
-        painter.scale(
-            bounds.width() / view_box.width(), bounds.height() / view_box.height()
-        )
-        painter.translate(-view_box.topLeft())
-        ring = QRectF(
-            view_box.center() - QPointF(RING_RADIUS, RING_RADIUS),
-            view_box.center() + QPointF(RING_RADIUS, RING_RADIUS),
-        )
-        painter.setPen(_ring_pen(TRACK_COLOR))
-        painter.drawEllipse(ring)
-        if sweep > 0.0:
-            painter.setPen(_ring_pen(ARC_COLOR))
-            painter.drawArc(ring, 90 * 16, -round(sweep * 360 * 16))
+        self._apply_ring_transform(painter, bounds)
+        painter.setPen(self._track_pen)
+        painter.drawEllipse(self._ring)
         painter.end()
         return pixmap
+
+    def _pixmap(self, size: int, span: int) -> QPixmap:
+        pixmap = self._base_pixmaps[size].copy()
+        bounds = QRectF(pixmap.rect())
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        self._apply_ring_transform(painter, bounds)
+        painter.setPen(self._arc_pen)
+        painter.drawArc(self._ring, 90 * 16, span)
+        painter.end()
+        return pixmap
+
+    def _apply_ring_transform(self, painter: QPainter, bounds: QRectF) -> None:
+        painter.scale(
+            bounds.width() / self._view_box.width(),
+            bounds.height() / self._view_box.height(),
+        )
+        painter.translate(-self._view_box.topLeft())
 
 
 def _ring_pen(color: str) -> QPen:

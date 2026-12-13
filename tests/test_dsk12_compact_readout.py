@@ -25,7 +25,8 @@ import pytest
 from PySide6.QtCore import QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QPainter
 from PySide6.QtWidgets import QApplication, QStyle, QStyleOptionComboBox, QWidget
-from test_r2_c_m3_timer_width import _assert_whole, _rect_in, _timer_window
+from reusable_window import ReusableWindowPool
+from test_r2_c_m3_timer_width import _assert_whole, _rect_in
 from test_r52_d05_nav_reflow import _process, _scaled_font
 from test_ux_r3_timer_flow import QUIET_STATES, SOUND_STATES, _show_state
 
@@ -44,11 +45,18 @@ ALL_STATES = {**QUIET_STATES, **SOUND_STATES}
 # Verdana, Avenir Next, Noto Sans, DejaVu Sans, Nimbus Sans and Liberation
 # Sans.
 COMPACT_READOUT_SCALE = 2.0
+_WINDOW_POOL = ReusableWindowPool(authenticated=False)
 
 
 @pytest.fixture(scope="module")
 def app() -> Iterator[QApplication]:
     yield QApplication.instance() or QApplication([])
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _dispose_window_pool() -> Iterator[None]:
+    yield
+    _WINDOW_POOL.close_all()
 
 
 def _assert_stop_sound_on_the_page(window) -> None:
@@ -216,7 +224,7 @@ def test_stop_sound_stays_whole_in_the_form_the_page_chooses(
     # page's form must keep it so and lose nothing the other form shows.
     with (
         _scaled_font(app, BASE_POINTS * scale),
-        _timer_window(app, tmp_path, locale, size) as window,
+        _WINDOW_POOL.timer_window(app, locale, size) as window,
     ):
         _assert_chosen_form_serves(app, window)
         _assert_controls_whole(app, window)
@@ -226,7 +234,7 @@ def test_stop_sound_stays_whole_in_the_form_the_page_chooses(
 def test_base_font_shows_the_round_dial_without_scrolling(app, tmp_path, locale):
     with (
         _scaled_font(app, BASE_POINTS),
-        _timer_window(app, tmp_path, locale, "default") as window,
+        _WINDOW_POOL.timer_window(app, locale, "default") as window,
     ):
         screen = window.timer_screen
         for label, state in ALL_STATES.items():
@@ -248,7 +256,7 @@ def test_large_font_shows_the_compact_readout_in_every_state(
     # not change when a timer starts or a sound plays.
     with (
         _scaled_font(app, BASE_POINTS * scale),
-        _timer_window(app, tmp_path, locale, "default") as window,
+        _WINDOW_POOL.timer_window(app, locale, "default") as window,
     ):
         screen = window.timer_screen
         assert _assert_chosen_form_serves(app, window)
@@ -264,7 +272,7 @@ def test_large_font_shows_the_compact_readout_in_every_state(
 def test_round_dial_returns_when_the_font_goes_back(app, tmp_path, locale):
     with (
         _scaled_font(app, BASE_POINTS),
-        _timer_window(app, tmp_path, locale, "default") as window,
+        _WINDOW_POOL.timer_window(app, locale, "default") as window,
     ):
         screen = window.timer_screen
         _show_state(app, window, SOUND_STATES["running_sound"])
@@ -289,7 +297,7 @@ def test_round_dial_returns_when_the_font_goes_back(app, tmp_path, locale):
 def test_compact_readout_keeps_the_dial_name_and_description(app, tmp_path, locale):
     with (
         _scaled_font(app, BASE_POINTS),
-        _timer_window(app, tmp_path, locale, "default") as window,
+        _WINDOW_POOL.timer_window(app, locale, "default") as window,
     ):
         clock = window.timer_screen.clock
         _show_state(app, window, SOUND_STATES["running_sound"])
@@ -308,7 +316,7 @@ def test_compact_readout_keeps_the_tab_order(app, tmp_path, locale):
     expected = ["dial", "picker", "primary", "finish", "cancel", "stop"]
     with (
         _scaled_font(app, BASE_POINTS),
-        _timer_window(app, tmp_path, locale, "default") as window,
+        _WINDOW_POOL.timer_window(app, locale, "default") as window,
     ):
         _show_state(app, window, SOUND_STATES["running_sound"])
         assert _timer_stops(window) == expected
@@ -339,7 +347,7 @@ def test_readout_side_holds_the_readout_and_the_picker(
     # side must still count it, or the picker lands on the buttons.
     with (
         _scaled_font(app, BASE_POINTS * scale),
-        _timer_window(app, tmp_path, locale, size) as window,
+        _WINDOW_POOL.timer_window(app, locale, size) as window,
     ):
         screen = window.timer_screen
         assert _assert_chosen_form_serves(app, window)
@@ -364,7 +372,7 @@ def test_tall_window_keeps_the_round_dial(app, tmp_path, scale, locale):
     # three times the font the controls would not fit beside the dial.
     with (
         _scaled_font(app, BASE_POINTS * scale),
-        _timer_window(app, tmp_path, locale, "minimum") as window,
+        _WINDOW_POOL.timer_window(app, locale, "minimum") as window,
     ):
         screen = window.timer_screen
         window.resize(QSize(window.minimumWidth(), window.minimumWidth()))
@@ -385,7 +393,7 @@ def test_turning_tall_brings_the_round_dial_back_before_the_page_lays_out(
     # and kept the compact readout in the tall window.
     with (
         _scaled_font(app, BASE_POINTS * 2),
-        _timer_window(app, tmp_path, "en", "minimum") as window,
+        _WINDOW_POOL.timer_window(app, "en", "minimum") as window,
     ):
         screen = window.timer_screen
         with patch.object(TimerDialForm, "compact_readout_suits", return_value=True):
@@ -408,7 +416,7 @@ def test_compact_controls_keep_their_width_when_the_window_grows(
     # page; the readout and the task picker get the rest.
     with (
         _scaled_font(app, BASE_POINTS * 1.5),
-        _timer_window(app, tmp_path, locale, "default") as window,
+        _WINDOW_POOL.timer_window(app, locale, "default") as window,
     ):
         screen = window.timer_screen
         _show_state(app, window, SOUND_STATES["running_sound"])
@@ -453,7 +461,7 @@ def test_round_dial_returns_without_a_scroll_bar_when_the_window_grows(
     # at a width where the controls fit even then, so no bar stays.
     with (
         _scaled_font(app, BASE_POINTS * 1.5),
-        _timer_window(app, tmp_path, locale, "default") as window,
+        _WINDOW_POOL.timer_window(app, locale, "default") as window,
     ):
         screen = window.timer_screen
         _show_state(app, window, SOUND_STATES["running_sound"])
@@ -469,7 +477,7 @@ def test_round_dial_returns_without_a_scroll_bar_when_the_window_grows(
 @pytest.mark.parametrize("locale", LOCALES)
 def test_fit_measures_every_label_whatever_the_timer_shows(app, tmp_path, locale):
     # The choice of the dial's form must not change with the timer state.
-    with _timer_window(app, tmp_path, locale, "default") as window:
+    with _WINDOW_POOL.timer_window(app, locale, "default") as window:
         screen = window.timer_screen
         budget = screen.button_budget_beside(screen.dial_side_width_for(False))
         measured = []
@@ -483,7 +491,7 @@ def test_fit_measures_every_label_whatever_the_timer_shows(app, tmp_path, locale
 def test_readout_side_is_never_narrower_than_the_readout(app, tmp_path):
     # With the shipped strings the task picker is the wider of the two. The
     # side must also hold a readout that is wider than the picker.
-    with _timer_window(app, tmp_path, "en", "default") as window:
+    with _WINDOW_POOL.timer_window(app, "en", "default") as window:
         screen = window.timer_screen
         readout = screen.clock.readout_minimum().width()
         assert readout > 0

@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -75,6 +76,23 @@ from .uuid7 import reserve_uuid7, uuid7_parts
 # default sqlite3.connect busy timeout; a longer lock still raises.
 _WAL_SETUP_WAIT_SECONDS = 5.0
 _WAL_SETUP_RETRY_SECONDS = 0.01
+_FLAT_JSON_SCALARS = (str, int, float, bool)
+
+
+@lru_cache(maxsize=4096)
+def _cached_flat_json_object(payload: str) -> dict[str, Any] | None:
+    decoded = json.loads(payload)
+    if type(decoded) is dict and all(
+        value is None or type(value) in _FLAT_JSON_SCALARS
+        for value in decoded.values()
+    ):
+        return decoded
+    return None
+
+
+def _decode_row_payload(payload: str) -> Any:
+    cached = _cached_flat_json_object(payload)
+    return dict(cached) if cached is not None else json.loads(payload)
 
 _LOCAL_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -658,14 +676,25 @@ class Store:
             # the replication storage exists.
             if self.get_meta("replicationMode") == "iroh" or self.canonical_head() is not None:
                 return False
-            snapshot = self.get_meta("snapshot", {})
             in_flight = ("pendingSync", "pendingResolution", "accountDeletionCleanup")
             if any(self.get_meta(key) is not None for key in in_flight):
                 return False
+            return self._snapshot_user_is_none()
         except ValueError:
             # Unreadable metadata: do not decide on it; replay everything.
             return False
-        return isinstance(snapshot, dict) and snapshot.get("user") is None
+
+    def _snapshot_user_is_none(self) -> bool:
+        try:
+            row = self.connection.execute(
+                "SELECT json_type(value), json_type(value, '$.user') "
+                "FROM meta WHERE key = 'snapshot'"
+            ).fetchone()
+        except sqlite3.OperationalError:
+            return False
+        if row is None:
+            return True
+        return row[0] == "object" and row[1] in (None, "null")
 
     def _capture_local_iroh_records_locked(self, room_id: str) -> bool:
         return self._replication_storage._capture_local_iroh_records_locked(room_id)
@@ -1624,7 +1653,7 @@ class Store:
 
     def _pending_operation_payloads(self, table: str) -> list[dict[str, Any]]:
         return [
-            json.loads(row["payload"])
+            _decode_row_payload(row[0])
             for row in self.connection.execute(
                 f"SELECT payload FROM {table} ORDER BY rowid"
             )
@@ -1650,7 +1679,7 @@ class Store:
     def _pending_commands(self, *, sendable_only: bool = False) -> list[dict[str, Any]]:
         where = "WHERE depends_on_command_id IS NULL" if sendable_only else ""
         return [
-            json.loads(row["payload"])
+            _decode_row_payload(row[0])
             for row in self.connection.execute(
                 f"SELECT payload FROM pending_commands {where} ORDER BY device_sequence"
             )
@@ -1670,6 +1699,8 @@ class Store:
         self, commands: list[dict[str, Any]]
     ) -> list[dict[str, Any]]:
         physical_times = self._command_physical_times()
+        if not physical_times:
+            return list(commands)
         projected = []
         for command in commands:
             physical_ms = physical_times.get(str(command.get("id", "")))
@@ -1681,37 +1712,69 @@ class Store:
             projected.append(local_command)
         return projected
 
+    def _shift_physical_timestamp(self, value: Any, offset_ms: int) -> Any:
+        if not isinstance(value, str):
+            return value
+        trusted_ms = parse_timestamp_ms(value)
+        if trusted_ms is None:
+            return value
+        physical_ms = trusted_ms - offset_ms
+        try:
+            return utc_timestamp(self._physical_time_ms(physical_ms))
+        except (OSError, OverflowError, ValueError):
+            return value
+
     def _physical_timestamp(self, value: Any) -> Any:
         if not isinstance(value, str):
             return value
         sample = self._server_clock_sample(self.get_meta("serverClockSample"))
         if sample is None:
             return value
-        trusted_ms = parse_timestamp_ms(value)
-        if trusted_ms is None:
-            return value
-        physical_ms = trusted_ms - sample["offsetMs"]
-        try:
-            return utc_timestamp(self._physical_time_ms(physical_ms))
-        except (OSError, OverflowError, ValueError):
-            return value
+        return self._shift_physical_timestamp(value, sample["offsetMs"])
+
+    def _physical_history_item(self, item: Any, offset_ms: int) -> Any:
+        if not isinstance(item, dict):
+            return item
+        has_completed = "completedAt" in item
+        has_ended = "endedAt" in item
+        if not has_completed and not has_ended:
+            return item
+        copied = dict(item)
+        if has_completed:
+            copied["completedAt"] = self._shift_physical_timestamp(
+                copied.get("completedAt"), offset_ms
+            )
+        if has_ended:
+            copied["endedAt"] = self._shift_physical_timestamp(
+                copied.get("endedAt"), offset_ms
+            )
+        return copied
 
     def _physical_snapshot(self, snapshot: dict[str, Any]) -> dict[str, Any]:
-        projected = deepcopy(snapshot)
+        sample = self._server_clock_sample(self.get_meta("serverClockSample"))
+        if sample is None:
+            return snapshot
+        offset_ms = sample["offsetMs"]
+        projected = dict(snapshot)
         timer = projected.get("canonicalTimer")
         if isinstance(timer, dict):
-            timer["anchorAt"] = self._physical_timestamp(timer.get("anchorAt"))
-            intent = timer.get("lastIntent")
+            timer_copy = dict(timer)
+            timer_copy["anchorAt"] = self._shift_physical_timestamp(
+                timer_copy.get("anchorAt"), offset_ms
+            )
+            intent = timer_copy.get("lastIntent")
             if isinstance(intent, dict):
-                intent["occurredAt"] = self._physical_timestamp(
-                    intent.get("occurredAt")
+                intent_copy = dict(intent)
+                intent_copy["occurredAt"] = self._shift_physical_timestamp(
+                    intent_copy.get("occurredAt"), offset_ms
                 )
-        for item in projected.get("history", []):
-            if not isinstance(item, dict):
-                continue
-            for key in ("completedAt", "endedAt"):
-                if key in item:
-                    item[key] = self._physical_timestamp(item.get(key))
+                timer_copy["lastIntent"] = intent_copy
+            projected["canonicalTimer"] = timer_copy
+        history = projected.get("history")
+        if isinstance(history, list):
+            projected["history"] = [
+                self._physical_history_item(item, offset_ms) for item in history
+            ]
         return projected
 
     def _record_command_physical_time(self, command_id: str, physical_ms: int) -> None:
@@ -1735,7 +1798,7 @@ class Store:
 
     def _pending_auto_start_operations(self) -> list[dict[str, Any]]:
         operations = [
-            json.loads(row["payload"])
+            _decode_row_payload(row[0])
             for row in self.connection.execute(
                 "SELECT payload FROM pending_auto_start_operations ORDER BY rowid"
             )
@@ -1752,7 +1815,7 @@ class Store:
 
     def _pending_selected_task_operations(self) -> list[dict[str, Any]]:
         operations = [
-            json.loads(row["payload"])
+            _decode_row_payload(row[0])
             for row in self.connection.execute(
                 "SELECT payload FROM pending_selected_task_operations ORDER BY rowid"
             )

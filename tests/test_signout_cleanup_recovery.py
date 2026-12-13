@@ -323,9 +323,10 @@ def startup_process(root, phase):
             (root / "reject-delete").unlink(missing_ok=True)
         cloud.restore()
         # Loaded runners can delay QThreadPool work, so both phases get a roomy
-        # bound while recovered exits as soon as cleanup completes. Must stay
-        # under run_startup's communicate(timeout=15).
+        # bound while exiting as soon as their expected signals/deletes land.
+        # Must stay under run_startup's communicate(timeout=15).
         deadline = time.monotonic() + (10.0 if phase == "unavailable" else 5.0)
+        attempts_path = root / "delete-attempts"
         while time.monotonic() < deadline:
             app.processEvents()
             if (
@@ -333,6 +334,15 @@ def startup_process(root, phase):
                 and requests
                 and tokens.secret_store.load(tokens.secret_key) is None
                 and not tokens.revocations.load(API)
+            ):
+                break
+            if (
+                phase == "unavailable"
+                and requests
+                and not tokens.revocations.load(API)
+                and len(failures) >= 2
+                and attempts_path.exists()
+                and len(attempts_path.read_text().splitlines()) - 1 >= 2
             ):
                 break
             time.sleep(0.005)

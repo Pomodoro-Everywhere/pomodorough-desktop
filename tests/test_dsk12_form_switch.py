@@ -20,6 +20,7 @@ import pytest
 from PySide6.QtCore import QMargins, QPoint, QRect
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QApplication, QBoxLayout, QWidget
+from reusable_window import ReusableWindowPool
 from test_dsk12_compact_readout import (
     _assert_chosen_form_serves,
     _assert_stop_sound_on_the_page,
@@ -37,11 +38,18 @@ from pomodorough.timer_dial_fit import tallest_column
 from pomodorough.timer_dial_form import CompactArrangement, TimerDialForm
 
 BASE_POINTS = 9.0
+_WINDOW_POOL = ReusableWindowPool(authenticated=False)
 
 
 @pytest.fixture(scope="module")
 def app() -> Iterator[QApplication]:
     yield QApplication.instance() or QApplication([])
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _dispose_window_pool() -> Iterator[None]:
+    yield
+    _WINDOW_POOL.close_all()
 
 
 def _stacked(screen) -> bool:
@@ -62,7 +70,7 @@ def test_default_window_shows_sound_controls_without_a_scroll_range(
     # taller than the page, so the controls kept a scroll range.
     with (
         _scaled_font(app, BASE_POINTS * 2),
-        _timer_window(app, tmp_path, "ar-XB", "default") as window,
+        _WINDOW_POOL.timer_window(app, "ar-XB", "default") as window,
     ):
         screen = window.timer_screen
         assert _assert_chosen_form_serves(app, window)
@@ -101,7 +109,7 @@ def test_narrow_readout_side_stacks_the_picker_label(app, tmp_path, label):
     # minus its label, and the task title was cut.
     with (
         _scaled_font(app, BASE_POINTS * 2),
-        _timer_window(app, tmp_path, "ar-XB", "default") as window,
+        _WINDOW_POOL.timer_window(app, "ar-XB", "default") as window,
     ):
         screen = window.timer_screen
         assert _assert_chosen_form_serves(app, window)
@@ -119,7 +127,7 @@ def test_readout_side_keeps_the_picker_row_width_while_the_controls_fit(app, tmp
     # page; a side only as wide as the stacked picker cut the title here.
     with (
         _scaled_font(app, BASE_POINTS * 1.75),
-        _timer_window(app, tmp_path, "ar-XB", "minimum") as window,
+        _WINDOW_POOL.timer_window(app, "ar-XB", "minimum") as window,
     ):
         screen = window.timer_screen
         assert _assert_chosen_form_serves(app, window)
@@ -131,7 +139,7 @@ def test_readout_side_keeps_the_picker_row_width_while_the_controls_fit(app, tmp
 def test_round_dial_puts_the_picker_label_back_beside_it(app, tmp_path):
     with (
         _scaled_font(app, BASE_POINTS * 2),
-        _timer_window(app, tmp_path, "ar-XB", "default") as window,
+        _WINDOW_POOL.timer_window(app, "ar-XB", "default") as window,
     ):
         screen = window.timer_screen
         assert _assert_chosen_form_serves(app, window)
@@ -191,7 +199,7 @@ def test_minimum_window_at_three_times_the_font_keeps_stop_sound_as_high(app, tm
     # button budget may wrap a label taller.
     with (
         _scaled_font(app, BASE_POINTS * 3),
-        _timer_window(app, tmp_path, "ar-XB", "minimum") as window,
+        _WINDOW_POOL.timer_window(app, "ar-XB", "minimum") as window,
     ):
         compact = _assert_chosen_form_serves(app, window)
         _show_state(app, window, SOUND_STATES["running_sound"])
@@ -213,7 +221,7 @@ def test_scroll_brings_stop_sound_as_far_as_the_primary_allows(app, tmp_path):
     # the top of the viewport.
     with (
         _scaled_font(app, BASE_POINTS * 2),
-        _timer_window(app, tmp_path, "ar-XB", "minimum") as window,
+        _WINDOW_POOL.timer_window(app, "ar-XB", "minimum") as window,
         # The page chooses the form by the font (R55-D01); the scroll
         # beside the round dial is tested with the round dial forced.
         _forced_form(app, window, False),
@@ -239,7 +247,7 @@ def test_scroll_goes_back_to_the_picker_when_stop_sound_hides(
     # and the task picker was left mostly above the viewport.
     with (
         _scaled_font(app, BASE_POINTS * 2),
-        _timer_window(app, tmp_path, "ar-XB", "minimum") as window,
+        _WINDOW_POOL.timer_window(app, "ar-XB", "minimum") as window,
         # The page chooses the form by the font (R55-D01); the scroll
         # beside the round dial is tested with the round dial forced.
         _forced_form(app, window, False),
@@ -265,7 +273,7 @@ def test_scroll_back_to_the_picker_ends_with_the_relayout(app, tmp_path):
     # toward the secondary row stays.
     with (
         _scaled_font(app, BASE_POINTS * 2),
-        _timer_window(app, tmp_path, "ar-XB", "minimum") as window,
+        _WINDOW_POOL.timer_window(app, "ar-XB", "minimum") as window,
         # The page chooses the form by the font (R55-D01); the scroll
         # beside the round dial is tested with the round dial forced.
         _forced_form(app, window, False),
@@ -288,7 +296,7 @@ def test_default_window_at_two_and_a_half_times_the_font_keeps_the_title_whole(
     # width it needs unless that would push Stop Sound further down.
     with (
         _scaled_font(app, BASE_POINTS * 2.5),
-        _timer_window(app, tmp_path, "ar-XB", "default") as window,
+        _WINDOW_POOL.timer_window(app, "ar-XB", "default") as window,
     ):
         screen = window.timer_screen
         assert _assert_chosen_form_serves(app, window)
@@ -325,7 +333,7 @@ def test_default_window_at_three_times_the_font_stacks_the_label_for_stop_sound(
     # and the title is cut instead.
     with (
         _scaled_font(app, BASE_POINTS * 3),
-        _timer_window(app, tmp_path, "ar-XB", "default") as window,
+        _WINDOW_POOL.timer_window(app, "ar-XB", "default") as window,
     ):
         screen = window.timer_screen
         assert _assert_chosen_form_serves(app, window)
@@ -400,7 +408,7 @@ FAR = 10_000
 def test_readout_side_width_choice(app, tmp_path, row, stacked, expected):
     with (
         _scaled_font(app, BASE_POINTS * 2.5),
-        _timer_window(app, tmp_path, "ar-XB", "default") as window,
+        _WINDOW_POOL.timer_window(app, "ar-XB", "default") as window,
     ):
         form = window.timer_screen.dial_form
         page = window.timer_screen.left_layout.geometry().size()
@@ -425,7 +433,7 @@ def test_new_countdown_digit_reaches_the_layout(app, tmp_path, shorter, longer):
     # more or less must reach the layout without a resize.
     with (
         _scaled_font(app, BASE_POINTS * 1.5),
-        _timer_window(app, tmp_path, "en", "default") as window,
+        _WINDOW_POOL.timer_window(app, "en", "default") as window,
     ):
         clock = window.timer_screen.clock
         _show_state(app, window, QUIET_STATES["idle"])

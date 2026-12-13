@@ -13,10 +13,10 @@ from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtGui import QFont, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractItemView, QApplication
+from reusable_window import ReusableWindowPool
 from test_r52_d06_task_header_wrap import (
     _process,
     _scaled_font,
-    _tasks_window,
 )
 
 TALL_TITLE = "\n".join(["Arrival وصول"] * 8)
@@ -27,11 +27,22 @@ LOCALES = pytest.mark.parametrize("locale", ["en", "ar-XB"])
 PLAIN = Qt.KeyboardModifier.NoModifier
 CONTROL = Qt.KeyboardModifier.ControlModifier
 DOWNWARD = (Qt.Key.Key_Down, Qt.Key.Key_PageDown)
+_WINDOW_POOL = ReusableWindowPool(authenticated=True)
 
 
 @pytest.fixture(scope="module")
 def app():
     return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _dispose_window_pool():
+    yield
+    _WINDOW_POOL.close_all()
+
+
+def _tasks_window(app, _tmp_path, locale, width, height):
+    return _WINDOW_POOL.arrivals_window(app, locale, width, height)
 
 
 def _arrival(prefix, index, task_id=None, pending=False):
@@ -67,18 +78,18 @@ def _scenario(position):
 def _show(app, window, history, tasks):
     window._show_screen(2)
     window.arrivals_screen.render(history, tasks)
-    _process(app, 30)
+    _process(app, 8)
     listing = window.arrivals_screen.history_list
     listing.setCurrentRow(0)
     listing.verticalScrollBar().setValue(0)
-    _process(app)
+    _process(app, 2)
     assert app.focusWidget() is listing
     return listing
 
 
 def _press(app, key, modifier=PLAIN):
     QTest.keyClick(app.focusWidget(), key, modifier)
-    _process(app)
+    _process(app, 2)
 
 
 def _band(listing, row):

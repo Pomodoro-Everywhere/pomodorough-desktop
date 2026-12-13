@@ -83,11 +83,31 @@ def column_height(
 
 def tallest_column(chrome: ColumnChrome, sizes: ControlSizes, room: int) -> int:
     """The tallest column over every primary label and every action set."""
-    return max(
-        column_height(chrome, [*sizes.leading_rows, primary], actions, room)
-        for primary in sizes.primaries
-        for actions in sizes.action_sets
+    leading_height = sum(height for _, height in sizes.leading_rows)
+    base_width = max((width for width, _ in sizes.leading_rows), default=0)
+    if room > base_width:
+        base_width = room
+    fixed = (
+        chrome.height
+        + leading_height
+        + chrome.row_spacing * (len(sizes.leading_rows) + 1)
     )
+    flow_cache: dict[tuple[int, int], int] = {}
+    tallest = 0
+    for index, actions in enumerate(sizes.action_sets):
+        action_floor = max((width for width, _ in actions), default=0)
+        floor = action_floor if action_floor > base_width else base_width
+        for primary_width, primary_height in sizes.primaries:
+            width = primary_width if primary_width > floor else floor
+            cache_key = (index, width)
+            flow_height = flow_cache.get(cache_key)
+            if flow_height is None:
+                flow_height = flowed_height(actions, width, chrome.action_spacing)
+                flow_cache[cache_key] = flow_height
+            candidate = fixed + primary_height + flow_height
+            if candidate > tallest:
+                tallest = candidate
+    return tallest
 
 
 def tallest_column_below_leading_rows(
@@ -119,7 +139,8 @@ def compact_keeps_primary_whole(
 
 def _line_break_rooms(sizes: ControlSizes, spacing: int) -> list[int]:
     """Every width at which an action line can hold one more action."""
-    rooms = {sizes.narrowest_room()}
+    narrowest = sizes.narrowest_room()
+    rooms = {narrowest}
     for actions in sizes.action_sets:
         widths = [width for width, _ in actions]
         for start in range(len(widths)):
@@ -127,7 +148,40 @@ def _line_break_rooms(sizes: ControlSizes, spacing: int) -> list[int]:
             for width in widths[start + 1 :]:
                 run += spacing + width
                 rooms.add(run)
-    return sorted(room for room in rooms if room >= sizes.narrowest_room())
+    return sorted(room for room in rooms if room >= narrowest)
+
+
+def column_height_curve(
+    chrome: ColumnChrome, sizes: ControlSizes
+) -> list[tuple[int, int]]:
+    """Precomputed (room, tallest_column) pairs at each action line-break width."""
+    return [
+        (room, tallest_column(chrome, sizes, room))
+        for room in _line_break_rooms(sizes, chrome.action_spacing)
+    ]
+
+
+def least_fitting_room_in_curve(
+    curve: list[tuple[int, int]],
+    chrome: ColumnChrome,
+    sizes: ControlSizes,
+    page_height: int,
+    most_room: int,
+) -> tuple[int, int]:
+    """Least fitting (room, height) from a precomputed curve up to most_room."""
+    best_room = -1
+    best_height = 0
+    for room, height in curve:
+        if room > most_room:
+            break
+        if height <= page_height:
+            return room, height
+        if best_room < 0 or height < best_height:
+            best_room, best_height = room, height
+    if best_room >= 0:
+        return best_room, best_height
+    fallback = max(most_room, 0)
+    return fallback, tallest_column(chrome, sizes, fallback)
 
 
 def least_fitting_room(
@@ -142,8 +196,14 @@ def least_fitting_room(
     """
     rooms = _line_break_rooms(sizes, chrome.action_spacing)
     rooms = [room for room in rooms if room <= most_room] or [max(most_room, 0)]
-    heights = {room: tallest_column(chrome, sizes, room) for room in rooms}
-    for room in rooms:
-        if heights[room] <= page_height:
+    best_room = rooms[0]
+    best_height = tallest_column(chrome, sizes, best_room)
+    if best_height <= page_height:
+        return best_room
+    for room in rooms[1:]:
+        height = tallest_column(chrome, sizes, room)
+        if height <= page_height:
             return room
-    return min(rooms, key=lambda room: (heights[room], room))
+        if height < best_height:
+            best_room, best_height = room, height
+    return best_room

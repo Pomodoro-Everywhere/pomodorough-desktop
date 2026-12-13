@@ -62,20 +62,19 @@ def _timer_window(app: QApplication, tmp_path: Path, locale: str, size: str):
     window.tick_timer.stop()
     window.sync_timer.stop()
     window.show()
-    _process(app, 12)
+    _process(app, 6)
     try:
         if size == "minimum":
             window.resize(window.minimumSize())
-            _process(app, 12)
+            _process(app, 6)
             assert window.size() == window.minimumSize()
-        window.navigation.screen_requested.emit(0)
-        _process(app, 12)
         yield window
     finally:
         window.quitting = True
+        window.shutdown()
         window.close()
         window.deleteLater()
-        _process(app)
+        _process(app, 2)
         store.close()
 
 

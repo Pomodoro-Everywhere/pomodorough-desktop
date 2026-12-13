@@ -26,9 +26,10 @@ from .timer_dial_fit import (
     ColumnChrome,
     ControlSizes,
     Size,
+    column_height_curve,
     compact_keeps_primary_whole,
     controls_beside_round_dial,
-    least_fitting_room,
+    least_fitting_room_in_curve,
     tallest_column,
     tallest_column_below_leading_rows,
 )
@@ -118,11 +119,37 @@ class TimerDialForm(QObject):
         # for the event loop, like the settings reflow.
         self._settle_timer = QTimer(self)
         self._settle_timer.setSingleShot(True)
-        self._settle_timer.timeout.connect(self.settle)
+        self._settle_timer.timeout.connect(self._settle_scheduled)
+        self._pending_settle = False
+        self._button_cache_key: tuple[object, ...] | None = None
+        self._unwrapped_threshold = 0
+        self._unwrapped_sizes: ControlSizes | None = None
+        self._unwrapped_label_room = 0
+        self._control_sizes_cache: dict[int, ControlSizes] = {}
+        self._label_room_cache: dict[int, int] = {}
+        self._column_curve_cache: dict[
+            tuple[ColumnChrome, int], list[tuple[int, int]]
+        ] = {}
 
     def schedule(self) -> None:
+        if not self._screen.isVisible():
+            self._pending_settle = True
+            return
+        self._pending_settle = False
         if not self._settle_timer.isActive():
             self._settle_timer.start()
+
+    def settle_if_pending(self) -> None:
+        if self._pending_settle:
+            self._pending_settle = False
+            if not self._settle_timer.isActive():
+                self._settle_timer.start()
+
+    def _settle_scheduled(self) -> None:
+        if not self._screen.isVisible():
+            self._pending_settle = True
+            return
+        self.settle()
 
     def settle(self) -> None:
         """Show the form that fits the page now."""
@@ -312,7 +339,7 @@ class TimerDialForm(QObject):
     ) -> CompactArrangement:
         """The compact page with a readout's side at least this wide."""
         screen = self._screen
-        room, column, labels_whole = self._compact_fit(page, side)
+        room, column, labels_whole, beside_readout = self._compact_fit(page, side)
         picker = self._picker_under_readout(page, room, stack)
         overflow = column - page.height()
         in_view = overflow <= 0 or screen.margins_absorb(overflow)
@@ -320,7 +347,6 @@ class TimerDialForm(QObject):
         # it up to the column's top chrome, and Stop Sound ends at the
         # bottom chrome.
         stop_sound_shows = in_view or overflow <= self._column_chrome().height
-        beside_readout = self._control_sizes(screen.button_budget_beside(side))
         primary_whole = compact_keeps_primary_whole(
             page.height(), beside_readout, round_dial[1]
         )
@@ -404,7 +430,9 @@ class TimerDialForm(QObject):
             return QSize(self._page)
         return page
 
-    def _compact_fit(self, page: QSize, side: int) -> tuple[int, int, bool]:
+    def _compact_fit(
+        self, page: QSize, side: int
+    ) -> tuple[int, int, bool, ControlSizes]:
         """Content width and tallest height of the controls column beside
         a compact readout's side this wide, and whether every label paints
         whole in that width.
@@ -421,9 +449,56 @@ class TimerDialForm(QObject):
         sizes = self._control_sizes(budget)
         beside = page.width() - screen.left_layout.spacing() - side
         most_room = beside - chrome.width - bar
-        room = least_fitting_room(chrome, sizes, page.height(), most_room)
+        curve = self._column_curve(chrome, budget, sizes)
+        room, height = least_fitting_room_in_curve(
+            curve, chrome, sizes, page.height(), most_room
+        )
         labels_whole = room >= self._label_room(budget)
-        return room, tallest_column(chrome, sizes, room), labels_whole
+        return room, height, labels_whole, sizes
+
+    def _column_curve(
+        self, chrome: ColumnChrome, budget: int, sizes: ControlSizes
+    ) -> list[tuple[int, int]]:
+        effective = (
+            self._unwrapped_threshold
+            if budget >= self._unwrapped_threshold
+            else budget
+        )
+        key = (chrome, effective)
+        cached = self._column_curve_cache.get(key)
+        if cached is not None:
+            return cached
+        curve = column_height_curve(chrome, sizes)
+        self._column_curve_cache[key] = curve
+        return curve
+
+    def _sync_button_caches(self) -> None:
+        screen = self._screen
+        buttons = (
+            screen.primary_button,
+            screen.finish_button,
+            screen.cancel_button,
+            screen.stop_sound_button,
+            screen.skip_button,
+        )
+        for button in buttons:
+            button._sync_metric_caches()
+        key = (
+            *(button._metric_generation for button in buttons),
+            screen.finish_button.text(),
+            screen.cancel_button.text(),
+            screen.stop_sound_button.text(),
+        )
+        if key == self._button_cache_key:
+            return
+        self._button_cache_key = key
+        self._control_sizes_cache.clear()
+        self._label_room_cache.clear()
+        self._column_curve_cache.clear()
+        unwrapped = self._measure_control_sizes(None)
+        self._unwrapped_sizes = unwrapped
+        self._unwrapped_threshold = unwrapped.narrowest_room()
+        self._unwrapped_label_room = self._unwrapped_threshold
 
     def _label_room(self, budget: int) -> int:
         """R55-D04: least column content width at which every label,
@@ -433,6 +508,12 @@ class TimerDialForm(QObject):
         two more than the budget, and the form then flipped for that one
         page width.
         """
+        self._sync_button_caches()
+        if budget >= self._unwrapped_threshold:
+            return self._unwrapped_label_room
+        cached = self._label_room_cache.get(budget)
+        if cached is not None:
+            return cached
         screen = self._screen
         strings = screen.strings
         actions = (screen.finish_button, screen.cancel_button, screen.stop_sound_button)
@@ -441,7 +522,11 @@ class TimerDialForm(QObject):
             *((button, button.text()) for button in actions),
             *((screen.skip_button, label) for label in skip_labels(strings)),
         ]
-        return max(button.width_for_label(label, budget) for button, label in labelled)
+        result = max(
+            button.width_for_label(label, budget) for button, label in labelled
+        )
+        self._label_room_cache[budget] = result
+        return result
 
     def least_controls_width(self) -> int:
         """R55-D04: least width of the controls column beside the round dial.
@@ -456,6 +541,17 @@ class TimerDialForm(QObject):
 
     def _control_sizes(self, budget: int) -> ControlSizes:
         """Sizes of every label the buttons can show in this width budget."""
+        self._sync_button_caches()
+        if budget >= self._unwrapped_threshold and self._unwrapped_sizes is not None:
+            return self._unwrapped_sizes
+        cached = self._control_sizes_cache.get(budget)
+        if cached is not None:
+            return cached
+        sizes = self._measure_control_sizes(budget)
+        self._control_sizes_cache[budget] = sizes
+        return sizes
+
+    def _measure_control_sizes(self, budget: int | None) -> ControlSizes:
         screen = self._screen
         primaries = [
             _size(screen.primary_button.hint_for_label(label, budget))
