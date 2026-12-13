@@ -517,16 +517,19 @@ class ClockWidget(QWidget):
             self.update()
 
     def paintEvent(self, _event: Any) -> None:
+        rect = self.rect()
+        if rect.isEmpty():
+            return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         if self._compact_readout:
-            self._readout_face().paint(painter, QRectF(self.rect()), self.palette())
+            self._readout_face().paint(painter, QRectF(rect), self.palette())
         else:
             self._paint_round_dial(painter)
         if self.hasFocus():
             painter.setPen(QPen(QColor(signal_accent(self.palette())), 3))
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRect(self.rect().adjusted(2, 2, -2, -2))
+            painter.drawRect(rect.adjusted(2, 2, -2, -2))
 
     def _dial_background_pixmap(self, geometry: _ClockGeometry) -> QPixmap | None:
         width, height = self.width(), self.height()
