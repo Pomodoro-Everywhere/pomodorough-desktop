@@ -165,7 +165,14 @@ class _ClockRenderer:
         self.tick_count = max(1, int(tick_count))
         self.dots = max(0, min(4, int(dots)))
 
+    def _has_drawable_size(self) -> bool:
+        dial = self.geometry.dial
+        dims = (self.geometry.side, dial.width(), dial.height())
+        return all(math.isfinite(value) and value > 0 for value in dims)
+
     def paint(self, *, background: QPixmap | None = None) -> None:
+        if not self._has_drawable_size():
+            return
         if background is not None:
             self.painter.drawPixmap(0, 0, background)
         else:
@@ -178,6 +185,8 @@ class _ClockRenderer:
         self._paint_dots()
 
     def paint_static_background(self) -> None:
+        if not self._has_drawable_size():
+            return
         self._paint_face()
 
     def _ink(self, night: str) -> QColor:
@@ -408,11 +417,15 @@ class _ClockRenderer:
         board = self.geometry.display_board()
         font = QFont(self.painter.font())
         font.setWeight(QFont.Weight.Bold)
-        font.setPixelSize(round(self.geometry.side * 0.28))
+        font.setPixelSize(max(1, round(self.geometry.side * 0.28)))
         font.setLetterSpacing(QFont.SpacingType.PercentageSpacing, 95)
         self.painter.setFont(font)
         metrics = self.painter.fontMetrics()
-        scale = min(1.0, board.width() / max(1, metrics.horizontalAdvance(self.time_text)), board.height() / metrics.height())
+        scale = min(
+            1.0,
+            board.width() / max(1, metrics.horizontalAdvance(self.time_text)),
+            board.height() / max(1, metrics.height()),
+        )
         font.setPixelSize(max(1, int(font.pixelSize() * scale)))
         self.painter.setFont(font)
         self.painter.setPen(self._ink(TICKET))
@@ -427,10 +440,10 @@ class _ClockRenderer:
         for text, offset in ((self.phase_text, -0.41), (self.status_text, 0.38)):
             rect = QRectF(0, 0, board.width() * 0.8, radius * 0.18)
             rect.moveCenter(self.geometry.center + QPointF(0, radius * offset))
-            font.setPixelSize(round(self.geometry.side * 0.046))
+            font.setPixelSize(max(1, round(self.geometry.side * 0.046)))
             self.painter.setFont(font)
             width = self.painter.fontMetrics().horizontalAdvance(text)
-            if width > rect.width():
+            if width > 0 and width > rect.width():
                 font.setPixelSize(max(1, int(font.pixelSize() * rect.width() / width)))
                 self.painter.setFont(font)
             # Long translations can extend from the clear sky onto the mountains.
