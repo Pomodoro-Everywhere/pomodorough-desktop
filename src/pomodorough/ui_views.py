@@ -7,7 +7,7 @@ from datetime import date
 from typing import Any
 
 from PySide6.QtCore import QEvent, QPropertyAnimation, QSize, Qt, QTimer
-from PySide6.QtGui import QAction, QIcon, QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QIcon, QKeySequence, QMouseEvent, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QAbstractButton,
@@ -223,7 +223,10 @@ class MainWindowViewMixin:
     def _build_pages(self) -> None:
         self.page_stack = PageStack()
         self.timer_screen = TimerScreen(self.strings, self.settings)
-        self.tasks_screen = TasksScreen(self.strings)
+        self.tasks_screen = TasksScreen(
+            self.strings,
+            preferences_path=self.store.path.parent / "task_board.ini",
+        )
         self.tasks_page = TasksPage(self.tasks_screen)
         self.arrivals_screen = ArrivalsScreen(self.strings, self.store.device_id)
         self.network_screen = NetworkScreen(self.strings, self.replication_mode)
@@ -349,7 +352,7 @@ class MainWindowViewMixin:
         self._duration_summary = ""
         self._settings_icon_need = None
         self.navigation.setGraphicsEffect(self._nav_opacity)
-        self._mini = FloatingTimer(self)
+        self._mini = FloatingTimer(self, self.strings.text("window.title"))
         self._mini.primary.clicked.connect(lambda: self._primary_action())
         self._mini.finish.clicked.connect(lambda: self._issue("finish"))
         action = QAction(self.strings.text("timer.floating"), self)
@@ -372,9 +375,13 @@ class MainWindowViewMixin:
             self._mini.adjustSize()
 
     def eventFilter(self, watched, event):
-        if event.type() == QEvent.Type.MouseButtonPress and self._immersive:
+        if (
+            event.type() == QEvent.Type.MouseButtonPress
+            and isinstance(event, QMouseEvent)
+            and event.button() == Qt.MouseButton.LeftButton
+            and self._immersive
+        ):
             self._set_immersive(False)
-            self.settings_button.setChecked(True)
         return super().eventFilter(watched, event)
 
     def _set_immersive(self, active: bool) -> None:
@@ -818,8 +825,11 @@ class MainWindowViewMixin:
             self._schedule_nav_reflow()
         title = ""
         if state.active and state.display_timer.get("phase") == "focus":
-            task_id = state.display_timer.get("taskId") or self.settings.get("selectedTaskId")
-            title = next((task["title"] for task in self.tasks if task["id"] == task_id), "")
+            task_id = state.display_timer.get("taskId")
+            title = next(
+                (task["title"] for task in self.tasks if task["id"] == task_id),
+                self.known_tasks.get(task_id, {}).get("title", "") if task_id else "",
+            )
         label = self.timer_screen.active_task_context
         if self._immersive and title:
             label.setText(label.fontMetrics().elidedText(
@@ -836,7 +846,11 @@ class MainWindowViewMixin:
         if running == self._timer_running:
             return
         self._timer_running = running
-        self._set_immersive(running and not self._focused_widget_is_text_input())
+        self._set_immersive(
+            running
+            and self.page_stack.currentIndex() == 0
+            and not self._focused_widget_is_text_input()
+        )
         # A remote start must never interrupt an edit. Manual toggles win until the next run.
         if running and self.settings_button.isChecked() and not self._focused_widget_is_text_input():
             self.settings_button.setChecked(False)

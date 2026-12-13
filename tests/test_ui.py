@@ -315,6 +315,66 @@ class MainWindowDurationTests(unittest.TestCase):
         self.window._mini.finish.click()
         self.assertEqual(self.window.timer["status"], "completed")
 
+    def test_immersive_click_rules_and_off_timer_guard(self) -> None:
+        from PySide6.QtCore import QEvent, QPointF, Qt
+        from PySide6.QtGui import QMouseEvent
+
+        self.window._show_screen(2, sync=False)
+        self.window._issue("start")
+        self.assertFalse(self.window._immersive)
+        self.window._show_screen(0, sync=False)
+        self.window._issue("pause")
+        self.window._issue("resume")
+        self.assertTrue(self.window._immersive)
+        self.assertFalse(self.window.settings_button.isChecked())
+        right = QMouseEvent(
+            QEvent.Type.MouseButtonPress,
+            QPointF(10.0, 10.0),
+            QPointF(10.0, 10.0),
+            Qt.MouseButton.RightButton,
+            Qt.MouseButton.RightButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        self.window.eventFilter(self.window.clock, right)
+        self.assertTrue(self.window._immersive)
+        self.assertFalse(self.window.settings_button.isChecked())
+        left = QMouseEvent(
+            QEvent.Type.MouseButtonPress,
+            QPointF(10.0, 10.0),
+            QPointF(10.0, 10.0),
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        self.window.eventFilter(self.window.clock, left)
+        self.assertFalse(self.window._immersive)
+        self.assertFalse(self.window.settings_button.isChecked())
+
+    def test_scoped_board_preferences_and_pixel_floating_timer_font(self) -> None:
+        from PySide6.QtGui import QFont
+        from PySide6.QtWidgets import QApplication
+        from pomodorough.floating_timer import FloatingTimer
+
+        self.assertEqual(
+            self.window.tasks_screen._preferences.fileName(),
+            str(self.store.path.parent / "task_board.ini"),
+        )
+        self.window.tasks_screen._toggle_done("task-a")
+        self.assertIn("task-a", self.window.tasks_screen._done)
+        self.window.tasks_screen.clear_board_preferences()
+        self.assertEqual(self.window.tasks_screen._done, set())
+        saved_font = QFont(QApplication.font())
+        pixel_font = QFont(saved_font)
+        pixel_font.setPixelSize(11)
+        QApplication.setFont(pixel_font)
+        try:
+            mini = FloatingTimer(self.window, self.window.strings.text("window.title"))
+            self.assertEqual(mini.windowTitle(), self.window.strings.text("window.title"))
+            self.assertEqual(mini.digits.font().pixelSize(), 33)
+            mini.close()
+        finally:
+            QApplication.setFont(saved_font)
+
     def test_active_pattern_and_task_edits_are_explicitly_for_next_timer(self) -> None:
         settings = self.store.load()["settings"]
         now_ms = int(time.time() * 1_000)

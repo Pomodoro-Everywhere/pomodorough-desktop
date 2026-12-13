@@ -5,13 +5,17 @@ from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLa
 
 
 class FloatingTimer(QDialog):
-    def __init__(self, parent: QWidget) -> None:
+    def __init__(self, parent: QWidget, title: str = "Pomodorough") -> None:
         super().__init__(parent, Qt.WindowType.Tool | Qt.WindowType.WindowStaysOnTopHint)
-        self.setWindowTitle("Pomodorough")
+        self.setWindowTitle(title)
         layout = QVBoxLayout(self)
         self.digits = QLabel()
         font = self.digits.font()
-        font.setPointSizeF(font.pointSizeF() * 3)
+        if font.pixelSize() > 0:
+            font.setPixelSize(max(1, font.pixelSize() * 3))
+        else:
+            base_pt = font.pointSizeF() if font.pointSizeF() > 0 else 12.0
+            font.setPointSizeF(max(1.0, base_pt * 3))
         font.setBold(True)
         self.digits.setFont(font)
         self.digits.setAlignment(Qt.AlignmentFlag.AlignCenter)
