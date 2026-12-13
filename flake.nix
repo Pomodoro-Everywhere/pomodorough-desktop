@@ -55,8 +55,15 @@
             dependencies = [
               pkgs.python3.pkgs.platformdirs
               pkgs.python3.pkgs.pyside6
+              pkgs.python3.pkgs.sentry-sdk
               pkgs.python3.pkgs.wcwidth
               wasmtime
+            ];
+            # Locked nixpkgs may carry compatible older minor versions of
+            # sentry-sdk and wcwidth than pyproject.toml's PyPI lower bounds.
+            pythonRelaxDeps = [
+              "sentry-sdk"
+              "wcwidth"
             ];
             pythonRemoveDeps = [ "PySide6-Essentials" ];
             nativeBuildInputs = [ pkgs.qt6.wrapQtAppsHook ];
@@ -76,7 +83,12 @@
                 $out/share/metainfo/me.egigoka.Pomodorough.metainfo.xml
             '';
 
-            pythonImportsCheck = [ "pomodorough" "pomodorough.shared_core" "pomodorough.tui" ];
+            pythonImportsCheck = [
+              "pomodorough"
+              "pomodorough.shared_core"
+              "pomodorough.tui"
+              "sentry_sdk"
+            ];
             doInstallCheck = true;
             installCheckPhase = ''
               runHook preInstallCheck
