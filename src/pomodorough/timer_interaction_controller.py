@@ -540,7 +540,9 @@ class TimerInteractionController:
         # reaches the user.
         return done(EmitTaskFailure(change, error, retry))
 
-    def add_task(self, requested_title: str | None = None) -> ControllerOutcome[None]:
+    def add_task(
+        self, requested_title: str | None = None, *, from_timer: bool = False
+    ) -> ControllerOutcome[bool | None]:
         if self._ports.mutation_blocked():
             return done()
         context = self._context()
@@ -561,13 +563,19 @@ class TimerInteractionController:
         except (OSError, sqlite3.Error, SharedCoreError) as error:
             # D41: infra failure reports to Sentry, still notice-only for user.
             capture_exception(error)
+            if from_timer:
+                return returning(False)
             return self._task_failure(
                 TaskChange.ADD, error, lambda: self.add_task(requested_title)
             )
         except ValueError as error:
+            if from_timer:
+                return returning(False)
             return self._task_failure(
                 TaskChange.ADD, error, lambda: self.add_task(requested_title)
             )
+        if from_timer:
+            return returning(True, LoadState(), Render(), Synchronize())
         self._ports.clear_task_input()
         return done(LoadState(), Render(), Synchronize())
 
