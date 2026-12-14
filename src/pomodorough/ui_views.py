@@ -61,6 +61,7 @@ from .sync_route import sync_route_active
 from .task_undo_lifetime import TaskUndoLifetime
 from .tasks_page import TasksPage
 from .tasks_screen import TasksScreen
+from .timer_dock import TimerDock
 from .timer_screen import TimerRenderState, TimerScreen
 from .wrapping_push_button import WrappingPushButton
 
@@ -96,7 +97,7 @@ def _railway_stylesheet() -> str:
     the system theme; only the station chrome is pinned.
     """
     return (
-        f"QWidget#headerBand {{ background: {PLATFORM}; border-radius: 15px; }}\n"
+        f"QWidget#headerBand, QFrame#timerDock {{ background: {PLATFORM}; border-radius: 15px; }}\n"
         "QScrollArea#navScroll, QScrollArea#navScroll > QWidget > QWidget { background: transparent; }\n"
         # Qt paints a native bevel when background and border are both
         # transparent, so the idle tab wears the band color as its border.
@@ -120,10 +121,11 @@ def _railway_stylesheet() -> str:
         f"QPushButton#accountButton:disabled {{ background: transparent; color: {STEEL}; border-color: {PLATFORM_DEEP}; }}\n"
         f"QPushButton#accountButton:hover {{ border-color: {TICKET}; }}\n"
         f"QPushButton#accountButton:focus {{ border: 3px solid {TICKET}; }}\n"
-        f"QPushButton#primaryButton {{ background: {TICKET}; color: {TRACK}; border-color: {TRACK}; }}\n"
+        f"QFrame#timerDock QLabel {{ color: {PORCELAIN}; }}\n"
+        f"QPushButton#primaryButton, QPushButton#dockToggle {{ background: {TICKET}; color: {TRACK}; border-color: {TRACK}; }}\n"
         # ID rules outrank the generic :focus rule, so these two buttons
         # name their own focus border. Coral is below 3:1 against DANGER.
-        "QPushButton#primaryButton:hover, QPushButton#primaryButton:focus { border-color: @signal; }\n"
+        "QPushButton#dockToggle:focus, QPushButton#dockToggle:hover, QPushButton#primaryButton:hover, QPushButton#primaryButton:focus { border-color: @signal; }\n"
         "QPushButton#dangerButton:focus { border-color: palette(text); }\n"
         # DSK-11: the label colour follows the palette (see danger_text). The
         # border keeps DANGER so the focus ring still differs from it.
@@ -233,6 +235,8 @@ class MainWindowViewMixin:
         for screen in self._screens():
             self.page_stack.addWidget(screen)
         self.outer_layout.addWidget(self.page_stack, 1)
+        self.timer_dock = TimerDock(self.screen_buttons[0].accessibleName())
+        self.outer_layout.addWidget(self.timer_dock)
         self.task_undo_lifetime = TaskUndoLifetime(
             self, self.page_stack, self.tasks_page
         )
@@ -323,6 +327,8 @@ class MainWindowViewMixin:
 
     def _connect_screen_signals(self) -> None:
         self.navigation.screen_requested.connect(self._show_screen)
+        self.timer_dock.clock.clicked.connect(lambda: self._show_screen(0))
+        self.timer_dock.toggle.clicked.connect(self._toggle_docked_timer)
         timer = self.timer_screen
         timer.primary_action_requested.connect(self._primary_action)
         timer.command_requested.connect(self._issue)
@@ -369,6 +375,11 @@ class MainWindowViewMixin:
         self._header_band.installEventFilter(self)
         self.timer_screen.active_task_context.setTextFormat(Qt.TextFormat.PlainText)
         self.timer_screen.active_task_context.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+    def _toggle_docked_timer(self) -> None:
+        state = self._render_timer_state()
+        if state.active and self.timer_dock.matches(state.display_timer):
+            self._primary_action()
 
     def _toggle_floating_timer(self) -> None:
         self._mini.setVisible(not self._mini.isVisible())
@@ -758,6 +769,8 @@ class MainWindowViewMixin:
         # Activate first: the nested header row still caches the height
         # it had before the navigation minimum changed.
         self._band_layout.activate()
+        if not self.timer_dock.isHidden():
+            chrome += self.timer_dock.minimumSizeHint().height() + self.outer_layout.spacing()
         header = self._header_band.minimumSizeHint().height()
         self.page_stack.setMinimumHeight(max(0, minimum_height - chrome - header))
 
@@ -849,6 +862,13 @@ class MainWindowViewMixin:
         else:
             label.hide()
         self._mini.render(self.clock.time_text, title, self.primary_button, self.finish_button)
+        show_dock = state.active and self.page_stack.currentIndex() != 0
+        if self.timer_dock.isHidden() == show_dock:
+            self.timer_dock.setVisible(show_dock)
+            self._schedule_nav_reflow()
+        if show_dock:
+            context = title or self.strings.text(f"phase.{state.display_timer['phase']}")
+            self.timer_dock.update_timer(state.display_timer, self.clock.time_text, context, self.primary_button)
 
     def _sync_timer_settings(self, state: TimerRenderState) -> None:
         running = state.status == "running"

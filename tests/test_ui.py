@@ -299,6 +299,38 @@ class MainWindowDurationTests(unittest.TestCase):
             ],
         )
 
+    def test_timer_dock_follows_focus_across_pages_and_returns_to_timer(self) -> None:
+        window = self.window
+        window._show_screen(1, sync=False)
+        dock = window.timer_dock
+        self.assertTrue(dock.isHidden())
+        window.task_input.setText("Draft")
+        window._add_task()
+        window._start_board_task(window.tasks[0]["id"])
+        self.assertTrue(dock.isHidden())
+        window._show_screen(1, sync=False)
+        self.assertFalse(dock.isHidden())
+        window.show()
+        window.resize(window.minimumSize())
+        self.app.processEvents()
+        self.app.processEvents()
+        self.assertLess(window.page_stack.geometry().bottom(), dock.geometry().top())
+        self.assertEqual(dock.title.accessibleName(), "Draft")
+        self.assertEqual(dock.clock.text(), window.clock.time_text)
+        dock.toggle.click()
+        self.assertEqual(window.timer["status"], "paused")
+        window._show_screen(2, sync=False)
+        self.assertEqual(dock.toggle.text(), window.primary_button.text())
+        dock.toggle.click()
+        self.assertEqual(window.timer["status"], "running")
+        window._show_screen(3, sync=False)
+        dock.clock.click()
+        self.assertEqual(window.page_stack.currentIndex(), 0)
+        self.assertTrue(dock.isHidden())
+        window._show_screen(2, sync=False)
+        window._issue("finish")
+        self.assertTrue(dock.isHidden())
+
     def test_start_from_board_and_control_floating_timer(self) -> None:
         self.window.task_input.setText("Draft")
         self.window._add_task()
