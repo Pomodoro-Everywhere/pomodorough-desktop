@@ -483,22 +483,55 @@ class _ClockRenderer:
             self._paint_text_halo(rect, text)
             self.painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
 
-    def _paint_text_halo(self, rect: QRectF, text: str) -> None:
+    def _paint_focus_halo(self, rect: QRectF, width: float, height: float) -> None:
         painter = self.painter
-        width = painter.fontMetrics().horizontalAdvance(text)
-        if width <= 0:
-            return
-        painter.save()
         painter.translate(rect.center())
-        painter.scale(width / 2 + rect.height() * 0.38, rect.height() * 0.75)
-        glow = QColor("#eef9ff" if self.phase_id == "focus" else PLATFORM_DEEP)
+        rx = min(width / 2 + height * 0.38, self.geometry.radius * 0.945)
+        painter.scale(rx, height * 0.75)
+        glow = QColor("#eef9ff")
         halo = QRadialGradient(QPointF(), 1)
-        for position, weight in ((0, 0.52), (0.55, 0.45), (0.8, 0.23), (1, 0)):
+        for position, weight in ((0.0, 0.52), (0.55, 0.45), (0.8, 0.23), (1.0, 0.0)):
             glow.setAlphaF(weight)
             halo.setColorAt(position, glow)
-        painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(halo)
         painter.drawEllipse(QPointF(), 1, 1)
+
+    def _paint_break_halo(self, rect: QRectF, width: float, height: float) -> None:
+        painter = self.painter
+        core = QRectF(0.0, 0.0, width, height)
+        core.moveCenter(rect.center())
+        # Concentric soft pill layers keep outer glyph corners over mountain snow
+        # at >= 4.5:1 across wider/taller OS fonts without touching outer ticks.
+        steps = 12
+        max_pad_x = min(height * 0.34, max(0.0, self.geometry.radius * 0.935 - width / 2))
+        max_pad_y = height * 0.42
+        glow = QColor(PLATFORM_DEEP)
+        glow.setAlphaF(0.092)
+        painter.setBrush(glow)
+        for step in range(steps):
+            frac = 1.0 - step / (steps - 1)
+            layer = core.adjusted(
+                -max_pad_x * frac,
+                -max_pad_y * frac,
+                max_pad_x * frac,
+                max_pad_y * frac,
+            )
+            corner = layer.height() * 0.36
+            painter.drawRoundedRect(layer, corner, corner)
+
+    def _paint_text_halo(self, rect: QRectF, text: str) -> None:
+        painter = self.painter
+        bounds = painter.boundingRect(rect, Qt.AlignmentFlag.AlignCenter, text)
+        width = max(painter.fontMetrics().horizontalAdvance(text), bounds.width())
+        height = max(rect.height(), bounds.height())
+        if width <= 0 or height <= 0:
+            return
+        painter.save()
+        painter.setPen(Qt.PenStyle.NoPen)
+        if self.phase_id == "focus":
+            self._paint_focus_halo(rect, width, height)
+        else:
+            self._paint_break_halo(rect, width, height)
         painter.restore()
 
 
