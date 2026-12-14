@@ -375,6 +375,40 @@ class MainWindowDurationTests(unittest.TestCase):
         finally:
             QApplication.setFont(saved_font)
 
+    def test_timer_picker_creates_selects_and_preserves_board_draft(self) -> None:
+        self.window.task_input.setText("Unfinished board draft")
+        screen = self.window.timer_screen
+        picker = screen.task_combo
+        picker.setCurrentIndex(picker.findText("New task"))
+        dialog = screen.task_dialog
+        self.assertTrue(dialog.isVisible())
+        dialog.title.setText("  ")
+        self.assertFalse(dialog.create.isEnabled())
+        dialog.title.setText("Read notes")
+        with patch.object(self.store, "queue_task_operation_with_selection", side_effect=ValueError):
+            dialog.create.click()
+        self.assertTrue(dialog.error.isVisible())
+        self.assertEqual(dialog.title.text(), "Read notes")
+        dialog.create.click()
+        self.assertFalse(dialog.isVisible())
+        self.assertEqual(picker.currentText(), "Read notes")
+        self.assertEqual(self.window.task_input.text(), "Unfinished board draft")
+        self.assertFalse(self.window._render_timer_state().active)
+
+    def test_timer_hint_only_shows_next_break_during_running_focus(self) -> None:
+        screen = self.window.timer_screen
+        now_ms = 1_800_000_000_000
+        timer = {"phase": "focus", "status": "running", "anchorAt": utc_timestamp(now_ms),
+                 "plannedDurationMs": 60_000, "elapsedAtAnchorMs": 0}
+        state = screen.presentation(timer, selected_phase="focus", settings={}, now_ms=now_ms)
+        screen.render_end_hint(state, self.window._upcoming_break(state))
+        self.assertIn("Short break next", screen.end_hint.text())
+        self.assertIsNone(self.window._skip_destination(state))
+        timer["status"] = "paused"
+        state = screen.presentation(timer, selected_phase="focus", settings={}, now_ms=now_ms)
+        screen.render_end_hint(state, None)
+        self.assertTrue(screen.end_hint.isHidden())
+
     def test_active_pattern_and_task_edits_are_explicitly_for_next_timer(self) -> None:
         settings = self.store.load()["settings"]
         now_ms = int(time.time() * 1_000)

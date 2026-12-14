@@ -331,6 +331,7 @@ class MainWindowViewMixin:
         timer.phase_selected.connect(self._select_phase)
         timer.duration_changed.connect(self._duration_changed)
         timer.task_selection_changed.connect(self._task_selection_changed)
+        timer.task_creation_requested.connect(self._create_timer_task)
         timer.auto_breaks_changed.connect(self._auto_breaks_changed)
         tasks = self.tasks_screen
         tasks.add_task_requested.connect(self._add_task)
@@ -399,6 +400,14 @@ class MainWindowViewMixin:
         self.clock.update()
         if not active:
             self.timer_screen.active_task_context.hide()
+
+    def _create_timer_task(self, title: str) -> None:
+        self.tasks_screen.flush_pending_delete()
+        dialog = self.timer_screen.task_dialog
+        if self._add_task(title, from_timer=True):
+            dialog.accept()
+        else:
+            dialog.show_failure()
 
     def _start_board_task(self, task_id: str) -> None:
         if self._render_timer_state().active or self._history_resolution_active:
@@ -872,6 +881,7 @@ class MainWindowViewMixin:
             focus_count = completed_focus_count_for_day(self.history)
             self._cached_focus_count = focus_count
         self.timer_screen.render_clock(state, self.history, focus_count=focus_count)
+        self.timer_screen.render_end_hint(state, self._upcoming_break(state))
         self._render_network()
         if not tick_fast:
             self._render_task_selector(state.display_timer, state.active)
@@ -935,8 +945,16 @@ class MainWindowViewMixin:
         """Core-decided phase the idle skip button jumps to, or None."""
         if state.active:
             return None
-        phase = self._selected_phase()
-        now_ms = self._fallback_timer_now_ms()
+        return self._core_destination(self._selected_phase(), self._fallback_timer_now_ms())
+
+    def _upcoming_break(self, state: TimerRenderState) -> str | None:
+        if state.status != "running" or state.display_timer.get("phase") != "focus":
+            return None
+        if self._selected_phase() != "focus" or state.now_ms is None:
+            return None
+        return self._core_destination("focus", state.now_ms)
+
+    def _core_destination(self, phase: str, now_ms: int) -> str | None:
         # One Core dispatch per minute, state revision, and local timezone, not per tick.
         memo_key = (
             phase,

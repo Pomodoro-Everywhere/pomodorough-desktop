@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from PySide6.QtCore import QEvent, QMargins, QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QDateTime, QEvent, QLocale, QMargins, QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QBoxLayout,
@@ -35,6 +35,7 @@ from .font_families import MONO_CSS
 from .localization import Strings
 from .railway_palette import PLATFORM, PORCELAIN, SIGNAL, control_border
 from .task_picker import TaskPicker
+from .timer_task_dialog import TimerTaskDialog
 from .timer_action_flow import TimerActionFlow
 from .timer_action_labels import primary_label, skip_label
 from .timer_controls_scroll import TimerControlsScroll
@@ -103,6 +104,7 @@ class TimerRenderState:
     elapsed: int
     planned: int
     remaining: int
+    now_ms: int | None = None
 
     @property
     def active(self) -> bool:
@@ -117,6 +119,7 @@ class TimerScreen(QWidget):
     phase_selected = Signal(str)
     duration_changed = Signal(str, int)
     task_selection_changed = Signal(int)
+    task_creation_requested = Signal(str)
     auto_breaks_changed = Signal(bool)
 
     def __init__(self, strings: Strings, settings: dict[str, Any]) -> None:
@@ -157,6 +160,12 @@ class TimerScreen(QWidget):
             self.strings.text("task.active_accessible")
         )
         self.active_task_context.setWordWrap(True)
+        self.end_hint = QLabel()
+        self.end_hint.setObjectName("taskSubtitle")
+        self.end_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.end_hint.setWordWrap(True)
+        self.end_hint.hide()
+        self.controls_layout.addWidget(self.end_hint)
         self.controls_layout.addWidget(self.active_task_context)
         self._build_actions()
         self.left_layout.addWidget(self.controls_panel, 0)
@@ -404,9 +413,23 @@ class TimerScreen(QWidget):
         # DSK-06: the picker's width follows the font, not a fixed minimum.
         self.task_combo = TaskPicker()
         self.task_combo.setAccessibleName(self.strings.text("task.focus"))
-        self.task_combo.currentIndexChanged.connect(self.task_selection_changed)
+        self.task_dialog = TimerTaskDialog(self.strings, self)
+        self.task_dialog.submitted.connect(self.task_creation_requested)
+        self._previous_task_index = 0
+        self.task_combo.currentIndexChanged.connect(self._task_choice)
         layout.addWidget(label)
         layout.addWidget(self.task_combo, 1)
+
+    def _task_choice(self, index: int) -> None:
+        if self.task_combo.itemData(index) != "create-task":
+            self._previous_task_index = index
+            self.task_selection_changed.emit(index)
+            return
+        previous = self.task_combo.blockSignals(True)
+        self.task_combo.setCurrentIndex(self._previous_task_index)
+        self.task_combo.blockSignals(previous)
+        self.task_dialog.open()
+        self.task_dialog.title.setFocus()
 
     def _build_settings_panel(self, settings: dict[str, Any]) -> None:
         self.right_panel = QFrame()
@@ -814,7 +837,24 @@ class TimerScreen(QWidget):
             elapsed,
             planned,
             max(0, planned - elapsed),
+            now_ms,
         )
+
+    def render_end_hint(self, state: TimerRenderState, destination: str | None) -> None:
+        if state.status != "running" or state.remaining <= 0 or state.now_ms is None:
+            self.end_hint.hide()
+            return
+        now = QDateTime.fromMSecsSinceEpoch(state.now_ms)
+        end = now.addMSecs(state.remaining)
+        time = QLocale.system().toString(end.time(), QLocale.FormatType.ShortFormat)
+        if destination in {"short_break", "long_break"} and now.date() == end.date():
+            phase = self.strings.text(f"phase.{destination}")
+            hint = self.strings.text("timer.ends_at_next", time=time, phase=phase)
+        else:
+            hint = self.strings.text("timer.ends_at", time=time)
+        if self.end_hint.text() != hint:
+            self.end_hint.setText(hint)
+        self.end_hint.show()
 
     def render_clock(
         self,
@@ -1012,6 +1052,8 @@ class TimerScreen(QWidget):
             index = self.task_combo.count() - 1
             if task["id"] == selected_task_id:
                 selected_index = index
+        self.task_combo.add_choice(self.strings.text("task.new"), "create-task")
+        self._previous_task_index = selected_index
         self.task_combo.setCurrentIndex(selected_index)
         self.task_combo.blockSignals(False)
 
