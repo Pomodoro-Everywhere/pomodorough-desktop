@@ -356,8 +356,8 @@ class MainWindowDurationTests(unittest.TestCase):
         from pomodorough.floating_timer import FloatingTimer
 
         self.assertEqual(
-            self.window.tasks_screen._preferences.fileName(),
-            str(self.store.path.parent / "task_board.ini"),
+            Path(self.window.tasks_screen._preferences.fileName()).resolve(),
+            (self.store.path.parent / "task_board.ini").resolve(),
         )
         self.window.tasks_screen._toggle_done("task-a")
         self.assertIn("task-a", self.window.tasks_screen._done)
