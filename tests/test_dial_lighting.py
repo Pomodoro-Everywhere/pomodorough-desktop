@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import pytest
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QImage, QPainter
+from PySide6.QtGui import QFont, QImage, QPainter
 
 from pomodorough.railway_palette import TEXT_CONTRAST, contrast_ratio
 from pomodorough.timer_view import _ClockGeometry, _ClockRenderer
@@ -43,22 +43,37 @@ class ContrastPainter(QPainter):
         super().drawText(rect, flags, text)
 
 
-@pytest.mark.parametrize("phase", ["focus", "short_break", "long_break"])
-@pytest.mark.parametrize("progress", [None, 0, 0.25, 0.5, 0.72, 0.8, 0.88, 0.94, 1])
-def test_dial_labels_contrast_through_sunset_and_breaks(phase, progress):
+def _paint_and_measure(phase: str, progress: float | None, font_family: str | None = None) -> dict:
     canvas = QImage(320, 320, QImage.Format.Format_RGB32)
     geometry = _ClockGeometry(320, QRectF(0, 0, 320, 320), QPointF(160, 160), 160)
     painter = ContrastPainter(canvas)
+    if font_family is not None:
+        painter.setFont(QFont(font_family))
     status = "" if progress is None else "PAUSED / 100 MINUTES"
-    progress = 0.5 if progress is None else progress
+    effective_progress = 0.5 if progress is None else progress
     try:
         renderer = _ClockRenderer(
             painter, geometry, time_text="100:00", phase_text=phase, phase_id=phase,
-            status_text=status, progress=progress, dots=4,
+            status_text=status, progress=effective_progress, dots=4,
         )
-        with patch.object(renderer, "_effective_progress", return_value=progress):
+        with patch.object(renderer, "_effective_progress", return_value=effective_progress):
             renderer.paint()
     finally:
         painter.end()
     assert len(painter.ratios) == (7 if status else 6)
-    assert min(painter.ratios.values()) >= TEXT_CONTRAST, painter.ratios
+    return painter.ratios
+
+
+@pytest.mark.parametrize("phase", ["focus", "short_break", "long_break"])
+@pytest.mark.parametrize("progress", [None, 0, 0.25, 0.5, 0.72, 0.8, 0.88, 0.94, 1])
+def test_dial_labels_contrast_through_sunset_and_breaks(phase, progress):
+    ratios = _paint_and_measure(phase, progress)
+    assert min(ratios.values()) >= TEXT_CONTRAST, ratios
+
+
+@pytest.mark.parametrize("font_family", ["Helvetica", "Georgia", "Verdana", "Arial", "Courier New"])
+@pytest.mark.parametrize("phase", ["focus", "short_break", "long_break"])
+@pytest.mark.parametrize("progress", [None, 0.5, 1])
+def test_dial_labels_contrast_across_fallback_font_families(font_family, phase, progress):
+    ratios = _paint_and_measure(phase, progress, font_family=font_family)
+    assert min(ratios.values()) >= TEXT_CONTRAST, (font_family, phase, progress, ratios)
