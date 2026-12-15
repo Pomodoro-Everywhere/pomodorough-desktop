@@ -134,7 +134,7 @@ def assert_selected_presentation(view, phase):
     assert view.clock.time_text == format_remaining(view.settings["durationsMs"][phase])
     assert view.clock.tick_count == view.settings["durationsMs"][phase] // 60_000
     assert view.primary_button.text() == view.strings.text(
-        "status.primary.start", phase=view.strings.text(f"phase.{phase}").upper()
+        "status.primary.start", phase=view.strings.text(f"phase.{phase}").lower()
     )
 
 

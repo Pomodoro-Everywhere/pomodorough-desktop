@@ -5,8 +5,9 @@ from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLa
 
 
 class FloatingTimer(QDialog):
-    def __init__(self, parent: QWidget, title: str = "Pomodorough") -> None:
+    def __init__(self, parent: QWidget | None, title: str = "Pomodorough") -> None:
         super().__init__(parent, Qt.WindowType.Tool | Qt.WindowType.WindowStaysOnTopHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
         self.setWindowTitle(title)
         layout = QVBoxLayout(self)
         self.digits = QLabel()

@@ -2114,7 +2114,7 @@ class Store:
         return operation
 
     def set_selected_task_id(
-        self, task_id: str | None, now_ms: int | None = None
+        self, task_id: str | None, now_ms: int | None = None, *, next_only: bool = False
     ) -> dict[str, Any] | None:
         if (
             not isinstance(task_id, (str, type(None)))
@@ -2133,7 +2133,8 @@ class Store:
                 now_ms,
                 use_server_clock=use_server_clock,
             )
-            self._queue_retarget_for_active_focus_locked(task_id, now_ms)
+            if not next_only:
+                self._queue_retarget_for_active_focus_locked(task_id, now_ms)
             self._after_local_mutation_locked()
         return operation
 
@@ -2788,6 +2789,7 @@ class Store:
     def queue_task_operation_with_selection(
         self, operation_type: str, task: dict[str, str],
         selected_task_id: str | None, now_ms: int | None = None,
+        *, next_only: bool = False,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         if operation_type not in {"upsert", "delete"}:
             raise ValueError("Unsupported task operation.")
@@ -2815,7 +2817,8 @@ class Store:
             selection = self._queue_selected_task_operation(
                 selected_task_id, settings, now_ms,
                 use_server_clock=use_server_clock)
-            self._queue_retarget_for_active_focus_locked(selected_task_id, now_ms)
+            if not next_only:
+                self._queue_retarget_for_active_focus_locked(selected_task_id, now_ms)
             self._after_local_mutation_locked()
         return operation, selection
 

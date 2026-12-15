@@ -23,6 +23,7 @@ from .font_families import MONO_CSS
 from .localization import Strings
 from .railway_palette import control_border, signal_accent
 from .reflow_row import ReflowRow
+from .wrapping_push_button import WrappingPushButton
 
 PRIVACY_POLICY_URL = "https://pomodorough.egigoka.me/privacy"
 
@@ -126,9 +127,28 @@ class NetworkScreen(QFrame):
         margins = self._content.layout().contentsMargins()
         width = self._scroll.viewport().width() - margins.left() - margins.right()
         self._fit_route_selector(width)
-        for row in (self._mode_row, self._account_row):
+        for row in (self._header_row, self._mode_row, self._account_row):
             row.fit(width)
-        self._room_actions_row.fit(width - _panel_inset(self.iroh_panel))
+        panel_width = width - _panel_inset(self.iroh_panel)
+        self._room_actions_row.fit(panel_width)
+        self._fit_room_buttons(panel_width)
+
+    def _fit_room_buttons(self, width: int) -> None:
+        # The grid shares its editor column across all three rows. Reserve
+        # the widest editor minimum before wrapping the adjacent actions.
+        grid = self.iroh_panel.layout()
+        buttons = (
+            self.create_room_button,
+            self.join_room_button,
+            self.copy_invite_button,
+        )
+        editor_width = max(
+            grid.itemAtPosition(row, 0).minimumSize().width()
+            for row in range(len(buttons))
+        )
+        budget = max(0, width - editor_width - grid.horizontalSpacing())
+        for button in buttons:
+            button.set_width_budget(budget)
 
     def _fit_route_selector(self, width: int) -> None:
         """A route name wider than the page ends with an ellipsis. The
@@ -161,8 +181,8 @@ class NetworkScreen(QFrame):
         except RuntimeError:
             pass
 
-    def _build_header(self) -> QHBoxLayout:
-        header = QHBoxLayout()
+    def _build_header(self) -> ReflowRow:
+        header = self._header_row = ReflowRow()
         heading = QVBoxLayout()
         title = QLabel(self.strings.text("network.title"))
         title.setObjectName("sectionTitle")
@@ -172,10 +192,14 @@ class NetworkScreen(QFrame):
         subtitle.setWordWrap(True)
         heading.addWidget(title)
         heading.addWidget(subtitle)
+        self.save_status = QLabel()
+        self.save_status.setWordWrap(True)
+        heading.addWidget(self.save_status)
         header.addLayout(heading)
         header.addStretch()
         self.network_status = QLabel(self.strings.text("network.not_connected"))
         self.network_status.setObjectName("countBadge")
+        self.network_status.setWordWrap(True)
         self.network_status.setAccessibleName(
             self.strings.text("network.status_accessible")
         )
@@ -285,7 +309,9 @@ class NetworkScreen(QFrame):
         self.room_name_input.setAccessibleName(
             self.strings.text("network.room_name_accessible")
         )
-        self.create_room_button = QPushButton(self.strings.text("network.create_room"))
+        self.create_room_button = WrappingPushButton(
+            self.strings.text("network.create_room")
+        )
         self.create_room_button.setObjectName("primaryButton")
         self.create_room_button.setAccessibleName(
             self.strings.text("network.create_room_accessible")
@@ -309,7 +335,9 @@ class NetworkScreen(QFrame):
         # traps keyboard focus before JOIN ROOM and every later control.
         # A pasted ticket still keeps any tab characters it contains.
         self.invite_input.setTabChangesFocus(True)
-        self.join_room_button = QPushButton(self.strings.text("network.join_room"))
+        self.join_room_button = WrappingPushButton(
+            self.strings.text("network.join_room")
+        )
         self.join_room_button.setAccessibleName(
             self.strings.text("network.join_room_accessible")
         )
@@ -329,7 +357,9 @@ class NetworkScreen(QFrame):
             self.strings.text("network.invite_output_accessible")
         )
         _make_invite_field_growable(self.invite_output)
-        self.copy_invite_button = QPushButton(self.strings.text("network.copy_invite"))
+        self.copy_invite_button = WrappingPushButton(
+            self.strings.text("network.copy_invite")
+        )
         self.copy_invite_button.setAccessibleName(
             self.strings.text("network.copy_invite_accessible")
         )

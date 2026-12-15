@@ -18,7 +18,7 @@ def primary_label(strings: Strings, status: str, selected_phase: str) -> str:
         return strings.text("status.primary.resume")
     return strings.text(
         "status.primary.start",
-        phase=strings.text(f"phase.{selected_phase}").upper(),
+        phase=strings.text(f"phase.{selected_phase}").lower(),
     )
 
 
@@ -27,7 +27,7 @@ def skip_label(strings: Strings, destination: str | None) -> str:
         return strings.text("status.skip_unknown")
     return strings.text(
         "status.skip",
-        phase=strings.text(f"phase.{destination}").upper(),
+        phase=strings.text(f"phase.{destination}").lower(),
     )
 
 

@@ -563,7 +563,9 @@ def test_network_rows_return_to_one_line_when_room_comes_back(app, tmp_path):
     with _tasks_window(app, tmp_path, "en", 600, 340) as window:
         window._show_screen(3)
         page = window.network_screen
-        with _scaled_font(app, QApplication.font().pointSizeF() * 2):
+        # Sentence-case buttons take less space. Use a large enough
+        # font to force the narrow-row layout on every tested platform.
+        with _scaled_font(app, QApplication.font().pointSizeF() * 2.5):
             _process(app, 30)
             assert not _account_buttons_side_by_side(page)
             assert page._scroll.horizontalScrollBar().maximum() == 0
@@ -587,7 +589,7 @@ def _room_actions_side_by_side(page) -> bool:
 
 
 def test_network_room_actions_stack_when_the_panel_cannot_hold_them(app, tmp_path):
-    """A little past twice the font the two room buttons are wider than the panel.
+    """At large fonts the two room buttons are wider than the panel.
 
     Linux fonts reach that width at twice the font already. The buttons stack
     then, so the page does not scroll sideways, and return to one line later.
@@ -595,7 +597,7 @@ def test_network_room_actions_stack_when_the_panel_cannot_hold_them(app, tmp_pat
     with _tasks_window(app, tmp_path, "ar-XB", 600, 340) as window:
         window._show_screen(3)
         page = window.network_screen
-        with _scaled_font(app, QApplication.font().pointSizeF() * 2.1):
+        with _scaled_font(app, QApplication.font().pointSizeF() * 2.5):
             _process(app, 30)
             assert not _room_actions_side_by_side(page)
             assert page._scroll.horizontalScrollBar().maximum() == 0

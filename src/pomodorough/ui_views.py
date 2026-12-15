@@ -29,7 +29,8 @@ from PySide6.QtWidgets import (
 
 from .account_resolution_controller import build_account_presentation
 from .arrivals_screen import ArrivalsScreen
-from .core import _local_tz_signature, completed_focus_count_for_day, format_remaining
+from .core import _local_tz_signature, completed_focus_count_for_day, format_remaining, parse_timestamp_ms
+from .desktop_settings import DesktopSettings
 from .floating_timer import FloatingTimer
 from .font_families import DISPLAY_CONDENSED_CSS, MONO_CSS, UI_SANS_CSS
 from .network_screen import PRIVACY_POLICY_URL as PRIVACY_POLICY_URL, NetworkScreen
@@ -339,8 +340,16 @@ class MainWindowViewMixin:
         timer.task_selection_changed.connect(self._task_selection_changed)
         timer.task_creation_requested.connect(self._create_timer_task)
         timer.auto_breaks_changed.connect(self._auto_breaks_changed)
+        self.arrivals_screen.repeat_requested.connect(self._repeat_session)
         tasks = self.tasks_screen
         tasks.add_task_requested.connect(self._add_task)
+        tasks.board_error.connect(self.notice.emit)
+        tasks.completion_changed.connect(self._board_changed)
+        timer.assignment.combo.currentIndexChanged.connect(tasks.assignment.combo.setCurrentIndex)
+        tasks.assignment.combo.currentIndexChanged.connect(timer.assignment.combo.setCurrentIndex)
+        timer.assignment.combo.currentIndexChanged.connect(self._render)
+        timer.change_task.clicked.connect(self._reveal_task_selector)
+        timer.continue_task.clicked.connect(self._continue_previous_task)
         tasks.focus_task_requested.connect(self._focus_board_task)
         tasks.start_task_requested.connect(self._start_board_task)
         self._build_focus_controls()
@@ -359,7 +368,14 @@ class MainWindowViewMixin:
         self._duration_summary = ""
         self._settings_icon_need = None
         self.navigation.setGraphicsEffect(self._nav_opacity)
-        self._mini = FloatingTimer(self, self.strings.text("window.title"))
+        self._mini = FloatingTimer(None, self.strings.text("window.title"))
+        self._auto_floating = False
+        self.desktop_settings = DesktopSettings(
+            self, self.store.path.parent / "desktop.ini", self.strings,
+            {"desktop.primary": self._primary_action, "timer.floating": self._toggle_floating_timer,
+             "desktop.show": self._show_window},
+        )
+        self.timer_screen.desktop_settings_button.clicked.connect(self.desktop_settings.open)
         self._mini.primary.clicked.connect(lambda: self._primary_action())
         self._mini.finish.clicked.connect(lambda: self._issue("finish"))
         action = QAction(self.strings.text("timer.floating"), self)
@@ -381,7 +397,20 @@ class MainWindowViewMixin:
         if state.active and self.timer_dock.matches(state.display_timer):
             self._primary_action()
 
+    def _minimized_changed(self) -> None:
+        if self._closed:
+            return
+        if self.isMinimized():
+            if self.desktop_settings.auto_show and not self._mini.isVisible():
+                self._auto_floating = True
+                self._mini.show()
+                self._mini.adjustSize()
+        elif self._auto_floating:
+            self._mini.hide()
+            self._auto_floating = False
+
     def _toggle_floating_timer(self) -> None:
+        self._auto_floating = False
         self._mini.setVisible(not self._mini.isVisible())
         if self._mini.isVisible():
             self._mini.adjustSize()
@@ -407,10 +436,47 @@ class MainWindowViewMixin:
         else:
             self._nav_opacity.setOpacity(opacity)
         self.timer_screen.task_selector_panel.setVisible(not active)
+        focus = not self.tasks_screen.assignment.isHidden()
+        self.timer_screen.assignment.setVisible(focus and not active)
+        self.timer_screen.change_task.setVisible(focus and active)
         self.clock.immersive = active
         self.clock.update()
         if not active:
             self.timer_screen.active_task_context.hide()
+
+    def _board_changed(self) -> None:
+        self._render()
+        self._sync()
+
+    def _reveal_task_selector(self) -> None:
+        self._set_immersive(False)
+        self.timer_screen.task_combo.setFocus()
+
+    def _continue_previous_task(self) -> None:
+        task_id = self.timer_screen.continue_task.property("taskId")
+        if task_id and not self.settings.get("selectedTaskId"):
+            self._start_board_task(task_id)
+
+    def _offer_previous_task(self, active: bool) -> None:
+        button = self.timer_screen.continue_task
+        if active or self.settings.get("selectedTaskId") or self._history_resolution_active:
+            button.hide()
+            return
+        done = self.tasks_screen.completions.done
+        pending = self.tasks_screen.pending_delete_task_id()
+        open_tasks = {t["id"]: t["title"] for t in self.tasks
+                      if t["id"].lower() not in done and t["id"] != pending}
+        previous = max(
+            (row for row in self.history
+             if row.get("phase") == "focus" and row.get("taskId") in open_tasks),
+            key=lambda row: parse_timestamp_ms(row.get("completedAt") or row.get("endedAt")) or 0,
+            default=None,
+        )
+        if previous:
+            task_id = previous["taskId"]
+            button.setProperty("taskId", task_id)
+            button.setText(self.strings.text("task.continue", title=open_tasks[task_id].replace("&", "&&")))
+        button.setVisible(previous is not None)
 
     def _create_timer_task(self, title: str) -> None:
         self.tasks_screen.flush_pending_delete()
@@ -420,7 +486,18 @@ class MainWindowViewMixin:
         else:
             dialog.show_failure()
 
-    def _start_board_task(self, task_id: str) -> None:
+    def _repeat_session(self, row: dict[str, Any]) -> None:
+        if self._render_timer_state().active or self._history_resolution_active:
+            self.notice.emit(self.strings.text("history.busy"))
+            return
+        task_id = row.get("taskId")
+        if task_id and (task_id == self.tasks_screen.pending_delete_task_id()
+                        or not any(task["id"] == task_id for task in self.tasks)):
+            self.notice.emit(self.strings.text("history.unavailable"))
+            return
+        self._start_board_task(task_id)
+
+    def _start_board_task(self, task_id: str | None) -> None:
         if self._render_timer_state().active or self._history_resolution_active:
             return
         self._focus_board_task(task_id)
@@ -429,13 +506,13 @@ class MainWindowViewMixin:
         if self._selected_phase() != "focus":
             self._select_phase("focus")
         if self._selected_phase() == "focus" and self.settings.get("selectedTaskId") == task_id:
-            self._issue("start")
+            self._primary_action()
             if self._render_timer_state().active:
                 self._show_screen(0)
 
-    def _focus_board_task(self, task_id: str) -> None:
+    def _focus_board_task(self, task_id: str | None) -> None:
         picker = self.timer_screen.task_combo
-        index = picker.findData(task_id)
+        index = picker.findData(task_id) if task_id else 0
         if index >= 0 and picker.isEnabled():
             self._task_selection_changed(index)
 
@@ -918,10 +995,11 @@ class MainWindowViewMixin:
         self._render_tray(state.status, state.remaining, labels)
         if not tick_fast:
             self._render_history()
+            self._offer_previous_task(state.active)
             self.tasks_screen.render(
                 self.tasks,
                 self.history,
-                selected_task_id=self.settings.get("selectedTaskId"),
+                selected_task_id=self.timer_screen.task_combo.currentData(),
                 mutations_enabled=not self._history_resolution_active,
             )
             self._last_full_render_key = data_key
@@ -1023,6 +1101,7 @@ class MainWindowViewMixin:
         timer: dict[str, Any],
         active: bool,
     ) -> None:
+        self.tasks_screen.assignment.show_for_focus(active and timer.get("phase") == "focus")
         self.timer_screen.render_task_selector(
             timer,
             active,
@@ -1054,6 +1133,10 @@ class MainWindowViewMixin:
         if not hasattr(self, "network_screen"):
             return
         room = self._cached_iroh_room_value()
+        if hasattr(self, "tasks_screen"):
+            account = self.user.get("id") if isinstance(getattr(self, "user", None), dict) else None
+            room_id = (room or {}).get("roomId", "") if self.replication_mode == "iroh" else None
+            self.tasks_screen.use_workspace(room_id, account)
         available = self.iroh is not None and self.iroh.availability()[0]
         reason = self._iroh_unavailable_reason(available)
         self.network_screen.render(
@@ -1068,6 +1151,34 @@ class MainWindowViewMixin:
             cloud_deleting_account=self.cloud.deleting_account,
         )
         self._render_account_button_mode()
+        self._render_save_status()
+
+    def _render_save_status(self) -> None:
+        if not hasattr(self, "tasks_screen"):
+            return
+        journal = self.tasks_screen.completions
+        message = self.strings.text("sync.local")
+        if journal.blocked:
+            message = self.strings.text("task.save_failed")
+        elif self.replication_mode == "centralized" and self.cloud.authenticated:
+            waiting = getattr(self, "_waiting", 0)
+            locally_saved = False
+            if journal.pending:
+                task_ids = {task["id"].lower() for task in self.tasks}
+                count = len(journal.pending & task_ids)
+                if journal.local_only:
+                    locally_saved = count > 0
+                else:
+                    waiting += count
+            if waiting:
+                message = self.strings.plural("sync.waiting", waiting)
+            elif getattr(self, "_account_synced", False):
+                message = self.strings.text("sync.saved")
+            if locally_saved:
+                message += " · " + self.strings.text("sync.completion_local")
+            if getattr(self, "_completion_error", ""):
+                message += " · " + self._completion_error
+        self.network_screen.save_status.setText(message)
 
     def _render_account_button_mode(self) -> None:
         enabled = self.replication_mode == "centralized"
@@ -1230,6 +1341,7 @@ class MainWindowViewMixin:
         QPushButton[screen="true"] { min-width: 64px; font-family: @ui_sans; }
         QToolButton#settingsButton { font-size: 24px; }
         QLabel#microLabel { color: palette(text); font-family: @mono; font-size: 9px; letter-spacing: 1px; }
+        QLabel#currentTask { color: palette(window-text); font-weight: 700; }
         QLabel#taskSubtitle { color: palette(text); font-family: @mono; font-size: 9px; letter-spacing: 1px; }
         QComboBox, QLineEdit, QPlainTextEdit { min-height: 29px; background: palette(base); color: palette(text); border: 2px solid @border; border-radius: 8px; padding: 2px 6px; placeholder-text-color: @placeholder; }
         QComboBox:focus, QLineEdit:focus, QPlainTextEdit:focus, QSpinBox:focus { border: 3px solid @signal; }

@@ -422,8 +422,12 @@ def test_compact_controls_keep_their_width_when_the_window_grows(
         _show_state(app, window, SOUND_STATES["running_sound"])
         assert screen.clock.compact_readout
         controls, readout = screen.controls_scroll.width(), screen.clock.width()
-        more = screen.dial_side_width_for(True)
-        window.resize(window.width() + more, window.height())
+        # Shorter sentence-case actions allow the round dial to return
+        # sooner. Exercise a width still inside the compact range.
+        initial = window.width()
+        more = (_least_round_dial_width(app, window) - initial) // 2
+        assert more > 0
+        window.resize(initial + more, window.height())
         _process(app, 12)
         assert screen.clock.compact_readout
         assert screen.controls_scroll.width() == controls

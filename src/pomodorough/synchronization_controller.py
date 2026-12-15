@@ -47,6 +47,7 @@ class SynchronizationPorts:
     retry_sync: Callable[[], None]
     synchronize: Callable[[], None]
     iroh_failure: Callable[[str], None]
+    exchange_completions: Callable[[dict[str, Any]], None] | None = None
 
 
 class SynchronizationController:
@@ -195,6 +196,8 @@ class SynchronizationController:
             )
         )
         context = self._context()
+        if self._ports.exchange_completions:
+            self._ports.exchange_completions(response)
         return self._final_sync_effects(context, notices)
 
     def _final_sync_effects(

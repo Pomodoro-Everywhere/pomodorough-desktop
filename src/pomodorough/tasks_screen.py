@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import hashlib
 import sys
 from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QKeyEvent
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMenu,
@@ -41,6 +43,9 @@ from .railway_palette import (
     control_border,
     signal_accent,
 )
+from .reflow_row import ReflowRow
+from .task_assignment import TaskAssignment
+from .task_completions import BoardCompletions
 from .task_rename_merge import confirm_rename_merge
 from .task_undo_banner import TaskUndoBanner
 
@@ -82,6 +87,8 @@ class _MemoryBoardPreferences:
 
 
 class TasksScreen(QFrame):
+    completion_changed = Signal()
+    board_error = Signal(str)
     add_task_requested = Signal(str)
     focus_task_requested = Signal(str)
     start_task_requested = Signal(str)
@@ -113,15 +120,25 @@ class TasksScreen(QFrame):
         layout.setContentsMargins(18, 16, 18, 18)
         layout.setSpacing(10)
         layout.addLayout(self._build_header())
-        layout.addLayout(self._build_form())
+        self.assignment = TaskAssignment(strings)
+        layout.addWidget(self.assignment)
+        self._form = self._build_form()
+        layout.addLayout(self._form)
         self._build_table(layout)
         self.can_start = True
+        self._room: str | None = None
         self._preferences: Any = (
             QSettings(str(preferences_path), QSettings.Format.IniFormat)
             if preferences_path is not None
             else _MemoryBoardPreferences()
         )
-        self._done = set(self._preferences.value("completed", [], type=list))
+        self.completions = BoardCompletions(self._preferences)
+        self._done = self.completions.done
+        self.backlog_button = QPushButton()
+        self.backlog_button.setCheckable(True)
+        self.backlog_button.toggled.connect(self._apply_board)
+        self.backlog_button.hide()
+        layout.addWidget(self.backlog_button)
         self._completed_button = QPushButton()
         self._completed_button.setCheckable(True)
         self._completed_button.hide()
@@ -130,10 +147,43 @@ class TasksScreen(QFrame):
         # Below the rows, so the banner never moves a row under the pointer.
         layout.addWidget(self._build_undo_banner())
 
+    def use_workspace(self, room_id: str | None, account: str | None) -> None:
+        if not isinstance(self._preferences, QSettings):
+            return
+        if room_id != self._room:
+            if self._room is not None:
+                self._preferences.endGroup()
+            if room_id is not None:
+                digest = hashlib.sha256(room_id.encode()).hexdigest()
+                self._preferences.beginGroup(f"rooms/{digest}")
+            self._room = room_id
+            self.completions = BoardCompletions(self._preferences)
+            self._done = self.completions.done
+            self._render_signature = None
+            self.search.clear()
+            self.backlog_button.setChecked(False)
+            self._completed_button.setChecked(False)
+        if room_id is None and account:
+            owner = hashlib.sha256(account.encode()).hexdigest()
+            previous = self._preferences.value("boardOwner")
+            if previous and previous != owner:
+                self.clear_board_preferences()
+            if previous != owner:
+                self._preferences.setValue("boardOwner", owner)
+                self._preferences.sync()
+
     def clear_board_preferences(self) -> None:
         self._done.clear()
+        self._preferences.remove("boardOwner")
         self._preferences.remove("order")
         self._preferences.remove("completed")
+        self._preferences.remove("taskCompletions")
+        self._preferences.remove("pins")
+        self._preferences.remove("pinDate")
+        self._preferences.remove("estimates")
+        self.completions = BoardCompletions(self._preferences)
+        self.search.clear()
+        self._render_signature = None
         if isinstance(self._preferences, QSettings):
             self._preferences.sync()
         self._completed_button.setChecked(False)
@@ -163,8 +213,9 @@ class TasksScreen(QFrame):
             minutes=self.strings.text("duration.minutes", minutes=0).upper(),
         )
 
-    def _build_form(self) -> QHBoxLayout:
-        form = QHBoxLayout()
+    def _build_form(self) -> ReflowRow:
+        form = ReflowRow()
+        create = QHBoxLayout()
         self.task_input = QLineEdit()
         self.task_input.setPlaceholderText(self.strings.text("task.placeholder"))
         self.task_input.setAccessibleName(self.strings.text("task.name_accessible"))
@@ -172,9 +223,22 @@ class TasksScreen(QFrame):
         self.add_task_button = QPushButton(self.strings.text("task.add"))
         self.add_task_button.setObjectName("primaryButton")
         self.add_task_button.clicked.connect(self._request_add_task)
-        form.addWidget(self.task_input, 1)
-        form.addWidget(self.add_task_button)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText(self.strings.text("task.search"))
+        self.search.setAccessibleName(self.strings.text("task.search"))
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self._apply_board)
+        create.addWidget(self.task_input, 1)
+        create.addWidget(self.add_task_button)
+        form.addLayout(create, 2)
+        form.addWidget(self.search, 1)
         return form
+
+    def fit_form(self, viewport_width: int) -> None:
+        # The scroll area can keep this screen wider than its viewport until
+        # search moves below the title and Add button.
+        margins = self.contentsMargins() + self.layout().contentsMargins()
+        self._form.fit(viewport_width - margins.left() - margins.right())
 
     def _request_add_task(self) -> None:
         self.flush_pending_delete()
@@ -455,7 +519,7 @@ class TasksScreen(QFrame):
         self._selected_task_id = selected_task_id
         self._last_render = (tasks, history, mutations_enabled)
         tasks = self._without_pending_deletion(tasks)
-        signature = self._signature(tasks, history, mutations_enabled)
+        signature = (self.assignment.next_only(), self._signature(tasks, history, mutations_enabled))
         if signature == self._render_signature:
             if selection_changed:
                 for row in range(self.task_table.rowCount()):
@@ -496,8 +560,16 @@ class TasksScreen(QFrame):
         order = self._preferences.value("order", [], type=list)
         rank = {task_id: index for index, task_id in enumerate(order)}
         rows = {row: self._row_id(row) for row in range(header.count())}
+        pins = self._pins().intersection(rows.values()) - self._done
+        backlog = set(rows.values()) - self._done - pins
+        self.backlog_button.setVisible(bool(pins))
+        self.backlog_button.setText(self.strings.text(
+            "task.backlog_hide" if self.backlog_button.isChecked() else "task.backlog_show",
+            today=len(pins), count=len(backlog),
+        ))
+        query = self.search.text().strip().casefold()
         sorted_rows = sorted(rows, key=lambda row: (
-            rows[row] in self._done, rank.get(rows[row], len(rank))
+            rows[row] in self._done, rows[row] not in pins, rank.get(rows[row], len(rank))
         ))
         self._applying_order = True
         count = 0
@@ -507,18 +579,72 @@ class TasksScreen(QFrame):
                     header.moveSection(header.visualIndex(row), index)
                 done = rows[row] in self._done
                 count += int(done)
-                self.task_table.setRowHidden(row, done and not self._completed_button.isChecked())
+                title = self.task_table.item(row, TITLE_COLUMN)
+                pinned = rows[row] in pins
+                if title:
+                    self._style_pin(title, pinned)
+                collapsed = pins and not pinned and not done and not self.backlog_button.isChecked()
+                hidden = done and not self._completed_button.isChecked() or collapsed
+                if query:
+                    hidden = not title or query not in title.text().casefold()
+                self.task_table.setRowHidden(row, bool(hidden))
         finally:
             self._applying_order = False
         self._completed_button.setVisible(bool(count))
         marker = "▾" if self._completed_button.isChecked() else "▸"
         self._completed_button.setText(f"{marker} {self.strings.text('arrivals.status.completed')} ({count})")
 
+    def _style_pin(self, title: QTableWidgetItem, pinned: bool) -> None:
+        hint = self.strings.text("task.title_tooltip", task=title.text())
+        if pinned:
+            hint += "\n" + self.strings.text("task.pinned")
+        if title.toolTip() != hint:
+            title.setToolTip(hint)
+            title.setData(Qt.ItemDataRole.AccessibleDescriptionRole, hint)
+        font = title.font()
+        if font.bold() != pinned:
+            font.setBold(pinned)
+            title.setFont(font)
+
     def _toggle_done(self, task_id: str) -> None:
-        self._done.symmetric_difference_update({task_id})
-        self._preferences.setValue("completed", sorted(self._done))
+        try:
+            self.completions.toggle(task_id)
+        except OSError:
+            self.board_error.emit(self.strings.text("task.save_failed"))
+            return
         self._completed_button.setChecked(False)
+        self.refresh_completions()
+        self.completion_changed.emit()
+
+    def refresh_completions(self) -> None:
+        if self._done != self.completions.done:
+            self._done = self.completions.done
+            self._apply_board()
+
+    def _pins(self) -> set[str]:
+        if self._preferences.value("pinDate") != datetime.now().date().isoformat():
+            return set()
+        return set(self._preferences.value("pins", [], type=list))
+
+    def _toggle_pin(self, task_id: str) -> None:
+        pins = self._pins() ^ {task_id}
+        self._preferences.setValue("pinDate", datetime.now().date().isoformat())
+        self._preferences.setValue("pins", sorted(pins))
         self._apply_board()
+
+    def _estimate(self, task_id: str) -> int:
+        return self._coerce_count(self._preferences.value(f"estimates/{task_id}", 0))
+
+    def _request_estimate(self, task_id: str) -> None:
+        board = self.completions
+        count, accepted = QInputDialog.getInt(
+            self, self.strings.text("task.estimate"), self.strings.text("task.estimate_detail"),
+            self._estimate(task_id), 0,
+        )
+        if accepted and board is self.completions:
+            self._preferences.setValue(f"estimates/{task_id}", count)
+            self._render_signature = None
+            self._rerender()
 
     def _populate_task_table(
         self,
@@ -665,9 +791,10 @@ class TasksScreen(QFrame):
         finished = summary.get("finished", 0) if isinstance(summary, dict) else 0
         time_ms = summary.get("timeMs", 0) if isinstance(summary, dict) else 0
         self._set_text_cell(row, 0, title, None)
-        self._set_text_cell(
-            row, 1, str(finished), Qt.AlignmentFlag.AlignCenter
-        )
+        estimate = self._estimate(task_id)
+        progress = (self.strings.text("task.estimate_progress", count=finished, goal=estimate)
+                    if estimate else str(finished))
+        self._set_text_cell(row, 1, progress, Qt.AlignmentFlag.AlignCenter)
         self._set_text_cell(
             row, 2, self._format_task_time(time_ms), Qt.AlignmentFlag.AlignCenter
         )
@@ -688,7 +815,8 @@ class TasksScreen(QFrame):
         button.setAccessibleName(
             self.strings.text("task.focus_accessible", title=title)
         )
-        button.setToolTip(self.strings.text("task.retarget_hint"))
+        hint = "task.next_detail" if self.assignment.next_only() else "task.retarget_hint"
+        button.setToolTip(self.strings.text(hint))
         button.setEnabled(mutations_enabled and bool(task_id))
         button.show_selection(task_id == self._selected_task_id)
 
@@ -851,21 +979,38 @@ class TasksScreen(QFrame):
         if menu is None:
             return
         menu.exec(self.task_table.viewport().mapToGlobal(position))
+        menu.deleteLater()
 
     def _task_context_menu(self, row: int) -> QMenu | None:
         task_id = self._task_id_at(row)
         if task_id is None:
             return None
         menu = QMenu(self.task_table)
-        rename = menu.addAction(self.strings.text("task.rename"))
-        rename.triggered.connect(
-            lambda checked=False, row=row: self._begin_rename(row)
-        )
-        if self.can_start and task_id not in self._done:
-            start = menu.addAction(self.strings.text("tray.primary.start", phase=self.strings.text("phase.focus")))
-            start.triggered.connect(lambda: self.start_task_requested.emit(task_id))
-        done = menu.addAction(self.strings.text("task.undo" if task_id in self._done else "task.mark_complete"))
-        done.triggered.connect(lambda: self._toggle_done(task_id))
+        board = self.completions
+        completed = task_id in self._done
+
+        def add(label: str, action: Callable[[], None]) -> None:
+            # A modal menu can outlive a sync, an account switch or a room change.
+            def trigger() -> None:
+                if board is not self.completions or self._task_id_at(row) != task_id:
+                    return
+                if completed != (task_id in self._done):
+                    return
+                action()
+
+            menu.addAction(label).triggered.connect(trigger)
+
+        add(self.strings.text("task.rename"), lambda: self._begin_rename(row))
+        if self.can_start and not completed:
+            phase = self.strings.text("phase.focus").lower()
+            add(self.strings.text("tray.primary.start", phase=phase),
+                lambda: self.start_task_requested.emit(task_id))
+        if not completed:
+            pin = "task.unpin" if task_id in self._pins() else "task.pin"
+            add(self.strings.text(pin), lambda: self._toggle_pin(task_id))
+            add(self.strings.text("task.estimate"), lambda: self._request_estimate(task_id))
+        label = "task.reopen" if completed else "task.mark_complete"
+        add(self.strings.text(label), lambda: self._toggle_done(task_id))
         return menu
 
     def _begin_rename(self, row: int) -> None:

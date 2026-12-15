@@ -103,7 +103,7 @@ def test_load_state_same_length_same_id_history_updates_skip_destination(
         ):
             window._load_state()
             window._render()
-            assert window.skip_button.text() == "SKIP TO SHORT BREAK"
+            assert window.skip_button.text() == "Skip to short break"
 
             # Mutate the same list object so id(history) and len(history) stay identical.
             shared_history[:] = _same_day_history(NOW_MS, ("focus", "focus", "focus"))
@@ -112,7 +112,7 @@ def test_load_state_same_length_same_id_history_updates_skip_destination(
 
         assert id(window.history) == original_id
         assert len(window.history) == 3
-        assert window.skip_button.text() == "SKIP TO LONG BREAK"
+        assert window.skip_button.text() == "Skip to long break"
 
 
 def test_state_generation_in_memo_key_invalidates_recycled_history_id(
@@ -152,7 +152,7 @@ def test_skip_destination_memo_hits_within_same_minute_and_state(
             ):
                 window._render()
             assert spy.call_count == 1
-            assert window.skip_button.text() == "SKIP TO LONG BREAK"
+            assert window.skip_button.text() == "Skip to long break"
 
             # Crossing into the next minute invalidates the memo.
             with patch.object(
@@ -211,12 +211,12 @@ def test_skip_destination_recomputes_phase_across_real_timezone_switch(
             window._skip_destination_memo = None
             with patch.object(store, "effective_timer_now_ms", return_value=instant_ms):
                 window._render()
-                assert window.skip_button.text() == "SKIP TO SHORT BREAK"
+                assert window.skip_button.text() == "Skip to short break"
 
                 os.environ["TZ"] = "<+02>-2"
                 time.tzset()
                 window._render()
-                assert window.skip_button.text() == "SKIP TO LONG BREAK"
+                assert window.skip_button.text() == "Skip to long break"
     finally:
         if previous_tz is None:
             os.environ.pop("TZ", None)

@@ -70,7 +70,10 @@ class ReusableWindowPool:
             window = MainWindow(store, cloud, QIcon(), locale=locale)
         window.tick_timer.stop()
         window.sync_timer.stop()
+        # The always-on-top timer has no Qt parent so it stays visible
+        # when the main window minimizes. Both belong to this pool.
         window._pomodorough_reused_window = True  # type: ignore[attr-defined]
+        window._mini._pomodorough_reused_window = True  # type: ignore[attr-defined]
         self._entries[locale] = (window, store, directory)
         return window
 
@@ -79,6 +82,7 @@ class ReusableWindowPool:
         self._entries.clear()
         for window, store, directory in entries:
             window._pomodorough_reused_window = False  # type: ignore[attr-defined]
+            window._mini._pomodorough_reused_window = False  # type: ignore[attr-defined]
             window.quitting = True
             window.shutdown()
             window.close()
