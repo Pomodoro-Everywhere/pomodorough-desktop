@@ -34,6 +34,7 @@ from .core import (
 from .font_families import MONO_CSS
 from .localization import Strings
 from .railway_palette import PLATFORM, PORCELAIN, SIGNAL, control_border
+from .task_assignment import TaskAssignment
 from .task_picker import TaskPicker
 from .timer_task_dialog import TimerTaskDialog
 from .timer_action_flow import TimerActionFlow
@@ -155,13 +156,12 @@ class TimerScreen(QWidget):
         self._landscape = False
         self._compact_controls_width: int | None = None
         self.active_task_context = QLabel("")
-        self.active_task_context.setObjectName("taskSubtitle")
+        self.active_task_context.setObjectName("currentTask")
         self.active_task_context.setAccessibleName(
             self.strings.text("task.active_accessible")
         )
         self.active_task_context.setWordWrap(True)
         self.end_hint = QLabel()
-        self.end_hint.setObjectName("taskSubtitle")
         self.end_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.end_hint.setWordWrap(True)
         self.end_hint.hide()
@@ -189,8 +189,7 @@ class TimerScreen(QWidget):
         self._full_column_margins = QMargins(10, 10, 10, 10)
         column_layout.setContentsMargins(self._full_column_margins)
         column_layout.setSpacing(8)
-        column_layout.addWidget(self.task_selector_panel)
-        column_layout.addWidget(self.primary_button)
+        self._build_focus_guidance(column_layout)
         # Idle shows skip alone; active timers swap in finish and cancel.
         # One set is always visible, so the flow never collapses. DSK-05:
         # buttons that do not fit beside each other start a new line instead
@@ -215,6 +214,30 @@ class TimerScreen(QWidget):
         self.actions_layout.addWidget(self.controls_scroll)
         self.actions_layout.addStretch(1)
         self.controls_layout.addLayout(self.actions_layout)
+
+    def _build_focus_guidance(self, layout: QBoxLayout) -> None:
+        self.assignment = TaskAssignment(self.strings)
+        self.change_task = WrappingPushButton(self.strings.text("task.change"))
+        self.continue_task = WrappingPushButton("")
+        self.change_task.hide()
+        self.continue_task.hide()
+        layout.addWidget(self.task_selector_panel)
+        layout.addWidget(self.assignment)
+        layout.addWidget(self.primary_button)
+        layout.addWidget(self.change_task)
+        layout.addWidget(self.continue_task)
+        self.progress_hint = QLabel()
+        self._first_focus = False
+        self.first_focus = QLabel(self.strings.text("timer.first"))
+        self.finish_hint = QLabel(self.strings.text("timer.finish_detail"))
+        for button in (self.finish_button, self.cancel_button):
+            button.setToolTip(self.finish_hint.text())
+            button.setAccessibleDescription(self.finish_hint.text())
+        for hint in (self.progress_hint, self.first_focus, self.finish_hint):
+            hint.setWordWrap(True)
+            hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            hint.hide()
+            layout.addWidget(hint)
 
     def _build_action_buttons(self) -> None:
         self.primary_button = WrappingPushButton(
@@ -322,6 +345,8 @@ class TimerScreen(QWidget):
             self.cancel_button,
             self.skip_button,
             self.stop_sound_button,
+            self.change_task,
+            self.continue_task,
         )
         for button in buttons:
             button.set_width_budget(inner)
@@ -440,6 +465,8 @@ class TimerScreen(QWidget):
         self._build_duration_controls(settings)
         self._build_auto_break_controls(settings)
         self._build_alert_notice()
+        self.desktop_settings_button = WrappingPushButton(self.strings.text("desktop.title"))
+        self.right_layout.addWidget(self.desktop_settings_button)
         self._build_version_label()
         self.right_layout.addStretch()
         # D76: settings content scrolls instead of clipping on short
@@ -478,7 +505,7 @@ class TimerScreen(QWidget):
         self.phase_layout.setSpacing(5)
         for phase in PHASES:
             label = self.strings.text(f"phase.{phase}")
-            button = QPushButton(label.upper())
+            button = QPushButton(label)
             button.setToolTip(label)
             button.setCheckable(True)
             button.setProperty("phase", True)
@@ -697,9 +724,12 @@ class TimerScreen(QWidget):
         if layout is not None:
             for index in range(layout.count()):
                 widget = layout.itemAt(index).widget()
-                if widget is not None:
+                if widget is not None and widget is not self.desktop_settings_button:
                     needs.append(widget.minimumSizeHint().width())
-        return max(needs) if needs else 0
+        # Wrap the desktop action within the other controls' measured width.
+        action = self.desktop_settings_button
+        action.set_width_budget(max(needs))
+        return max(*needs, action.minimumSizeHint().width())
 
     def _reflow_avail(self, panel: QFrame, scroll: QScrollArea, base: int) -> int:
         avail = panel.width() or (scroll.viewport().width() if scroll.isVisible() else 0) or panel.maximumWidth()
@@ -871,6 +901,8 @@ class TimerScreen(QWidget):
             else focus_count
         )
         progress = long_break_progress(completed)
+        self.progress_hint.setText(self.strings.plural("timer.until_break", 4 - progress % 4))
+        self._first_focus = not history and state.status == "idle" and state.display_timer["phase"] == "focus"
         self.clock.set_state(
             format_remaining(state.remaining),
             phase_label,
@@ -891,8 +923,10 @@ class TimerScreen(QWidget):
         sound_active: bool,
         skip_destination: str | None = None,
     ) -> None:
+        self._render_guidance(state, sound_active)
         signature = (
             state.status,
+            state.display_timer["phase"],
             state.active,
             selected_phase,
             mutations_enabled,
@@ -927,6 +961,14 @@ class TimerScreen(QWidget):
         self.pattern_scope.setText(
             self.strings.text("pattern.next_scope") if state.active else ""
         )
+
+    def _render_guidance(self, state: TimerRenderState, sound_active: bool) -> None:
+        # Keep Stop sound and the primary action reachable when space is tight.
+        # The clock and action descriptions still carry these cues.
+        room = not sound_active and not self.clock.compact_readout
+        self.progress_hint.setVisible(room and bool(self.progress_hint.text()))
+        self.first_focus.setVisible(room and self._first_focus and state.status == "idle")
+        self.finish_hint.setVisible(room and state.active and state.display_timer["phase"] == "focus")
 
     def _render_secondary_actions(
         self,
@@ -986,8 +1028,13 @@ class TimerScreen(QWidget):
         known_tasks: dict[str, dict[str, Any]],
         mutations_enabled: bool,
     ) -> None:
-        del timer, active, selected_phase
-        selected_task_id = settings.get("selectedTaskId")
+        del selected_phase
+        focus = active and timer.get("phase") == "focus"
+        self.assignment.show_for_focus(focus)
+        self.assignment.setVisible(focus and not self.task_selector_panel.isHidden())
+        self.change_task.setVisible(focus and self.task_selector_panel.isHidden())
+        selected_task_id = (timer.get("taskId") if focus and not self.assignment.next_only()
+                            else settings.get("selectedTaskId"))
         if self.active_task_context.text():
             self.active_task_context.setText("")
         if not self.active_task_context.isHidden():
@@ -998,6 +1045,7 @@ class TimerScreen(QWidget):
             choices,
             mutations_enabled,
         )
+        signature += (self.assignment.next_only(),)
         if signature == self._task_selector_signature:
             return
         self._task_selector_signature = signature
@@ -1063,7 +1111,8 @@ class TimerScreen(QWidget):
     ) -> None:
         self.task_combo.setEnabled(mutations_enabled)
         self.task_combo.setAccessibleName(self.strings.text("task.focus"))
-        self.task_combo.set_hint(self.strings.text("task.retarget_hint"))
+        hint = "task.next_detail" if self.assignment.next_only() else "task.retarget_hint"
+        self.task_combo.set_hint(self.strings.text(hint))
 
     def refresh_duration_spins(self, settings: dict[str, Any]) -> None:
         for phase, spin in self.duration_spins.items():

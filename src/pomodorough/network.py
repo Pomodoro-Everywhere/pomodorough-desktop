@@ -59,6 +59,7 @@ from .network_session import (
     SessionState,
     TimedDocument,
 )
+from .task_completions import CompletionBatch
 from .secure_store import (
     PlatformSecretStore,
     SecretStore,
@@ -214,6 +215,7 @@ def _request(
     payload: dict[str, Any] | None = None,
     access_token: str | None = None,
     form: bool = False,
+    account_incarnation: str | None = None,
 ) -> dict[str, Any]:
     headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
     data = None
@@ -226,11 +228,19 @@ def _request(
             headers["Content-Type"] = "application/json"
     if access_token:
         headers["Authorization"] = f"Bearer {access_token}"
+    if account_incarnation:
+        headers["X-Pomodorough-Account-Incarnation"] = account_incarnation
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
             body = _read_bounded_response_body(response)
-            return _decode_success_document(body)
+            result = _decode_success_document(body)
+            if url.endswith("/api/v1/sync") and getattr(response, "headers", {}).get(
+                "X-Pomodorough-Task-Completions"
+            ) == "1":
+                result = TimedDocument(result, {})
+                result.supports_completions = True
+            return result
     except urllib.error.HTTPError as error:
         with error:
             try:
@@ -1851,6 +1861,25 @@ class CloudService(QObject):
             self.failure.emit(describe_failure(self.strings, error).sentence)
 
         self._start(synchronize, synchronized, failed)
+
+    def exchange_completions(
+        self, batch: CompletionBatch, ready: Callable[[dict[str, Any]], None],
+        failed: Callable[[Exception], None],
+    ) -> None:
+        if not self._state.authenticated or self._state.shutting_down:
+            return
+        generation = self._state.account_generation
+
+        def exchange() -> dict[str, Any]:
+            self._accounts.require_authentication_ready()
+            token = self._session.ensure_access(generation)
+            return self._request(
+                "POST", f"{self.api_base}/api/v1/task-completions",
+                {"changes": list(batch.changes.values())},
+                access_token=token, account_incarnation=batch.incarnation,
+            )
+
+        self._start(exchange, ready, failed)
 
     def preview_bootstrap(self) -> None:
         if self._state.busy or not self._state.authenticated:

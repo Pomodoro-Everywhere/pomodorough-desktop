@@ -327,6 +327,10 @@ class ApplicationController:
                     self.tasks_screen.flush_pending_delete()
                 ),
                 task_delete_attended=self._task_delete_attended,
+                next_task_only=lambda: (
+                    hasattr(getattr(self, "timer_screen", None), "assignment")
+                    and self.timer_screen.assignment.next_only()
+                ),
             )
         )
 
@@ -352,6 +356,11 @@ class ApplicationController:
                 bootstrap_ready=lambda response: self._bootstrap_ready(response),
                 signed_in=lambda user: self._signed_in(user),
                 clear_sync_request=lambda: self.synchronization.clear_request(),
+                local_preview=lambda: dict(self.settings, tasks=self.tasks, history=self.history),
+                use_account_board=lambda: self.tasks_screen.clear_board_preferences(),
+                completion_count=lambda: (
+                    len(self.tasks_screen.completions.pending) if hasattr(self, "tasks_screen") else 0
+                ),
             )
         )
 
@@ -368,8 +377,52 @@ class ApplicationController:
                 retry_sync=lambda: self._retry_sync(),
                 synchronize=lambda: self._sync(),
                 iroh_failure=lambda message: self._iroh_failure(message),
+                exchange_completions=self._exchange_completions,
             )
         )
+
+    def _exchange_completions(self, snapshot: dict[str, Any]) -> None:
+        if (self._closed or self._history_resolution_active or not self.user
+                or self.replication_mode != "centralized"):
+            return
+        journal = self.tasks_screen.completions
+        journal.local_only = not getattr(snapshot, "supports_completions", False)
+        if journal.local_only:
+            self._completion_error = ""
+            self._render_save_status()
+            return
+
+        def current() -> bool:
+            return (not self._closed and journal is self.tasks_screen.completions
+                    and self.replication_mode == "centralized" and not self._history_resolution_active)
+
+        def failed(error: Exception) -> None:
+            if current():
+                self._completion_error = self.strings.text("sync.completion_retry")
+                self._render_network()
+
+        def ready(response: dict[str, Any]) -> None:
+            if not current():
+                return
+            try:
+                more = journal.apply(batch, response)
+            except (OSError, ValueError) as error:
+                failed(error)
+                return
+            self._completion_error = ""
+            self.tasks_screen.refresh_completions()
+            self._render()
+            if more:
+                self._sync()
+
+        try:
+            batch = journal.prepare(snapshot)
+        except (OSError, ValueError) as error:
+            failed(error)
+            return
+        if batch:
+            self.tasks_screen.refresh_completions()
+            self.cloud.exchange_completions(batch, ready, failed)
 
     def _build_replication_controller(self) -> ReplicationController:
         return ReplicationController(
@@ -634,11 +687,16 @@ class ApplicationController:
         }
         self.user = state["snapshot"].get("user")
         next_user_id = self.user.get("id") if isinstance(self.user, dict) else None
-        if hasattr(self, "tasks_screen") and (
+        if hasattr(self, "tasks_screen") and self.replication_mode != "iroh" and (
             self.account_resolution.deletion_pending
             or (previous_user_id is not None and previous_user_id != next_user_id)
         ):
+            self.tasks_screen.use_workspace(None, None)
             self.tasks_screen.clear_board_preferences()
+            self._completion_error = ""
+        self._waiting = sum(len(state.get(key, [])) for key in (
+            "pending", "pendingTasks", "pendingDurations", "pendingAutoStarts", "pendingSelectedTasks",
+        ))
         self.pending = state["pending"]
         self.pending_durations = state["pendingDurations"]
         self.pending_auto_starts = state["pendingAutoStarts"]

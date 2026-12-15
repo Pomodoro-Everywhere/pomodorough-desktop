@@ -16,6 +16,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
 from pomodorough.core import rebuild_optimistic, task_from_title
 from pomodorough.localization import Strings
+from pomodorough.network_session import TimedDocument
 from pomodorough.sentry_monitoring import reset_clock_incident_budget
 from pomodorough.shared_core import SharedCoreError
 from pomodorough.storage import Store, utc_timestamp
@@ -285,7 +286,7 @@ class MainWindowDurationTests(unittest.TestCase):
             "Short break duration in minutes",
         )
         self.assertEqual(self.window.task_table.accessibleName(), "Task board")
-        self.assertEqual(self.window.history_list.accessibleName(), "Recent arrivals")
+        self.assertEqual(self.window.history_list.accessibleName(), "History")
         self.assertEqual(
             self.window.history_list.focusPolicy(), Qt.FocusPolicy.StrongFocus
         )
@@ -294,8 +295,8 @@ class MainWindowDurationTests(unittest.TestCase):
             [
                 "Show Timer screen",
                 "Show Tasks screen",
-                "Show Arrivals screen",
-                "Show Network screen",
+                "Show History screen",
+                "Show Sync screen",
             ],
         )
 
@@ -406,6 +407,103 @@ class MainWindowDurationTests(unittest.TestCase):
             mini.close()
         finally:
             QApplication.setFont(saved_font)
+
+    def test_completion_exchange_waits_for_server_support_and_ignores_stale_reply(self) -> None:
+        window = self.window
+        task = task_from_title("Draft")
+        window.user = {"id": "one"}
+        window.tasks = [task]
+        board = window.tasks_screen.completions
+        board.toggle(task["id"])
+        snapshot = TimedDocument({"tasks": [task], "accountIncarnation": "a" * 64}, {})
+        with patch.object(self.cloud, "exchange_completions", create=True) as exchange:
+            window._exchange_completions(snapshot)
+            exchange.assert_not_called()
+            self.assertIn("only on this device", window.network_screen.save_status.text())
+            self.assertEqual(board.pending, {task["id"]})
+            snapshot.supports_completions = True
+            window._exchange_completions(snapshot)
+            batch, ready, _ = exchange.call_args.args
+            self.assertEqual(set(batch.changes), board.pending)
+            window.tasks_screen.clear_board_preferences()
+            ready({"completions": list(batch.changes.values())})
+            self.assertFalse(window.tasks_screen.completions.done)
+
+    def test_select_next_task_keeps_elapsed_time_until_explicit_switch(self) -> None:
+        window = self.window
+        window._add_task("Draft")
+        current = window.settings["selectedTaskId"]
+        window._start_board_task(current)
+        window.tasks_screen.assignment.combo.setCurrentIndex(1)
+        self.assertTrue(window.timer_screen.assignment.next_only())
+        window._add_task("Revise")
+        upcoming = window.settings["selectedTaskId"]
+        self.assertNotEqual(current, upcoming)
+        self.assertEqual(window.timer["taskId"], current)
+        self.assertEqual(window.task_combo.currentData(), upcoming)
+        self.assertFalse(any(row["type"] == "retarget" for row in window.pending))
+        window.timer_screen.assignment.combo.setCurrentIndex(0)
+        self.assertEqual(window.task_combo.currentData(), current)
+        window._focus_board_task(upcoming)
+        self.assertEqual(window.timer["taskId"], upcoming)
+        self.assertEqual(sum(row["type"] == "retarget" for row in window.pending), 1)
+
+    def test_continue_skips_done_tasks_and_respects_selection(self) -> None:
+        window = self.window
+        window._add_task("Draft")
+        task_id = window.settings["selectedTaskId"]
+        window.history = [dict(self._history_item("draft"), taskId=task_id)]
+        window._offer_previous_task(False)
+        self.assertTrue(window.timer_screen.continue_task.isHidden())
+        window.settings["selectedTaskId"] = None
+        window._offer_previous_task(False)
+        self.assertFalse(window.timer_screen.continue_task.isHidden())
+        window._offer_previous_task(True)
+        self.assertTrue(window.timer_screen.continue_task.isHidden())
+        window.tasks_screen._toggle_done(task_id)
+        self.assertTrue(window.timer_screen.continue_task.isHidden())
+
+    def test_history_repeats_a_focus_and_protects_missing_tasks(self) -> None:
+        window = self.window
+        window._add_task("Draft")
+        task_id = window.settings["selectedTaskId"]
+        previous_history = list(window.history)
+        notices = []
+        window.notice.connect(notices.append)
+        with patch.object(QMessageBox, "exec", return_value=0):
+            window._repeat_session({"taskId": "missing"})
+            self.assertEqual(notices, [window.strings.text("history.unavailable")])
+            self.assertFalse(window._render_timer_state().active)
+            window._repeat_session({"taskId": task_id})
+            self.assertEqual(window.timer["phase"], "focus")
+            self.assertEqual(window.timer["taskId"], task_id)
+            window._repeat_session({"taskId": None})
+            self.assertEqual(notices[-1], window.strings.text("history.busy"))
+        self.assertEqual(previous_history, window.history)
+
+    def test_automatic_floating_timer_preserves_manual_visibility(self) -> None:
+        window = self.window
+        window.desktop_settings.auto_show = True
+        with patch.object(window, "isMinimized", return_value=True):
+            window._minimized_changed()
+        self.assertTrue(window._mini.isVisible())
+        window._minimized_changed()
+        self.assertFalse(window._mini.isVisible())
+        window._toggle_floating_timer()
+        with patch.object(window, "isMinimized", return_value=True):
+            window._minimized_changed()
+        window._minimized_changed()
+        self.assertTrue(window._mini.isVisible())
+
+    def test_conflict_preview_covers_both_histories_and_timer_settings(self) -> None:
+        controller = self.window.account_resolution
+        controller.resolution_preview = self._bootstrap_response(history=[self._history_item("row")])
+        self.window.tasks = [task_from_title("Draft")]
+        preview = controller._preview("Review")
+        self.assertIn("This device · Tasks 1 · Sessions 0", preview)
+        self.assertIn("Account · Tasks 0 · Sessions 1", preview)
+        self.assertIn("Focus 25 min · Short break 5 min · Long break 15 min", preview)
+        self.assertIn("Breaks start manually", preview)
 
     def test_timer_picker_creates_selects_and_preserves_board_draft(self) -> None:
         self.window.task_input.setText("Unfinished board draft")
@@ -1423,7 +1521,7 @@ class MainWindowDurationTests(unittest.TestCase):
             # Looping: timer keeps running; each tick replays only after full play.
             self.assertTrue(self.window.sound_timer.isActive())
             self.assertFalse(self.window.stop_sound_button.isHidden())
-            self.assertEqual(self.window.stop_sound_button.text(), "STOP SOUND")
+            self.assertEqual(self.window.stop_sound_button.text(), "Stop sound")
 
             # Second completion event for the same timer must not stack a second loop.
             self.window._render()
@@ -1876,7 +1974,7 @@ class MainWindowDurationTests(unittest.TestCase):
     def test_arrivals_is_separate_tab_next_to_tasks(self) -> None:
         self.assertEqual(
             [button.text() for button in self.window.screen_buttons],
-            ["TIMER", "TASKS", "ARRIVALS", "NETWORK"],
+            ["TIMER", "TASKS", "HISTORY", "SYNC"],
         )
         self.assertIs(self.window.page_stack.widget(2), self.window.arrivals_page)
         self.assertTrue(self.window.arrivals_page.isAncestorOf(self.window.history_list))
@@ -1952,7 +2050,7 @@ class MainWindowDurationTests(unittest.TestCase):
 
         self.window._show_screen(3)
 
-        self.assertEqual(self.window.screen_buttons[3].text(), "NETWORK")
+        self.assertEqual(self.window.screen_buttons[3].text(), "SYNC")
         self.assertIn("unavailable", self.window.network_unavailable.text().lower())
         self.assertFalse(self.window.iroh_panel.isEnabled())
         self.assertEqual(iroh.started, [])

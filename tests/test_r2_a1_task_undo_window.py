@@ -182,7 +182,7 @@ def test_dismiss_completes_the_delete_through_the_delete_request(app, screen):
     _delete_row(app, screen.task_table, 1)
     dismiss = screen.findChild(QWidget, "undoDismissButton")
     assert dismiss is not None and dismiss.isVisible()
-    assert dismiss.text() == "DELETE NOW"
+    assert dismiss.text() == "Delete now"
     assert dismiss.accessibleName() == "Delete Task 1 now"
     assert dismiss.focusPolicy() & Qt.FocusPolicy.TabFocus
     dismiss.click()

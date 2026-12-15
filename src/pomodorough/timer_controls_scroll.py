@@ -84,7 +84,9 @@ class TimerControlsScroll(QScrollArea):
         # the column's measured width.
         flowed = self._flowed_height()
         if flowed > 0:
-            hint.setHeight(flowed)
+            # Wrapped guidance labels can otherwise make the bar appear and
+            # disappear as Qt alternates between two different column widths.
+            hint.setHeight(max(hint.height(), flowed))
         # DSK-12: like the minimum, the preferred width reserves the bar. A
         # shown bar would otherwise narrow a column at its one-line width,
         # the actions would flow onto a second line, and that line would

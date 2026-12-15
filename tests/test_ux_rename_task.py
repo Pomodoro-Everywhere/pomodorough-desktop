@@ -134,7 +134,9 @@ def test_double_click_on_other_columns_does_not_edit(screen):
 
 def test_context_menu_offers_rename_for_row(screen):
     menu = screen._task_context_menu(1)
-    assert [action.text() for action in menu.actions()] == ["Rename", "Start Focus", "Mark complete"]
+    assert [action.text() for action in menu.actions()] == [
+        "Rename", "Start focus", "Pin for today", "Estimate focus sessions", "Mark complete"
+    ]
     menu.actions()[0].trigger()
     _settle()
     _commit(_editor(screen, 1), "From menu")

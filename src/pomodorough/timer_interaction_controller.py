@@ -91,6 +91,7 @@ class TimerInteractionPorts:
     # with the window in view; False while hiding, quitting or replaying.
     # Doubles without a window show every failure, so they default to True.
     task_delete_attended: Callable[[], bool] = lambda: True
+    next_task_only: Callable[[], bool] = lambda: False
 
 
 class TimerInteractionController:
@@ -504,6 +505,9 @@ class TimerInteractionController:
         context.settings["selectedPhase"] = phase
         return done(Render())
 
+    def _assignment_options(self) -> dict[str, bool]:
+        return {"next_only": True} if self._ports.next_task_only() else {}
+
     def task_selection_changed(self, index: int) -> ControllerOutcome[None]:
         if self._ports.mutation_blocked():
             self._ports.invalidate_task_selector()
@@ -517,7 +521,7 @@ class TimerInteractionController:
         if task_id and not any(task["id"] == task_id for task in context.tasks):
             task_id = None
         try:
-            context.store.set_selected_task_id(task_id)
+            context.store.set_selected_task_id(task_id, **self._assignment_options())
         except (OSError, sqlite3.Error, SharedCoreError) as error:
             # D41: infra failure reports to Sentry, still notice-only for user.
             capture_exception(error)
@@ -555,10 +559,10 @@ class TimerInteractionController:
             reject_blank_task_draft(title)
             task = task_from_title(title)
             if any(existing["id"] == task["id"] for existing in context.tasks):
-                context.store.set_selected_task_id(task["id"])
+                context.store.set_selected_task_id(task["id"], **self._assignment_options())
             else:
                 context.store.queue_task_operation_with_selection(
-                    "upsert", task, task["id"])
+                    "upsert", task, task["id"], **self._assignment_options())
             context.settings["selectedTaskId"] = task["id"]
         except (OSError, sqlite3.Error, SharedCoreError) as error:
             # D41: infra failure reports to Sentry, still notice-only for user.

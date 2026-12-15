@@ -282,8 +282,11 @@ def test_scroll_back_to_the_picker_ends_with_the_relayout(app, tmp_path):
         bar = screen.controls_scroll.verticalScrollBar()
         _show_state(app, window, SOUND_STATES["idle_sound"])
         _show_state(app, window, QUIET_STATES["idle"])
-        bar.setValue(bar.maximum())
+        # Onboarding can push the secondary row beyond the last scroll
+        # position that keeps the primary action whole.
+        bar.setValue(min(bar.maximum(), screen.primary_button.y()))
         user_scroll = bar.value()
+        assert user_scroll > 0
         screen.controls_scroll.keep_primary_whole()
         assert bar.value() == user_scroll
 

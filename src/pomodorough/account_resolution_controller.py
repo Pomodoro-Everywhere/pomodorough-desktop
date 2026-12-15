@@ -109,6 +109,9 @@ class AccountResolutionPorts:
     bootstrap_ready: Callable[[dict[str, Any]], None]
     signed_in: Callable[[dict[str, Any]], None]
     clear_sync_request: Callable[[], None]
+    local_preview: Callable[[], dict[str, Any]] | None = None
+    completion_count: Callable[[], int] = lambda: 0
+    use_account_board: Callable[[], None] = lambda: None
 
 
 class AccountResolutionController:
@@ -122,6 +125,7 @@ class AccountResolutionController:
         self.resolution_phase: str | None = None
         self.resolution_preview: dict[str, Any] | None = None
         self.resolution_request_id: str | None = None
+        self._use_account_board = False
         self.resolution_retry_paused = False
         self.resolution_retry_scheduled = False
         self.resolution_corruption: str | None = None
@@ -218,6 +222,7 @@ class AccountResolutionController:
             else:
                 request = pending["request"]
                 self.resolution_request_id = request.get("requestId")
+                self._use_account_board = request.get("strategy") == "keep_remote"
                 context.cloud.resolve_bootstrap(request)
                 return done()
         if self.resolution_phase == "preview":
@@ -289,13 +294,31 @@ class AccountResolutionController:
         )
         return strategy
 
+    def _preview(self, detail: str) -> str:
+        if self._ports.local_preview is None or self.resolution_preview is None:
+            return detail
+        strings = self._context().strings
+        lines = [detail]
+        for source, state in (("resolution.device", self._ports.local_preview()),
+                              ("resolution.account", self.resolution_preview)):
+            durations = state.get("durationsMs", {})
+            times = [int(durations.get(phase, 0)) // 60_000
+                     for phase in ("focus", "short_break", "long_break")]
+            auto = "resolution.auto_on" if state.get("autoStartBreaks") else "resolution.auto_off"
+            lines.append(strings.text(
+                "resolution.preview", source=strings.text(source), tasks=len(state.get("tasks", [])),
+                sessions=len(state.get("history", [])), focus=times[0], short=times[1], long=times[2],
+                auto=strings.text(auto),
+            ))
+        return "\n\n".join(lines)
+
     def prompt_history_resolution(self) -> ControllerOutcome[str | None]:
         strings = self._context().strings
         dialog = QMessageBox(self._ports.dialog_parent())
         dialog.setIcon(QMessageBox.Icon.Warning)
         dialog.setWindowTitle(strings.text("resolution.title"))
         dialog.setText(strings.text("resolution.question"))
-        dialog.setInformativeText(strings.text("resolution.detail"))
+        dialog.setInformativeText(self._preview(strings.text("resolution.detail")))
         keep_local = dialog.addButton(
             strings.text("resolution.keep_local"),
             QMessageBox.ButtonRole.AcceptRole,
@@ -344,7 +367,7 @@ class AccountResolutionController:
             confirm_destructive_action(
                 self._ports.dialog_parent(),
                 title=title,
-                detail=detail,
+                detail=self._preview(detail),
                 action=action,
                 cancel=strings.text("dialog.cancel"),
             )
@@ -372,6 +395,9 @@ class AccountResolutionController:
             # validation stays silent
             self.resolution_retry_paused = True
             return done(EmitFailure(error))
+        if self._use_account_board:
+            self._ports.use_account_board()
+            self._use_account_board = False
         self._clear_history_resolution_value()
         add_domain_breadcrumb(
             "bootstrap",
@@ -379,11 +405,7 @@ class AccountResolutionController:
             data={"has_notices": bool(notices)},
         )
         self._ports.apply_outcome(
-            done(
-                LoadState(),
-                Render(),
-                MaybeAutoStartBreak(sync=False, allow_busy=True),
-            )
+            done(LoadState(), Render(), MaybeAutoStartBreak(sync=False, allow_busy=True))
         )
         context = self._context()
         try:
@@ -766,6 +788,7 @@ class AccountResolutionController:
             # M1: a task delete still waiting for its completion is lost
             # with the workspace too.
             queued += unfinished_task_deletion_count(context.store)
+            queued += self._ports.completion_count()
         except (OSError, sqlite3.Error, SharedCoreError) as error:
             # D05: queue-count read guarded; infra reports once, no logout.
             capture_exception(error)

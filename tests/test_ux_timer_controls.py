@@ -84,7 +84,7 @@ def test_idle_board_shows_skip_and_hides_finish_cancel(screen) -> None:
     _render(screen, "idle", skip_destination="short_break")
     assert screen.skip_button.isVisibleTo(screen)
     assert screen.skip_button.isEnabled()
-    assert screen.skip_button.text() == "SKIP TO SHORT BREAK"
+    assert screen.skip_button.text() == "Skip to short break"
     assert not screen.finish_button.isVisibleTo(screen)
     assert not screen.cancel_button.isVisibleTo(screen)
 
@@ -102,20 +102,23 @@ def test_skip_without_core_destination_is_disabled_not_hidden(screen) -> None:
     _render(screen, "idle", skip_destination=None)
     assert screen.skip_button.isVisibleTo(screen)
     assert not screen.skip_button.isEnabled()
-    assert screen.skip_button.text() == "SKIP"
+    assert screen.skip_button.text() == "Skip"
 
 
 def test_skip_follows_mutation_fence(screen) -> None:
     _render(screen, "idle", skip_destination="focus", mutations_enabled=False)
     assert not screen.skip_button.isEnabled()
-    assert screen.skip_button.text() == "SKIP TO FOCUS"
+    assert screen.skip_button.text() == "Skip to focus"
 
 
 def test_button_block_height_is_stable_across_idle_and_active(screen) -> None:
     _render(screen, "idle", skip_destination="short_break")
-    idle_height = screen.controls_column.sizeHint().height()
+    assert screen.finish_hint.isHidden()
+    idle_height = screen.secondary_actions.sizeHint().height()
     _render(screen, "running")
-    assert screen.controls_column.sizeHint().height() == idle_height
+    assert screen.secondary_actions.sizeHint().height() == idle_height
+    assert screen.finish_hint.isVisibleTo(screen)
+    assert screen.finish_hint.text()
 
 
 def test_task_picker_empty_label_is_no_task(screen) -> None:
@@ -258,11 +261,11 @@ def test_window_skip_button_selects_core_destination(window) -> None:
     assert view._current_timer()["status"] == "idle"
     view._render()
     assert view.skip_button.isEnabled()
-    assert view.skip_button.text() == "SKIP TO SHORT BREAK"
+    assert view.skip_button.text() == "Skip to short break"
     view.skip_button.click()
     assert view._selected_phase() == "short_break"
     assert store.load()["settings"]["selectedPhase"] == "short_break"
-    assert view.skip_button.text() == "SKIP TO FOCUS"
+    assert view.skip_button.text() == "Skip to focus"
     view.skip_button.click()
     assert view._selected_phase() == "focus"
 
@@ -273,10 +276,10 @@ def test_window_skip_recomputes_after_history_changes(window) -> None:
     # sessions fall on the previous day, so pin the window clock to local noon.
     with patch.object(store, "effective_timer_now_ms", return_value=NOW_MS):
         view._render()
-        assert view.skip_button.text() == "SKIP TO SHORT BREAK"
+        assert view.skip_button.text() == "Skip to short break"
         view.history = _today_history(3)
         view._render()
-    assert view.skip_button.text() == "SKIP TO LONG BREAK"
+    assert view.skip_button.text() == "Skip to long break"
 
 
 @pytest.mark.parametrize(
@@ -284,7 +287,7 @@ def test_window_skip_recomputes_after_history_changes(window) -> None:
 )
 @pytest.mark.parametrize(
     ("minutes_after_midnight", "label"),
-    [(45, "SKIP TO SHORT BREAK"), (105, "SKIP TO LONG BREAK")],
+    [(45, "Skip to short break"), (105, "Skip to long break")],
 )
 def test_window_skip_counts_only_sessions_since_local_midnight(
     local_zone, window, minutes_after_midnight, label

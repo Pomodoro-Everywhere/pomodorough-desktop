@@ -1,0 +1,222 @@
+"""Local day strips and summaries for the retained history."""
+
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
+from typing import Any
+
+from PySide6.QtCore import QDate, QDateTime, QLocale, QRectF, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QMouseEvent, QPainter, QPen
+from PySide6.QtWidgets import (
+    QDateEdit,
+    QDialog,
+    QLabel,
+    QListWidget,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .arrival_minutes_wording import arrival_minutes
+from .core import counted_run_ms, parse_timestamp_ms, shown_run_minutes
+from .localization import Strings
+
+
+@dataclass(frozen=True)
+class Session:
+    row: dict[str, Any]
+    start: int
+    end: int
+
+    @classmethod
+    def retained(cls, rows: list[dict[str, Any]]) -> list[Session]:
+        sessions = []
+        for row in rows:
+            end = parse_timestamp_ms(row.get("completedAt") or row.get("endedAt"))
+            if end is None:
+                continue
+            start = parse_timestamp_ms(row.get("startedAt"))
+            if start is None or start > end:
+                # Legacy interrupted sessions have only a plan. Draw a
+                # marker at their end, never a full block of invented time.
+                start = end if arrival_minutes(row).reads_as_planned else end - counted_run_ms(row)
+            sessions.append(cls(row, start, end))
+        return sorted(sessions, key=lambda session: session.start)
+
+    def intersects(self, start: int, end: int) -> bool:
+        return self.start < end and (self.end > start or self.start == start)
+
+    def description(self, strings: Strings, tasks: dict[str, Any]) -> str:
+        task_id = self.row.get("taskId")
+        fallback = strings.text("task.deleted" if task_id else "task.unassigned")
+        title = tasks.get(task_id, {}).get("title", fallback)
+        phase = self.row.get("phase")
+        phase_key = f"phase.{phase}"
+        observed = parse_timestamp_ms(self.row.get("startedAt")) == self.start
+        start = _local_time(self.start) if observed else "≈ " + _local_time(self.start)
+        return strings.text(
+            "history.block", task=title, start=start, end=_local_time(self.end),
+            phase=strings.text(phase_key if phase_key in strings.messages else "phase.timer"),
+            status=strings.text(arrival_minutes(self.row).status_key),
+        )
+
+
+def _local_time(stamp: int) -> str:
+    return QLocale().toString(QDateTime.fromMSecsSinceEpoch(stamp), QLocale.FormatType.ShortFormat)
+
+
+def midnight(day: date) -> int:
+    # Convert each midnight separately. A local day can be 23 or 25 hours.
+    return int(datetime.combine(day, time.min).timestamp() * 1000)
+
+
+def weekly_summary(
+    strings: Strings, sessions: list[Session], tasks: dict[str, Any], day: date
+) -> str:
+    offset = (day.isoweekday() - QLocale().firstDayOfWeek().value) % 7
+    first = day - timedelta(days=offset)
+    start, end = midnight(first), midnight(first + timedelta(days=7))
+    totals: Counter[str] = Counter()
+    count = 0
+    milliseconds = 0
+    for session in sessions:
+        row = session.row
+        if not start <= session.end < end or row.get("phase") != "focus" or row.get("status") != "completed":
+            continue
+        count += 1
+        elapsed = counted_run_ms(row)
+        milliseconds += elapsed
+        task_id = row.get("taskId")
+        if task_id:
+            totals[task_id] += elapsed
+    hours, minutes = divmod(shown_run_minutes(milliseconds), 60)
+    summary = strings.plural(
+        "history.week", count, first=QLocale().toString(QDate(first.year, first.month, first.day), QLocale.FormatType.ShortFormat),
+        duration=strings.text("duration.hours_minutes", hours=hours, minutes=minutes),
+    )
+    top = [
+        strings.text("history.worked", task=tasks.get(key, {}).get("title", strings.text("task.deleted")),
+                     minutes=shown_run_minutes(amount))
+        for key, amount in totals.most_common(3)
+    ]
+    if top:
+        summary += "\n" + strings.text("history.top", tasks=" · ".join(top))
+    return summary
+
+
+class DayStrip(QWidget):
+    selected = Signal(int)
+
+    def __init__(self, strings: Strings) -> None:
+        super().__init__()
+        self.blocks: list[tuple[float, float, str, bool]] = []
+        self.current = -1
+        self.setAccessibleName(strings.text("history.timetable"))
+        self.setMinimumHeight(self.fontMetrics().lineSpacing() * 3)
+
+    def show_day(self, start: int, end: int, sessions: list[Session]) -> None:
+        self.blocks = [
+            ((max(start, item.start) - start) / (end - start),
+             (min(end, item.end) - start) / (end - start),
+             item.row.get("phase", ""), item.row.get("status") != "completed")
+            for item in sessions
+        ]
+        self.update()
+
+    def highlight(self, index: int) -> None:
+        self.current = index
+        self.update()
+
+    def _bounds(self, index: int) -> QRectF:
+        first, last, _, _ = self.blocks[index]
+        width = max(self.fontMetrics().averageCharWidth() / 2, (last - first) * self.width())
+        return QRectF(min(first * self.width(), self.width() - width), 0, width, self.height() / 2)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        for index in reversed(range(len(self.blocks))):
+            if self._bounds(index).contains(event.position()):
+                self.selected.emit(index)
+                return
+        super().mousePressEvent(event)
+
+    def paintEvent(self, event: Any) -> None:
+        painter = QPainter(self)
+        colors = {"focus": "#287966", "short_break": "#b45d2a", "long_break": "#7156ad"}
+        painter.fillRect(self.rect(), self.palette().base())
+        for index, (_, _, phase, interrupted) in enumerate(self.blocks):
+            color = QColor(colors.get(phase, "#64748b"))
+            brush = QBrush(color, Qt.BrushStyle.BDiagPattern if interrupted else Qt.BrushStyle.SolidPattern)
+            painter.fillRect(self._bounds(index), brush)
+        if 0 <= self.current < len(self.blocks):
+            painter.setPen(QPen(self.palette().text(), 2))
+            painter.drawRect(self._bounds(self.current))
+        painter.setPen(self.palette().text().color())
+        for label, alignment in (("00:00", Qt.AlignmentFlag.AlignLeft), ("24:00", Qt.AlignmentFlag.AlignRight)):
+            painter.drawText(self.rect(), alignment | Qt.AlignmentFlag.AlignBottom, label)
+        painter.end()
+
+
+class HistoryTimetable(QDialog):
+    repeat = Signal(object)
+
+    def __init__(self, strings: Strings, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.strings = strings
+        self.sessions: list[Session] = []
+        self.visible_sessions: list[Session] = []
+        self.tasks: dict[str, Any] = {}
+        self.setWindowTitle(strings.text("history.timetable"))
+        layout = QVBoxLayout(self)
+        self.day = QDateEdit(QDate.currentDate())
+        self.day.setMaximumDate(QDate(9999, 12, 23))
+        self.day.setCalendarPopup(True)
+        self.day.setAccessibleName(strings.text("history.day"))
+        self.day.dateChanged.connect(self.refresh)
+        self.summary = QLabel()
+        self.summary.setTextFormat(Qt.TextFormat.PlainText)
+        self.summary.setWordWrap(True)
+        self.strip = DayStrip(strings)
+        self.legend = QLabel(strings.text("history.legend"))
+        self.legend.setWordWrap(True)
+        self.rows = QListWidget()
+        self.rows.setWordWrap(True)
+        self.rows.setStyleSheet(
+            "QListWidget::item:selected { background: palette(highlight); color: palette(highlighted-text); }"
+        )
+        self.rows.setAccessibleName(strings.text("history.sessions"))
+        self.rows.currentRowChanged.connect(self.strip.highlight)
+        self.strip.selected.connect(self.rows.setCurrentRow)
+        self.again = QPushButton(strings.text("history.repeat"))
+        self.again.setEnabled(False)
+        self.again.clicked.connect(self._repeat)
+        for widget in (self.day, self.summary, self.strip, self.legend, self.rows, self.again):
+            layout.addWidget(widget)
+
+    def show_history(self, history: list[dict[str, Any]], tasks: dict[str, Any]) -> None:
+        self.sessions = Session.retained(history)
+        self.tasks = tasks
+        self.refresh()
+
+    def refresh(self) -> None:
+        day = self.day.date().toPython()
+        first = midnight(day)
+        last = midnight(day + timedelta(days=1))
+        self.summary.setText(weekly_summary(self.strings, self.sessions, self.tasks, day))
+        self.visible_sessions = [s for s in self.sessions if s.intersects(first, last)]
+        self.strip.show_day(first, last, self.visible_sessions)
+        self.rows.clear()
+        for session in self.visible_sessions:
+            self.rows.addItem(session.description(self.strings, self.tasks))
+        self.again.setEnabled(bool(self.visible_sessions))
+        if self.visible_sessions:
+            self.rows.setCurrentRow(0)
+        else:
+            self.rows.addItem(self.strings.text("history.empty_day"))
+
+    def _repeat(self) -> None:
+        index = self.rows.currentRow()
+        if 0 <= index < len(self.visible_sessions):
+            self.hide()
+            self.repeat.emit(self.visible_sessions[index].row)

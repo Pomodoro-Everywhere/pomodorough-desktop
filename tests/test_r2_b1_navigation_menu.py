@@ -234,8 +234,8 @@ def _assert_primary_whole(screen: TimerScreen) -> None:
 @pytest.mark.parametrize(
     ("locale", "label", "accessible"),
     [
-        ("en", "DELETE NOW", "Delete Plan trip now"),
-        ("ar-XB", "⟦‼ DËLËTË NØW ‼⟧", "⟦‼ Dëlëtë Plan trip nøw ‼⟧"),
+        ("en", "Delete now", "Delete Plan trip now"),
+        ("ar-XB", "⟦‼ Dëlëtë nøw ‼⟧", "⟦‼ Dëlëtë Plan trip nøw ‼⟧"),
     ],
 )
 def test_undo_banner_second_button_says_delete_now(app, locale, label, accessible):

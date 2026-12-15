@@ -22,7 +22,7 @@ class LocalizationTests(unittest.TestCase):
         self.assertEqual(set(english.messages), set(pseudo.messages))
         self.assertFalse(english.is_rtl)
         self.assertTrue(pseudo.is_rtl)
-        self.assertEqual(english.text("nav.arrivals"), "ARRIVALS")
+        self.assertEqual(english.text("nav.arrivals"), "HISTORY")
         self.assertTrue(pseudo.text("nav.arrivals").startswith("⟦"))
 
     def test_catalog_resource_files_have_identical_keys(self) -> None:

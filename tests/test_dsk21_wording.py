@@ -109,6 +109,7 @@ def test_clock_description_separates_status_from_progress(app, locale) -> None:
         "status.timer_description", phase="Focus", time="24:00", status="idle"
     )
     progress = strings.text("status.pomodoro_progress_value", count=2)
+    progress += ". " + strings.plural("timer.until_break", 2)
     assert clock.accessibleDescription() == strings.text(
         "status.timer_description_with_progress",
         description=status,
@@ -116,7 +117,8 @@ def test_clock_description_separates_status_from_progress(app, locale) -> None:
     )
     if locale == "en":
         assert clock.accessibleDescription() == (
-            "Focus, 24:00 remaining, idle. 2 of 4 pomodoros completed today"
+            "Focus, 24:00 remaining, idle. 2 of 4 focus sessions in this cycle. "
+            "2 focuses until long break"
         )
 
 

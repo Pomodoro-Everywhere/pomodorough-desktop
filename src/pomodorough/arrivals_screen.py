@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from PySide6.QtCore import QDateTime, QEvent, QLocale, QObject, QPoint, QRect, QSize, Qt
+from PySide6.QtCore import QDateTime, QEvent, QLocale, QObject, QPoint, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QKeyEvent, QResizeEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -22,6 +22,8 @@ from PySide6.QtWidgets import (
 
 from .arrival_minutes_wording import arrival_minutes
 from .core import TERMINAL_STATUSES, _local_tz_signature
+from .history_timetable import HistoryTimetable
+from .wrapping_push_button import WrappingPushButton
 from .localization import Strings
 from .railway_palette import (
     PLATFORM,
@@ -452,6 +454,8 @@ class ArrivalsList(QListWidget):
 
 
 class ArrivalsScreen(QFrame):
+    repeat_requested = Signal(object)
+
     def __init__(self, strings: Strings, device_id: str) -> None:
         super().__init__()
         self._render_signature: tuple[Any, ...] | None = None
@@ -493,6 +497,9 @@ class ArrivalsScreen(QFrame):
         margins = self._content.layout().contentsMargins()
         width = self._scroll.viewport().width() - margins.left() - margins.right()
         self._header.fit(width)
+        self.show_timetable.set_width_budget(width)
+        self.repeat_button.set_width_budget(width)
+        self._footer.fit(width)
 
     def _build_header(self) -> ReflowRow:
         # DSK-13: at large fonts the title and the count badge are wider than
@@ -540,7 +547,38 @@ class ArrivalsScreen(QFrame):
             self.strings.text("device.label", device=device_id[-8:].upper())
         )
         self.device_label.setObjectName("device")
-        layout.addWidget(self.device_label)
+        self._build_history_actions(layout)
+
+    def _build_history_actions(self, layout: QVBoxLayout) -> None:
+        self._retained: list[dict[str, Any]] = []
+        self._known_tasks: dict[str, Any] = {}
+        self.timetable = HistoryTimetable(self.strings, self)
+        self.timetable.repeat.connect(self.repeat_requested.emit)
+        self.show_timetable = WrappingPushButton(self.strings.text("history.timetable"))
+        self.show_timetable.clicked.connect(self._open_timetable)
+        self.repeat_button = WrappingPushButton(self.strings.text("history.repeat"))
+        self.repeat_button.setEnabled(False)
+        self.repeat_button.clicked.connect(self._repeat_current)
+        self.history_list.currentRowChanged.connect(self._enable_repeat)
+        self.device_label.setWordWrap(True)
+        footer = self._footer = ReflowRow()
+        footer.addWidget(self.show_timetable)
+        footer.addWidget(self.repeat_button)
+        footer.addWidget(self.device_label)
+        layout.addLayout(footer)
+
+    def _enable_repeat(self, index: int) -> None:
+        self.repeat_button.setEnabled(0 <= index < len(self._retained))
+
+    def _repeat_current(self) -> None:
+        index = self.history_list.currentRow()
+        if 0 <= index < len(self._retained):
+            self.repeat_requested.emit(self._retained[index])
+
+    def _open_timetable(self) -> None:
+        self.timetable.show_history(self._retained, self._known_tasks)
+        self.timetable.show()
+        self.timetable.raise_()
 
     def render(
         self,
@@ -561,6 +599,10 @@ class ArrivalsScreen(QFrame):
         if signature == self._render_signature:
             return
         self._render_signature = signature
+        self._retained = retained
+        self._known_tasks = known_tasks
+        if self.timetable.isVisible():
+            self.timetable.show_history(retained, known_tasks)
         self._render_header(retained)
         current_id = self._current_arrival_id()
         scroll = self._scroll_position()
@@ -601,6 +643,7 @@ class ArrivalsScreen(QFrame):
                 item.get("status"),
                 item.get("plannedDurationMs"),
                 item.get("elapsedMs"),
+                item.get("startedAt"),
                 item.get("completedAt") or item.get("endedAt"),
                 item.get("pending"),
                 self._task_label(item.get("taskId"), known_tasks),

@@ -189,7 +189,9 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
         if not hasattr(self, "clock"):
             return
         event_type = event.type()
-        if event_type == QEvent.Type.PaletteChange:
+        if event_type == QEvent.Type.WindowStateChange and hasattr(self, "desktop_settings"):
+            QTimer.singleShot(0, self._minimized_changed)
+        elif event_type == QEvent.Type.PaletteChange:
             if self._shown_once and not self.isVisible():
                 self._pending_palette_refresh = True
                 return
@@ -395,7 +397,10 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
             self.tray.showMessage(title, message, self.app_icon, 7000)
 
     def _show_window(self) -> None:
-        self.show()
+        if self.isMinimized():
+            self.showNormal()
+        else:
+            self.show()
         self.raise_()
         self.activateWindow()
 
@@ -417,6 +422,8 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
             self._owned_controller("timer").retry_withdrawn_task_delete_clear()
         )
         self._closed = True
+        self.desktop_settings.release()
+        self._mini.close()
         self.tick_timer.stop()
         self.sync_timer.stop()
         self._stop_sound()

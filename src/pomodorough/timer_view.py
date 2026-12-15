@@ -223,17 +223,21 @@ class _ClockRenderer:
         if self.phase_id == "focus":
             for stop, color in _DAYLIGHT_STOPS:
                 sky.setColorAt(stop, QColor(color))
+        elif self.phase_id == "short_break":
+            sky.setColorAt(0, QColor("#432e57"))
+            sky.setColorAt(0.56, QColor("#883f50"))
+            sky.setColorAt(1, QColor("#ef9951"))
         else:
             sky.setColorAt(0, QColor(PLATFORM_DEEP))
             sky.setColorAt(0.56, QColor(PLATFORM))
-            sky.setColorAt(1, QColor("#198b94" if self.phase_id == "short_break" else "#674da6"))
+            sky.setColorAt(1, QColor("#674da6"))
         painter.fillRect(QRectF(0, 0, 100, 100), sky)
         painter.setPen(Qt.PenStyle.NoPen)
         self._paint_mountains(self._light())
         painter.restore()
 
     def _light(self) -> QColor:
-        return QColor({"short_break": "#a8e7d7", "long_break": TICKET}.get(self.phase_id, "#fff6b0"))
+        return QColor({"short_break": "#ffd39e", "long_break": TICKET}.get(self.phase_id, "#fff6b0"))
 
     def _paint_stars(self, night: float, x_light: float, y_light: float) -> None:
         painter = self.painter
@@ -269,7 +273,9 @@ class _ClockRenderer:
         x, y = 50 + 16 * position, 16 + 4 * position ** 2
         focus = self.phase_id == "focus"
         visibility = self._daylight_visibility(progress)
-        night = max(0.0, (progress - 0.88) / 0.12) if focus else 1 - 0.45 * position ** 2
+        night = 1 - 0.45 * position ** 2 if self.phase_id == "long_break" else 0
+        if self.phase_id == "short_break":
+            y = 13 + 12 * progress
         painter.save()
         clip = QPainterPath()
         clip.addEllipse(dial)
@@ -331,12 +337,6 @@ class _ClockRenderer:
             moon.quadTo(4, 3, 4, 1)
             moon.cubicTo(1, 3, -2, -1, 1, -4)
             painter.drawPath(moon)
-        elif self.phase_id == "short_break":
-            painter.drawEllipse(QPointF(), 3.2, 3.2)
-            painter.rotate(-20)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(QPen(light, 0.5))
-            painter.drawEllipse(QPointF(), 6.0, 1.3)
         else:
             sun = QLinearGradient(0, -4, 0, 4)
             sun.setColorAt(0, QColor("#fffbd2"))
@@ -663,9 +663,8 @@ class ClockWidget(QWidget):
             self.strings.text(
                 "status.timer_description_with_progress",
                 description=description,
-                progress=self.strings.text(
-                    "status.pomodoro_progress_value", count=dots
-                ),
+                progress=self.strings.text("status.pomodoro_progress_value", count=dots)
+                + ". " + self.strings.plural("timer.until_break", 4 - dots % 4),
             )
         )
 
