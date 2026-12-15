@@ -37,6 +37,8 @@ class TasksPage(QScrollArea):
             widget.installEventFilter(self)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if watched is self.screen and event.type() == QEvent.Type.LayoutRequest:
+            self.screen.fit_form(self.viewport().width())
         # A new title or font changes the height the banner needs.
         if (
             watched is self.screen.undo_banner
@@ -49,6 +51,7 @@ class TasksPage(QScrollArea):
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
+        self.screen.fit_form(self.viewport().width())
         self.place_undo_banner()
 
     def showEvent(self, event: QShowEvent) -> None:

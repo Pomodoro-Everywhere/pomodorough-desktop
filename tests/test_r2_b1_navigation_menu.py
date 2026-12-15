@@ -194,6 +194,25 @@ def test_empty_tasks_hint_wraps_instead_of_widening_page(app, tmp_path):
             assert window.tasks_screen.width() <= window.tasks_page.viewport().width()
 
 
+def test_task_search_stacks_only_while_the_form_is_too_wide(app, tmp_path):
+    with _main_window(app, tmp_path, "en", 800, 600) as window:
+        _show_tasks(app, window)
+        screen = window.tasks_screen
+        title, search = screen.task_input, screen.search
+        assert search.y() <= title.geometry().bottom()
+        minimum = title.minimumWidth(), search.minimumWidth()
+        half = window.tasks_page.viewport().width() // 2
+        title.setMinimumWidth(half)
+        search.setMinimumWidth(half)
+        _process(app, 12)
+        assert search.y() > title.geometry().bottom()
+        assert window.tasks_page.horizontalScrollBar().maximum() == 0
+        title.setMinimumWidth(minimum[0])
+        search.setMinimumWidth(minimum[1])
+        _process(app, 12)
+        assert search.y() <= title.geometry().bottom()
+
+
 @pytest.mark.parametrize("locale", ["en", "ar-XB"])
 def test_timer_primary_keeps_its_height_in_a_short_screen(app, locale):
     with _scaled_font(app, 30.0):

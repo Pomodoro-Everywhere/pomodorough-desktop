@@ -202,6 +202,10 @@ class TimerScreen(QWidget):
         secondary_layout.addWidget(self.skip_button)
         secondary_layout.addWidget(self.stop_sound_button)
         column_layout.addLayout(secondary_layout)
+        # Wrapped onboarding and progress text must not push Skip below the
+        # viewport when Settings shares the page at large font sizes.
+        column_layout.addWidget(self.progress_hint)
+        column_layout.addWidget(self.first_focus)
         # B1: the column scrolls so the primary action keeps its height.
         self.controls_scroll = TimerControlsScroll(
             self.controls_column,
@@ -237,7 +241,7 @@ class TimerScreen(QWidget):
             hint.setWordWrap(True)
             hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
             hint.hide()
-            layout.addWidget(hint)
+        layout.addWidget(self.finish_hint)
 
     def _build_action_buttons(self) -> None:
         self.primary_button = WrappingPushButton(

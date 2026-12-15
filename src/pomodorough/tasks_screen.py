@@ -43,6 +43,7 @@ from .railway_palette import (
     control_border,
     signal_accent,
 )
+from .reflow_row import ReflowRow
 from .task_assignment import TaskAssignment
 from .task_completions import BoardCompletions
 from .task_rename_merge import confirm_rename_merge
@@ -121,7 +122,8 @@ class TasksScreen(QFrame):
         layout.addLayout(self._build_header())
         self.assignment = TaskAssignment(strings)
         layout.addWidget(self.assignment)
-        layout.addLayout(self._build_form())
+        self._form = self._build_form()
+        layout.addLayout(self._form)
         self._build_table(layout)
         self.can_start = True
         self._room: str | None = None
@@ -211,8 +213,9 @@ class TasksScreen(QFrame):
             minutes=self.strings.text("duration.minutes", minutes=0).upper(),
         )
 
-    def _build_form(self) -> QHBoxLayout:
-        form = QHBoxLayout()
+    def _build_form(self) -> ReflowRow:
+        form = ReflowRow()
+        create = QHBoxLayout()
         self.task_input = QLineEdit()
         self.task_input.setPlaceholderText(self.strings.text("task.placeholder"))
         self.task_input.setAccessibleName(self.strings.text("task.name_accessible"))
@@ -225,10 +228,17 @@ class TasksScreen(QFrame):
         self.search.setAccessibleName(self.strings.text("task.search"))
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._apply_board)
-        form.addWidget(self.task_input, 2)
-        form.addWidget(self.add_task_button)
+        create.addWidget(self.task_input, 1)
+        create.addWidget(self.add_task_button)
+        form.addLayout(create, 2)
         form.addWidget(self.search, 1)
         return form
+
+    def fit_form(self, viewport_width: int) -> None:
+        # The scroll area can keep this screen wider than its viewport until
+        # search moves below the title and Add button.
+        margins = self.contentsMargins() + self.layout().contentsMargins()
+        self._form.fit(viewport_width - margins.left() - margins.right())
 
     def _request_add_task(self) -> None:
         self.flush_pending_delete()
