@@ -118,7 +118,7 @@ def test_clock_description_separates_status_from_progress(app, locale) -> None:
     if locale == "en":
         assert clock.accessibleDescription() == (
             "Focus, 24:00 remaining, idle. 2 of 4 focus sessions in this cycle. "
-            "2 focuses until long break"
+            "2 sessions until long break"
         )
 
 
@@ -269,7 +269,7 @@ def test_arrivals_say_what_starts_the_sync(app, pending, sync_route_active, hint
     screen.render(history, {}, sync_route_active=sync_route_active)
     assert screen.sync_hint.isVisibleTo(screen) is hinted
     assert screen.sync_hint.text() == (
-        "Pending arrivals sync after you sign in to Pomodorough Cloud or join an Iroh room."
+        "Pending sessions sync after you sign in to Pomodorough Cloud or join an Iroh room."
     )
 
 

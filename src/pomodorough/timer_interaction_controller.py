@@ -842,6 +842,21 @@ class TimerInteractionController:
         # Core 0.56.0: the rename carries finished history to the new identity.
         store.queue_task_rename(old_task, new_task)
 
+    def apply_duration_preset(self, durations_ms: dict[str, int]) -> ControllerOutcome[None]:
+        if self._ports.mutation_blocked():
+            return done()
+        try:
+            self._context().store.queue_duration_preset(durations_ms)
+        except (OSError, sqlite3.Error, SharedCoreError) as error:
+            capture_exception(error)
+            return done(
+                LoadState(),
+                EmitFailure(error, lambda: self.apply_duration_preset(durations_ms)),
+            )
+        except ValueError as error:
+            return done(LoadState(), EmitFailure(error))
+        return done(LoadState(), Render(), Synchronize())
+
     def duration_changed(self, phase: str, value: int) -> ControllerOutcome[None]:
         if self._ports.mutation_blocked():
             self._ports.refresh_duration_spins(self._context().settings)

@@ -180,7 +180,7 @@ class TuiTests(unittest.TestCase):
         rendered = "\n".join(tui.build_lines(timer_state(status="waiting"), [], 80))
 
         self.assertIn("WAITING", rendered)
-        self.assertIn("No arrivals yet", rendered)
+        self.assertIn("No sessions yet", rendered)
         self.assertIn("Completed, cancelled, and superseded timers appear here.", rendered)
         self.assertNotIn("TASK:", rendered)
         self.assertNotIn("pending sync", rendered)

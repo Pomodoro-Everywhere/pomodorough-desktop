@@ -270,7 +270,7 @@ class ScreenSignalTests(unittest.TestCase):
         tasks = [{"id": "a", "title": "Plan"}, {"id": "b", "title": "Draft"}]
         screen.render(tasks, [], mutations_enabled=True, selected_task_id="a")
         first, second = (screen.task_table.cellWidget(row, FOCUS_COLUMN) for row in range(2))
-        self.assertEqual(second.accessibleName(), "Focus task, Draft")
+        self.assertEqual(second.accessibleName(), "Use next, Draft")
         first.click()
         second.click()
         self.assertEqual(requests, ["b"])

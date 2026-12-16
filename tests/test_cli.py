@@ -256,7 +256,7 @@ class CliTests(unittest.TestCase):
             (result, output, error),
             (
                 0,
-                "No arrivals yet\n"
+                "No sessions yet\n"
                 "Completed, cancelled, and superseded timers appear here.\n",
                 "",
             ),

@@ -38,6 +38,22 @@ on screen, then reconciled with the Pomodorough service when signed in.
 - Deterministic hybrid logical clock merge and optimistic local replay
 - User-local Linux installation compatible with SteamOS's immutable root
 
+## Using the desktop app
+
+- In **Tasks**, choose **Start focus** to begin now or **Use next** to queue a
+  task. During a focus session, choose whether to switch the current session
+  or change only the next one. **Complete** marks a task done. Right-click a
+  task to pin it, set a session estimate or rename it.
+- **Sessions** shows today's completed focus time. Open **Day and week** to
+  see the past seven days and switch between active hours and the full day.
+- In **Timer settings**, save focus and break lengths as a preset. Presets
+  stay on this device. Applying one syncs the new durations when connected
+  and leaves any running timer unchanged.
+- Open **Device settings** to choose an Alpine or Dusk dial and enable
+  locally generated rain during focus. Rain stops when focus pauses or ends.
+- The four dots on the dial show progress toward a long break. A short
+  five-note melody plays when a timer ends and completion sound is enabled.
+
 ## Requirements
 
 - Python 3.11 or newer

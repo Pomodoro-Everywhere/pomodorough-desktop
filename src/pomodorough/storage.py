@@ -2880,6 +2880,20 @@ class Store:
             known.values(), key=lambda item: (item["title"].encode(), item["id"].encode()))
         self._set_meta("snapshot", snapshot)
 
+    def queue_duration_preset(self, durations_ms: dict[str, int]) -> None:
+        """Commit all changed phases or none, using normal per-phase operations."""
+        durations = self._canonical_durations(durations_ms)
+        with self._immediate_transaction():
+            self._ensure_no_pending_resolution()
+            settings = self._normalize_settings(self.get_meta("settings", {}))
+            now_ms = int(time.time() * 1000)
+            for phase, duration_ms in durations.items():
+                if settings["durationsMs"][phase] != duration_ms:
+                    self._queue_duration_operation(
+                        phase, duration_ms, settings, now_ms, use_server_clock=True
+                    )
+            self._after_local_mutation_locked()
+
     def queue_duration_operation(
         self,
         phase: str,

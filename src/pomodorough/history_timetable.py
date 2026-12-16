@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 from .arrival_minutes_wording import arrival_minutes
 from .core import counted_run_ms, parse_timestamp_ms, shown_run_minutes
 from .localization import Strings
+from .wrapping_check_box import WrappingCheckBox
 
 
 @dataclass(frozen=True)
@@ -72,6 +73,28 @@ def midnight(day: date) -> int:
     return int(datetime.combine(day, time.min).timestamp() * 1000)
 
 
+def focus_totals(sessions: list[Session], day: date) -> tuple[int, int]:
+    start, end = midnight(day), midnight(day + timedelta(days=1))
+    credited = [
+        counted_run_ms(session.row)
+        for session in sessions
+        if start <= session.end < end and session.row.get("phase") == "focus"
+        and session.row.get("status") == "completed"
+    ]
+    return len(credited), shown_run_minutes(sum(credited))
+
+
+def seven_day_trend(strings: Strings, sessions: list[Session], day: date) -> str:
+    labels = []
+    locale = QLocale()
+    for offset in reversed(range(7)):
+        target = day - timedelta(days=offset)
+        _, minutes = focus_totals(sessions, target)
+        weekday = locale.dayName(target.isoweekday(), QLocale.FormatType.ShortFormat)
+        labels.append(strings.text("history.day_value", day=weekday, minutes=minutes))
+    return strings.text("history.seven", days=" · ".join(labels))
+
+
 def weekly_summary(
     strings: Strings, sessions: list[Session], tasks: dict[str, Any], day: date
 ) -> str:
@@ -112,11 +135,16 @@ class DayStrip(QWidget):
     def __init__(self, strings: Strings) -> None:
         super().__init__()
         self.blocks: list[tuple[float, float, str, bool]] = []
+        self.edges = ("00:00", "24:00")
         self.current = -1
         self.setAccessibleName(strings.text("history.timetable"))
         self.setMinimumHeight(self.fontMetrics().lineSpacing() * 3)
 
     def show_day(self, start: int, end: int, sessions: list[Session]) -> None:
+        left = QDateTime.fromMSecsSinceEpoch(start).time().toString("HH:mm")
+        right = QDateTime.fromMSecsSinceEpoch(end).time().toString("HH:mm")
+        self.edges = (left, "24:00" if right == "00:00" and end % 60_000 == 0 else right)
+        self.setAccessibleDescription(" – ".join(self.edges))
         self.blocks = [
             ((max(start, item.start) - start) / (end - start),
              (min(end, item.end) - start) / (end - start),
@@ -153,7 +181,7 @@ class DayStrip(QWidget):
             painter.setPen(QPen(self.palette().text(), 2))
             painter.drawRect(self._bounds(self.current))
         painter.setPen(self.palette().text().color())
-        for label, alignment in (("00:00", Qt.AlignmentFlag.AlignLeft), ("24:00", Qt.AlignmentFlag.AlignRight)):
+        for label, alignment in zip(self.edges, (Qt.AlignmentFlag.AlignLeft, Qt.AlignmentFlag.AlignRight)):
             painter.drawText(self.rect(), alignment | Qt.AlignmentFlag.AlignBottom, label)
         painter.end()
 
@@ -177,6 +205,8 @@ class HistoryTimetable(QDialog):
         self.summary = QLabel()
         self.summary.setTextFormat(Qt.TextFormat.PlainText)
         self.summary.setWordWrap(True)
+        self.full_day = WrappingCheckBox(strings.text("history.full_day"))
+        self.full_day.toggled.connect(self._show_range)
         self.strip = DayStrip(strings)
         self.legend = QLabel(strings.text("history.legend"))
         self.legend.setWordWrap(True)
@@ -191,7 +221,7 @@ class HistoryTimetable(QDialog):
         self.again = QPushButton(strings.text("history.repeat"))
         self.again.setEnabled(False)
         self.again.clicked.connect(self._repeat)
-        for widget in (self.day, self.summary, self.strip, self.legend, self.rows, self.again):
+        for widget in (self.day, self.summary, self.full_day, self.strip, self.legend, self.rows, self.again):
             layout.addWidget(widget)
 
     def show_history(self, history: list[dict[str, Any]], tasks: dict[str, Any]) -> None:
@@ -203,9 +233,12 @@ class HistoryTimetable(QDialog):
         day = self.day.date().toPython()
         first = midnight(day)
         last = midnight(day + timedelta(days=1))
-        self.summary.setText(weekly_summary(self.strings, self.sessions, self.tasks, day))
+        self.summary.setText("\n".join([
+            weekly_summary(self.strings, self.sessions, self.tasks, day),
+            seven_day_trend(self.strings, self.sessions, day),
+        ]))
         self.visible_sessions = [s for s in self.sessions if s.intersects(first, last)]
-        self.strip.show_day(first, last, self.visible_sessions)
+        self._show_range()
         self.rows.clear()
         for session in self.visible_sessions:
             self.rows.addItem(session.description(self.strings, self.tasks))
@@ -214,6 +247,19 @@ class HistoryTimetable(QDialog):
             self.rows.setCurrentRow(0)
         else:
             self.rows.addItem(self.strings.text("history.empty_day"))
+
+    def _show_range(self) -> None:
+        day = self.day.date().toPython()
+        first = midnight(day)
+        last = midnight(day + timedelta(days=1))
+        self.full_day.setEnabled(bool(self.visible_sessions))
+        if self.visible_sessions and not self.full_day.isChecked():
+            left = max(first, min(s.start for s in self.visible_sessions))
+            right = min(last, max(s.end for s in self.visible_sessions))
+            padding = max(60_000, (right - left) // 20)
+            first = max(first, ((left - padding) // 60_000) * 60_000)
+            last = min(last, ((right + padding + 59_999) // 60_000) * 60_000)
+        self.strip.show_day(first, last, self.visible_sessions)
 
     def _repeat(self) -> None:
         index = self.rows.currentRow()

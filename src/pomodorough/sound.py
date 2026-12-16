@@ -3,6 +3,7 @@ from __future__ import annotations
 import shutil
 import sys
 from importlib.resources import files
+from typing import Callable
 
 from PySide6.QtCore import QProcess
 from PySide6.QtWidgets import QApplication
@@ -28,7 +29,9 @@ _NOT_RUNNING = QProcess.ProcessState.NotRunning
 
 
 class CompletionSound:
-    def __init__(self) -> None:
+    def __init__(self, *, loop_path: str | None = None, failed: Callable[[], None] | None = None) -> None:
+        self._loop_path = loop_path
+        self._failed = failed or (lambda: QApplication.beep())
         self._process: QProcess | None = None
         self._winsound_active = False
         self._remaining_players: list[str] = []
@@ -61,7 +64,7 @@ class CompletionSound:
         self.stop()
         self._last_failure = None
         self._remaining_players = []
-        sound_path = _sound_path()
+        sound_path = self._loop_path or _sound_path()
         if sys.platform.startswith("linux") or sys.platform == "darwin":
             return self._play_native(sound_path)
         if sys.platform == "win32":
@@ -69,19 +72,20 @@ class CompletionSound:
 
             winsound.PlaySound(
                 sound_path,
-                winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT,
+                winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT
+                | (winsound.SND_LOOP if self._loop_path else 0),
             )
             self._winsound_active = True
             return True
         self._last_failure = _FAILURE_NO_PLAYER
-        QApplication.beep()
+        self._failed()
         return False
 
     def _play_native(self, sound_path: str) -> bool:
         candidates = self._candidate_players()
         if not candidates:
             self._last_failure = _FAILURE_NO_PLAYER
-            QApplication.beep()
+            self._failed()
             return False
         for index, executable in enumerate(candidates):
             self._remaining_players = list(candidates[index + 1 :])
@@ -89,7 +93,7 @@ class CompletionSound:
                 return True
         self._remaining_players = []
         self._last_failure = _FAILURE_START
-        QApplication.beep()
+        self._failed()
         return False
 
     def stop(self) -> None:
@@ -157,6 +161,8 @@ class CompletionSound:
         self._remaining_players = []
         self._last_failure = None
         process.deleteLater()
+        if self._loop_path:
+            self.play()
 
     def _crashed_error(self, process: QProcess) -> bool:
         try:
@@ -181,7 +187,7 @@ class CompletionSound:
         remaining = list(self._remaining_players)
         self._process = None
         failed_process.deleteLater()
-        sound_path = _sound_path()
+        sound_path = self._loop_path or _sound_path()
         while remaining:
             next_player = remaining.pop(0)
             self._remaining_players = list(remaining)
@@ -191,7 +197,7 @@ class CompletionSound:
         self._remaining_players = []
         self._process = None
         self._last_failure = category
-        QApplication.beep()
+        self._failed()
 
 
 _default_completion_sound = CompletionSound()

@@ -725,12 +725,12 @@ def test_merge_dialog_names_both_tasks_and_defaults_to_cancel(app):
 # DSK-18 ---------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("count", "expected"), [(1, "1 ARRIVAL"), (3, "3 ARRIVALS")])
+@pytest.mark.parametrize(("count", "expected"), [(1, "1 SESSION"), (3, "3 SESSIONS")])
 def test_arrivals_count_names_the_total_once(app, count, expected):
     screen = ArrivalsScreen(Strings("en"), "device-12345678")
     screen.render([_arrival(index) for index in range(count)], {})
     assert screen.history_count.text() == expected
-    noun = "arrival" if count == 1 else "arrivals"
+    noun = "session" if count == 1 else "sessions"
     assert screen.history_list.accessibleDescription().startswith(
         f"{count} retained {noun}:"
     )

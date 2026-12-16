@@ -286,7 +286,7 @@ class MainWindowDurationTests(unittest.TestCase):
             "Short break duration in minutes",
         )
         self.assertEqual(self.window.task_table.accessibleName(), "Task board")
-        self.assertEqual(self.window.history_list.accessibleName(), "History")
+        self.assertEqual(self.window.history_list.accessibleName(), "Sessions")
         self.assertEqual(
             self.window.history_list.focusPolicy(), Qt.FocusPolicy.StrongFocus
         )
@@ -295,7 +295,7 @@ class MainWindowDurationTests(unittest.TestCase):
             [
                 "Show Timer screen",
                 "Show Tasks screen",
-                "Show History screen",
+                "Show Sessions screen",
                 "Show Sync screen",
             ],
         )
@@ -347,6 +347,47 @@ class MainWindowDurationTests(unittest.TestCase):
         self.assertFalse(self.window._immersive)
         self.window._mini.finish.click()
         self.assertEqual(self.window.timer["status"], "completed")
+
+    def test_immersive_actions_keep_their_width_when_the_picker_hides(self) -> None:
+        window = self.window
+        window.resize(880, 620)
+        window.show()
+        window.task_input.setText("Draft")
+        window._add_task()
+
+        def widths() -> tuple[int, ...]:
+            for _ in range(5):
+                self.app.processEvents()
+            return tuple(button.width() for button in (
+                window.primary_button, window.finish_button, window.cancel_button
+            ))
+
+        ready = widths()
+        window._start_board_task(window.tasks[0]["id"])
+        running = widths()
+        self.assertTrue(window._immersive)
+        self.assertEqual(running[0], ready[0])
+        self.assertEqual(window.timer_screen.change_task.width(), running[0])
+        window._reveal_task_selector()
+        self.assertEqual(widths(), running)
+        window._issue("pause")
+        self.assertEqual(widths(), running)
+
+    def test_immersive_ticks_do_not_animate_the_digits(self) -> None:
+        from PySide6.QtCore import QAbstractAnimation
+        from PySide6.QtWidgets import QLabel
+
+        self.window.show()
+        self.window._issue("start")
+        self.app.processEvents()
+        clock = self.window.clock
+        self.assertTrue(clock.immersive)
+        clock.set_state("24:59", "Focus", "Running", 0.01)
+        for animation in clock.findChildren(QAbstractAnimation):
+            self.assertEqual(animation.state(), QAbstractAnimation.State.Stopped)
+        self.assertIn("0 of 4", clock.accessibleDescription())
+        for label in self.window.timer_screen.findChildren(QLabel):
+            self.assertNotIn("until long break", label.text())
 
     def test_immersive_click_rules_and_off_timer_guard(self) -> None:
         from PySide6.QtCore import QEvent, QPointF, Qt
@@ -616,11 +657,13 @@ class MainWindowDurationTests(unittest.TestCase):
         self.assertEqual(self.window._resolution_user, owner)
         self.assertFalse(self.window.primary_button.isEnabled())
         self.assertFalse(self.window.auto_breaks.isEnabled())
+        self.assertFalse(self.window.timer_screen.preset_button.isEnabled())
         self.window.task_input.setText("Blocked task")
         with patch.object(QMessageBox, "exec"):
             self.window._issue("start")
             self.window._add_task()
             self.window._duration_changed("focus", 30)
+            self.window._apply_duration_preset({"focus": 60_000, "short_break": 60_000, "long_break": 60_000})
             self.window._select_phase("long_break")
             self.window._auto_breaks_changed(True)
         self.window._sync()
@@ -1178,6 +1221,60 @@ class MainWindowDurationTests(unittest.TestCase):
         with patch("pomodorough.ui.time.monotonic", return_value=101.2):
             scheduled[0][1]()
 
+    def test_duration_preset_batches_only_changed_phases_and_preserves_active_timer(self) -> None:
+        self.window._issue("start")
+        current = dict(self.window.timer)
+        before = len(self.cloud.payloads)
+        durations = {"focus": 30 * 60_000, "short_break": 5 * 60_000, "long_break": 20 * 60_000}
+        self.window._apply_duration_preset(durations)
+        stored = self.store.load()
+        self.assertEqual(stored["settings"]["durationsMs"], durations)
+        self.assertEqual(self.window.timer["plannedDurationMs"], current["plannedDurationMs"])
+        self.assertEqual(self.window.timer["id"], current["id"])
+        self.assertEqual({op["phase"] for op in stored["pendingDurations"]}, {"focus", "long_break"})
+        self.assertEqual(len(self.cloud.payloads), before + 1)
+        self.store.queue_duration_preset(durations)
+        self.assertEqual(self.store.load()["pendingDurations"], stored["pendingDurations"])
+
+    def test_duration_preset_syncs_as_existing_per_phase_operations(self) -> None:
+        durations = {"focus": 30 * 60_000, "short_break": 10 * 60_000, "long_break": 20 * 60_000}
+        self.window._apply_duration_preset(durations)
+        pending = self.store.load()["pendingDurations"]
+        self.assertEqual(len(pending), 3)
+        self.assertEqual(self.cloud.payloads[-1]["durationOperations"], pending)
+
+    def test_duration_preset_sqlite_failure_rolls_back_entire_set(self) -> None:
+        before = self.store.load()
+        self.store.connection.execute(
+            "CREATE TEMP TRIGGER fail_preset BEFORE INSERT ON pending_duration_operations "
+            "WHEN NEW.phase = 'short_break' BEGIN SELECT RAISE(ABORT, 'injected failure'); END"
+        )
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "injected failure"):
+            self.store.queue_duration_preset({"focus": 60_000, "short_break": 60_000, "long_break": 60_000})
+        self.assertEqual(self.store.load(), before)
+
+    def test_focus_receipt_and_rain_follow_native_timer_transitions(self) -> None:
+        self.window.task_input.setText("Draft")
+        self.window._add_task()
+        self.window.desktop_settings.rain = True
+        with patch.object(self.window.ambience, "set_running") as play, patch.object(self.window, "_notify"):
+            self.window._start_board_task(self.window.tasks[0]["id"])
+            play.assert_called_with(True)
+            self.window._issue("pause")
+            play.assert_called_with(False)
+            self.window._issue("resume")
+            play.assert_called_with(True)
+            self.window._issue("finish")
+            play.assert_called_with(False)
+            hint = self.window.timer_screen.end_hint.text()
+            self.assertIn("Draft", hint)
+            self.assertIn("min credited", hint)
+            self.assertIn("1 session today", hint)
+            self.assertIn(self.window.primary_button.text(), hint)
+            self.window._select_phase("short_break")
+            self.window._issue("start")
+            play.assert_called_with(False)
+
     def test_duration_spin_queues_and_triggers_sync(self) -> None:
         self.window.duration_spins["focus"].setValue(30)
 
@@ -1462,12 +1559,12 @@ class MainWindowDurationTests(unittest.TestCase):
             self.assertEqual(self.window.clock.time_text, "25:00")
             self.assertEqual(
                 notifications,
-                [("Service arrived", "Short break completed.")],
+                [("Session complete", "Short break completed.")],
             )
 
         self.assertEqual(
             notifications,
-            [("Service arrived", "Short break completed.")],
+            [("Session complete", "Short break completed.")],
         )
 
     def test_unsigned_offline_provisional_break_notifies_once_on_completion(
@@ -1504,7 +1601,7 @@ class MainWindowDurationTests(unittest.TestCase):
 
         self.assertEqual(
             notifications,
-            [("Service arrived", "Short break completed.")],
+            [("Session complete", "Short break completed.")],
         )
 
     def test_completion_loops_chime_until_stop_control_clears_terminal_timer(
@@ -1525,7 +1622,7 @@ class MainWindowDurationTests(unittest.TestCase):
 
             # Second completion event for the same timer must not stack a second loop.
             self.window._render()
-            self.window._notify("Service arrived", "Short break completed.")
+            self.window._notify("Session complete", "Short break completed.")
             beep.assert_called_once_with()
             self.assertTrue(self.window.sound_timer.isActive())
             # Tick during playback must not restart the sound.
@@ -1535,7 +1632,7 @@ class MainWindowDurationTests(unittest.TestCase):
                 new_callable=PropertyMock,
                 return_value=True,
             ):
-                self.window._notify("Service arrived", "Short break completed.")
+                self.window._notify("Session complete", "Short break completed.")
                 beep.assert_called_once_with()
                 self.assertTrue(self.window.sound_timer.isActive())
 
@@ -1639,7 +1736,7 @@ class MainWindowDurationTests(unittest.TestCase):
             self.window._tick()
 
         self.assertEqual(self.window.timer["status"], "completed")
-        notify.assert_called_once_with("Service arrived", "Focus completed.")
+        notify.assert_called_once_with("Session complete", "Focus completed.")
 
     def test_gui_projection_completes_overdue_pause_then_resume(self) -> None:
         settings = self.store.load()["settings"]
@@ -1974,7 +2071,7 @@ class MainWindowDurationTests(unittest.TestCase):
     def test_arrivals_is_separate_tab_next_to_tasks(self) -> None:
         self.assertEqual(
             [button.text() for button in self.window.screen_buttons],
-            ["TIMER", "TASKS", "HISTORY", "SYNC"],
+            ["TIMER", "TASKS", "SESSIONS", "SYNC"],
         )
         self.assertIs(self.window.page_stack.widget(2), self.window.arrivals_page)
         self.assertTrue(self.window.arrivals_page.isAncestorOf(self.window.history_list))
@@ -2005,11 +2102,12 @@ class MainWindowDurationTests(unittest.TestCase):
 
         self.window._render_history()
 
-        self.assertEqual(self.window.history_count.text(), "10 ARRIVALS")
-        self.assertIn("completed, cancelled, and superseded", self.window.history_scope.text())
+        self.assertEqual(self.window.history_count.text(), "10 SESSIONS")
+        self.assertIn("completed, cancelled, and superseded", self.window.history_count.toolTip())
+        self.assertIn("Today", self.window.history_scope.text())
         self.assertTrue(
             self.window.history_list.accessibleDescription().startswith(
-                "10 retained arrivals:"
+                "10 retained sessions:"
             )
         )
         self.assertEqual(self.window.history_list.count(), 10)

@@ -136,6 +136,7 @@ _CONTROLLER_METHODS: dict[str, tuple[str, str]] = {
     "_delete_task": ("timer", "delete_task"),
     "_withdraw_pending_task_delete": ("timer", "withdraw_pending_task_delete"),
     "_rename_task": ("timer", "rename_task"),
+    "_apply_duration_preset": ("timer", "apply_duration_preset"),
     "_duration_changed": ("timer", "duration_changed"),
     "_auto_breaks_changed": ("timer", "auto_breaks_changed"),
     "_schedule_pending_auto_break": ("timer", "schedule_pending_auto_break"),

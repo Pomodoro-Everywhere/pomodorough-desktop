@@ -46,8 +46,8 @@ def test_task_focus_accessible_present_and_pseudolocalized_in_catalogs() -> None
 @pytest.mark.parametrize(
     ("locale", "expected"),
     [
-        ("en", "Focus task, Write report"),
-        ("ar-XB", "⟦‼ Føcüs tåsk, Write report ‼⟧"),
+        ("en", "Use next, Write report"),
+        ("ar-XB", "⟦‼ Üsë nëxt, Write report ‼⟧"),
     ],
 )
 def test_task_focus_button_uses_localized_catalog_template(

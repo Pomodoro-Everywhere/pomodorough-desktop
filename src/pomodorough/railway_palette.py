@@ -8,6 +8,7 @@ navigation, primary action, departure board, progress arc).
 
 from PySide6.QtGui import QColor, QPalette
 
+SKY = "#d7efff"
 PLATFORM = "#142c5c"
 PLATFORM_DEEP = "#0c1b39"
 SIGNAL = "#ff604f"
@@ -30,6 +31,13 @@ _BORDER_STEPS = 20
 _PLACEHOLDER_STEPS = 20
 # Qt draws placeholder text at half the text colour's alpha by default.
 _PLACEHOLDER_START = 0.5
+
+
+def band_colors(palette: QPalette) -> tuple[str, str]:
+    """Pair the header and dock fill with legible ink for the system theme."""
+    if palette.color(QPalette.ColorRole.Window).lightnessF() < 0.5:
+        return PLATFORM, PORCELAIN
+    return SKY, PLATFORM
 
 
 def signal_accent(palette: QPalette) -> str:

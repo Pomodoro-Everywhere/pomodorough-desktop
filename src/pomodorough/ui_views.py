@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import re
 import sqlite3
 import time
@@ -31,7 +32,9 @@ from .account_resolution_controller import build_account_presentation
 from .arrivals_screen import ArrivalsScreen
 from .core import _local_tz_signature, completed_focus_count_for_day, format_remaining, parse_timestamp_ms
 from .desktop_settings import DesktopSettings
+from .duration_presets import DurationPresets
 from .floating_timer import FloatingTimer
+from .session_summary import credit_text, credited_focus
 from .font_families import DISPLAY_CONDENSED_CSS, MONO_CSS, UI_SANS_CSS
 from .network_screen import PRIVACY_POLICY_URL as PRIVACY_POLICY_URL, NetworkScreen
 from .screen_navigation import ScreenNavigation as ScreenNavigation
@@ -44,6 +47,7 @@ from .railway_palette import (
     STEEL,
     TICKET,
     TRACK,
+    band_colors,
     control_border,
     danger_text,
     placeholder_text,
@@ -92,37 +96,36 @@ class PageStack(QStackedWidget):
 
 
 def _railway_stylesheet() -> str:
-    """Brand surfaces painted in fixed railway colors in both OS themes.
-
-    Everything else stays on Qt palette roles so text and inputs follow
-    the system theme; only the station chrome is pinned.
-    """
+    """Use the system theme for large surfaces and keep selected tabs distinct."""
+    band, ink = band_colors(QApplication.palette())
+    muted = STEEL if band == PLATFORM else "#4c6378"
+    ring = TICKET if band == PLATFORM else "@signal"
     return (
-        f"QWidget#headerBand, QFrame#timerDock {{ background: {PLATFORM}; border-radius: 15px; }}\n"
+        f"QWidget#headerBand, QFrame#timerDock {{ background: {band}; border-radius: 15px; }}\n"
         "QScrollArea#navScroll, QScrollArea#navScroll > QWidget > QWidget { background: transparent; }\n"
         # Qt paints a native bevel when background and border are both
         # transparent, so the idle tab wears the band color as its border.
-        f'QPushButton[screen="true"] {{ background: {PLATFORM}; color: {PORCELAIN}; border: 2px solid {PLATFORM}; border-left: 4px solid {PLATFORM}; }}\n'
-        f'QPushButton[screen="true"]:hover {{ border-color: {STEEL}; }}\n'
+        f'QPushButton[screen="true"] {{ background: {band}; color: {ink}; border: 2px solid {band}; border-left: 4px solid {band}; }}\n'
+        f'QPushButton[screen="true"]:hover {{ border-color: {muted}; }}\n'
         f'QPushButton[screen="true"]:checked {{ background: {PLATFORM_DEEP}; color: {TICKET}; border-color: {PLATFORM_DEEP}; border-left-color: {SIGNAL}; }}\n'
-        f'QPushButton[screen="true"]:disabled {{ background: {PLATFORM}; color: {STEEL}; border-color: {PLATFORM}; border-left-color: {PLATFORM}; }}\n'
+        f'QPushButton[screen="true"]:disabled {{ background: {band}; color: {muted}; border-color: {band}; border-left-color: {band}; }}\n'
         f'QPushButton[screen="true"]:checked:disabled {{ background: {PLATFORM_DEEP}; color: {STEEL}; border-color: {PLATFORM_DEEP}; border-left-color: {STEEL}; }}\n'
-        f'QPushButton[screen="true"]:focus {{ border-color: {TICKET}; }}\n'
+        f'QPushButton[screen="true"]:focus {{ border-color: {ring}; }}\n'
         # The collapsed navigation names the current screen, so it wears
         # the current-tab colors. An ID rule outranks the :focus rule above.
         f"QPushButton#navigationMenuButton {{ background: {PLATFORM_DEEP}; color: {TICKET}; border-color: {PLATFORM_DEEP}; border-left-color: {SIGNAL}; }}\n"
-        f"QPushButton#navigationMenuButton:focus {{ border-color: {TICKET}; border-left-color: {SIGNAL}; }}\n"
-        f"QToolButton#settingsButton {{ background: transparent; color: {PORCELAIN}; border: 2px solid transparent; }}\n"
-        f"QToolButton#settingsButton:hover {{ border-color: {STEEL}; }}\n"
+        f"QPushButton#navigationMenuButton:focus {{ border-color: {ring}; border-left-color: {SIGNAL}; }}\n"
+        f"QToolButton#settingsButton {{ background: transparent; color: {ink}; border: 2px solid transparent; }}\n"
+        f"QToolButton#settingsButton:hover {{ border-color: {muted}; }}\n"
         f"QToolButton#settingsButton:checked {{ background: {PLATFORM_DEEP}; color: {TICKET}; }}\n"
-        f"QToolButton#settingsButton:disabled {{ background: transparent; color: {STEEL}; border-color: transparent; }}\n"
+        f"QToolButton#settingsButton:disabled {{ background: transparent; color: {muted}; border-color: transparent; }}\n"
         f"QToolButton#settingsButton:checked:disabled {{ background: {PLATFORM_DEEP}; color: {STEEL}; }}\n"
-        f"QToolButton#settingsButton:focus {{ border-color: {TICKET}; }}\n"
-        f"QPushButton#accountButton {{ background: transparent; color: {PORCELAIN}; border-color: {STEEL}; }}\n"
-        f"QPushButton#accountButton:disabled {{ background: transparent; color: {STEEL}; border-color: {PLATFORM_DEEP}; }}\n"
-        f"QPushButton#accountButton:hover {{ border-color: {TICKET}; }}\n"
-        f"QPushButton#accountButton:focus {{ border: 3px solid {TICKET}; }}\n"
-        f"QFrame#timerDock QLabel {{ color: {PORCELAIN}; }}\n"
+        f"QToolButton#settingsButton:focus {{ border-color: {ring}; }}\n"
+        f"QPushButton#accountButton {{ background: transparent; color: {ink}; border-color: {muted}; }}\n"
+        f"QPushButton#accountButton:disabled {{ background: transparent; color: {muted}; border-color: {PLATFORM_DEEP}; }}\n"
+        f"QPushButton#accountButton:hover {{ border-color: {ring}; }}\n"
+        f"QPushButton#accountButton:focus {{ border: 3px solid {ring}; }}\n"
+        f"QFrame#timerDock QLabel {{ color: {ink}; }}\n"
         f"QPushButton#primaryButton, QPushButton#dockToggle {{ background: {TICKET}; color: {TRACK}; border-color: {TRACK}; }}\n"
         # ID rules outrank the generic :focus rule, so these two buttons
         # name their own focus border. Coral is below 3:1 against DANGER.
@@ -359,6 +362,15 @@ class MainWindowViewMixin:
         tasks.rename_task_requested.connect(self._rename_task)
         self._connect_network_signals()
 
+    def _connect_preferences(self) -> None:
+        self.timer_screen.desktop_settings_button.clicked.connect(self.desktop_settings.open)
+        self.desktop_settings.accepted.connect(self._render)
+        self.presets = DurationPresets(
+            self.timer_screen.preset_button, self.desktop_settings.prefs, self.strings, self.duration_spins
+        )
+        self.presets.apply_requested.connect(self._apply_duration_preset)
+        self.presets.save_failed.connect(self.notice.emit)
+
     def _build_focus_controls(self) -> None:
         self._immersive = False
         self._nav_opacity = QGraphicsOpacityEffect(self.navigation)
@@ -375,7 +387,8 @@ class MainWindowViewMixin:
             {"desktop.primary": self._primary_action, "timer.floating": self._toggle_floating_timer,
              "desktop.show": self._show_window},
         )
-        self.timer_screen.desktop_settings_button.clicked.connect(self.desktop_settings.open)
+        self._connect_preferences()
+
         self._mini.primary.clicked.connect(lambda: self._primary_action())
         self._mini.finish.clicked.connect(lambda: self._issue("finish"))
         action = QAction(self.strings.text("timer.floating"), self)
@@ -947,6 +960,15 @@ class MainWindowViewMixin:
             context = title or self.strings.text(f"phase.{state.display_timer['phase']}")
             self.timer_dock.update_timer(state.display_timer, self.clock.time_text, context, self.primary_button)
 
+    def _render_personalization(self, state: TimerRenderState) -> None:
+        if self.clock.dusk != self.desktop_settings.dusk:
+            self.clock.dusk = self.desktop_settings.dusk
+            self.clock.update()
+        self.ambience.set_running(
+            self.desktop_settings.rain and state.status == "running" and state.remaining > 0
+            and state.display_timer.get("phase") == "focus" and not self._sound_active
+        )
+
     def _sync_timer_settings(self, state: TimerRenderState) -> None:
         running = state.status == "running"
         if running == self._timer_running:
@@ -967,6 +989,7 @@ class MainWindowViewMixin:
     def _render(self) -> None:
         state = self._render_timer_state()
         self._sync_timer_settings(state)
+        self._render_personalization(state)
         data_key = self._render_data_key()
         tick_fast = (
             getattr(self, "_tick_only_render", False)
@@ -978,7 +1001,6 @@ class MainWindowViewMixin:
             focus_count = completed_focus_count_for_day(self.history)
             self._cached_focus_count = focus_count
         self.timer_screen.render_clock(state, self.history, focus_count=focus_count)
-        self.timer_screen.render_end_hint(state, self._upcoming_break(state))
         self._render_network()
         if not tick_fast:
             self._render_task_selector(state.display_timer, state.active)
@@ -991,6 +1013,7 @@ class MainWindowViewMixin:
             skip_destination=self._skip_destination(state),
         )
         self._render_focus_controls(state)
+        self._render_transition(state, tick_fast)
         labels = self.timer_screen.status_labels()
         self._render_tray(state.status, state.remaining, labels)
         if not tick_fast:
@@ -1004,6 +1027,33 @@ class MainWindowViewMixin:
             )
             self._last_full_render_key = data_key
         self._render_completion_notification(state.source_timer, state.status)
+
+    def _render_transition(self, state: TimerRenderState, tick_fast: bool) -> None:
+        key = (state.source_timer.get("id"), state.status)
+        if not tick_fast or getattr(self, "_transition_key", None) != key:
+            self._transition_key = key
+            self._credited_focus = credited_focus(state.source_timer, self.history)
+            self._credit_summary = self._credit_for_task(state)
+        self.timer_screen.render_end_hint(state, self._upcoming_break(state), self._credit_summary)
+
+    def _credit_for_task(self, state: TimerRenderState) -> str:
+        if self._credited_focus is None:
+            self.timer_screen.end_hint.setToolTip("")
+            return ""
+        task_id = self._credited_focus.get("taskId")
+        title = next(
+            (task["title"] for task in self.tasks if task["id"] == task_id),
+            self.known_tasks.get(task_id, {}).get("title", ""),
+        )
+        label = self.timer_screen.end_hint
+        label.setToolTip(f"<qt>{html.escape(title)}</qt>" if title else "")
+        room = label.width() if label.isVisible() else self.clock.width()
+        short = label.fontMetrics().elidedText(title, Qt.TextElideMode.ElideRight, room)
+        action = self.primary_button.text() if state.status == "completed" else None
+        return credit_text(
+            self.strings, self._credited_focus, short, self.tasks_screen.estimate_for(task_id) if task_id else 0,
+            self.history, action,
+        )
 
     def _render_timer_state(self) -> TimerRenderState:
         source_timer = self._current_timer()
@@ -1334,7 +1384,6 @@ class MainWindowViewMixin:
         QPushButton:disabled { color: palette(window-text); border-color: palette(dark); background: palette(midlight); }
         QPushButton#primaryButton:disabled { color: palette(window-text); border-color: palette(dark); background: palette(midlight); }
         QPushButton#dangerButton:disabled { color: palette(window-text); border-color: palette(dark); background: palette(midlight); }
-        QTableWidget QPushButton[checkable="true"] { font-size: 24px; }
         QPushButton#primaryButton { min-height: 36px; font-size: 14px; }
         QPushButton#accountButton { min-width: 72px; max-width: 150px; }
         QPushButton#accountButton[authenticated="true"] { min-width: 36px; max-width: 36px; min-height: 36px; max-height: 36px; padding: 0; }

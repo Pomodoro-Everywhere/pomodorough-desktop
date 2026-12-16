@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QPushButton,
     QScrollArea,
+    QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -40,6 +41,7 @@ from .railway_palette import (
     PLATFORM,
     PLATFORM_DEEP,
     PORCELAIN,
+    TICKET,
     control_border,
     signal_accent,
 )
@@ -52,15 +54,35 @@ from .task_undo_banner import TaskUndoBanner
 _DELETE_KEYS = (Qt.Key.Key_Delete, Qt.Key.Key_Backspace)
 TITLE_COLUMN = 0
 FOCUS_COLUMN = 4
+START_COLUMN = 5
+DONE_COLUMN = 6
+_ACTION_COLUMNS = (START_COLUMN, FOCUS_COLUMN, DONE_COLUMN, 3)
+
+
+class TaskRowDelegate(QStyledItemDelegate):
+    """Show progress below the title, keeping the title alone in the editor."""
+
+    def initStyleOption(self, option, index) -> None:
+        super().initStyleOption(option, index)
+        if index.column() == TITLE_COLUMN and (progress := index.data(Qt.ItemDataRole.UserRole)):
+            option.text += "\u2028" + progress
+
+    def sizeHint(self, option, index):
+        size = super().sizeHint(option, index)
+        if index.column() == TITLE_COLUMN:
+            size.setHeight(max(size.height(), round(2.5 * option.fontMetrics.lineSpacing())))
+        return size
 
 
 class TaskFocusButton(QPushButton):
+    labels: tuple[str, str]
+
     def nextCheckState(self) -> None:
-        """Only the projected timer selection can change the check mark."""
+        """Only the projected timer selection can change this indicator."""
 
     def show_selection(self, selected: bool) -> None:
         self.setChecked(selected)
-        self.setText("✓" if selected else "◎")
+        self.setText(self.labels[int(selected)])
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,6 +133,7 @@ class TasksScreen(QFrame):
         self._pending_deletion: PendingDeletion | None = None
         self._rename_target: tuple[str, str] | None = None
         self._in_layout_refresh = False
+        self._compact_actions = False
         self._row_resize_timer = QTimer(self)
         self._row_resize_timer.setSingleShot(True)
         self._row_resize_timer.timeout.connect(self._resize_task_rows)
@@ -280,7 +303,7 @@ class TasksScreen(QFrame):
         QWidget.setTabOrder(banner.undo_button, banner.dismiss_button)
 
     def _build_table(self, layout: QVBoxLayout) -> None:
-        self.task_table = QTableWidget(0, 5)
+        self.task_table = QTableWidget(0, 7)
         self.task_table.setAccessibleName(self.strings.text("task.board_accessible"))
         # DSK-16: name every way to rename, so a screen reader announces it.
         self.task_table.setAccessibleDescription(self.strings.text("task.rename_hint"))
@@ -288,7 +311,7 @@ class TasksScreen(QFrame):
             tuple(
                 self.strings.text(f"task.column.{key}")
                 for key in ("task", "finished", "time", "action")
-            ) + (self.strings.text("phase.focus"),)
+            ) + tuple(self.strings.text(key) for key in ("phase.focus", "task.start", "task.done"))
         )
         self._configure_table_headers()
         grip = self.task_table.verticalHeader()
@@ -399,6 +422,43 @@ class TasksScreen(QFrame):
             table.horizontalScrollBar().value(),
         )
 
+    def _fit_row_actions(self) -> None:
+        table = self.task_table
+        if not table.rowCount():
+            return
+        action = table.cellWidget(0, DONE_COLUMN)
+        if action is None:
+            return
+        metrics = action.fontMetrics()
+        progress = self.strings.text("task.estimate_progress", count=10, goal=10)
+        unit = self.strings.plural("task.sessions", 10)
+        duration = self.strings.text("duration.hours_minutes", hours=2, minutes=30)
+        title_need = max(
+            table.fontMetrics().horizontalAdvance(self.strings.text("task.placeholder")),
+            table.fontMetrics().horizontalAdvance(f"{progress} {unit} · {duration}"),
+        )
+        actions = [self.strings.text(key) for key in ("task.start", "task.done", "task.delete")]
+        action_need = sum(metrics.horizontalAdvance(text) for text in actions)
+        chrome = action.sizeHint().width() - metrics.horizontalAdvance(action.text())
+        need = title_need + action_need + 3 * chrome + table.columnWidth(FOCUS_COLUMN)
+        self._compact_actions = compact = table.viewport().width() < need
+        for column in (START_COLUMN, DONE_COLUMN, 3):
+            item = table.horizontalHeaderItem(column)
+            label = "" if compact else table.cellWidget(0, column).toolTip()
+            if item.text() != label:
+                item.setText(label)
+        for row in range(table.rowCount()):
+            for column in (START_COLUMN, DONE_COLUMN, 3):
+                button = table.cellWidget(row, column)
+                if button is not None:
+                    self._fit_action(button, compact)
+
+    @staticmethod
+    def _fit_action(button: QPushButton, compact: bool) -> None:
+        label = button.property("shortLabel" if compact else "fullLabel")
+        if label and button.text() != label:
+            button.setText(label)
+
     def _resize_task_rows(self) -> None:
         if self._in_layout_refresh:
             return
@@ -408,6 +468,7 @@ class TasksScreen(QFrame):
             table = self.task_table
             scheduled = self._scheduled_scroll
             self._scheduled_scroll = None
+            self._fit_row_actions()
             scroll_at_post = self._restore_task_scroll(table, scheduled)
             self._reserve_task_row()
             self._reflow_header_text()
@@ -492,19 +553,18 @@ class TasksScreen(QFrame):
             label.setMinimumHeight(label.heightForWidth(width))
 
     def _configure_table_headers(self) -> None:
-        alignments = (
-            Qt.AlignmentFlag.AlignLeft,
-            Qt.AlignmentFlag.AlignCenter,
-            Qt.AlignmentFlag.AlignCenter,
-            Qt.AlignmentFlag.AlignCenter,
-            Qt.AlignmentFlag.AlignCenter,
-        )
-        for column, alignment in enumerate(alignments):
-            self.task_table.horizontalHeaderItem(column).setTextAlignment(alignment)
-        header = self.task_table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        header.moveSection(FOCUS_COLUMN, 1)
-        for column in (1, 2, 3, FOCUS_COLUMN):
+        table = self.task_table
+        table.setItemDelegate(TaskRowDelegate(table))
+        table.setShowGrid(False)
+        table.setWordWrap(False)
+        table.setAlternatingRowColors(True)
+        header = table.horizontalHeader()
+        header.hide()
+        for column in (1, 2):
+            table.hideColumn(column)
+        header.setSectionResizeMode(TITLE_COLUMN, QHeaderView.ResizeMode.Stretch)
+        for index, column in enumerate(_ACTION_COLUMNS, 1):
+            header.moveSection(header.visualIndex(column), index)
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
 
     def render(
@@ -519,7 +579,10 @@ class TasksScreen(QFrame):
         self._selected_task_id = selected_task_id
         self._last_render = (tasks, history, mutations_enabled)
         tasks = self._without_pending_deletion(tasks)
-        signature = (self.assignment.next_only(), self._signature(tasks, history, mutations_enabled))
+        signature = (
+            self.can_start, self.assignment.isHidden(), self.assignment.next_only(),
+            self._signature(tasks, history, mutations_enabled),
+        )
         if signature == self._render_signature:
             if selection_changed:
                 for row in range(self.task_table.rowCount()):
@@ -583,6 +646,7 @@ class TasksScreen(QFrame):
                 pinned = rows[row] in pins
                 if title:
                     self._style_pin(title, pinned)
+                    self._show_completion(row, title.text(), done)
                 collapsed = pins and not pinned and not done and not self.backlog_button.isChecked()
                 hidden = done and not self._completed_button.isChecked() or collapsed
                 if query:
@@ -632,14 +696,14 @@ class TasksScreen(QFrame):
         self._preferences.setValue("pins", sorted(pins))
         self._apply_board()
 
-    def _estimate(self, task_id: str) -> int:
+    def estimate_for(self, task_id: str) -> int:
         return self._coerce_count(self._preferences.value(f"estimates/{task_id}", 0))
 
     def _request_estimate(self, task_id: str) -> None:
         board = self.completions
         count, accepted = QInputDialog.getInt(
             self, self.strings.text("task.estimate"), self.strings.text("task.estimate_detail"),
-            self._estimate(task_id), 0,
+            self.estimate_for(task_id), 0,
         )
         if accepted and board is self.completions:
             self._preferences.setValue(f"estimates/{task_id}", count)
@@ -654,10 +718,11 @@ class TasksScreen(QFrame):
     ) -> None:
         header = self.task_table.horizontalHeader()
         self.task_table.setUpdatesEnabled(False)
-        for column in (1, 2, 3, FOCUS_COLUMN):
+        for column in _ACTION_COLUMNS:
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.Interactive)
         try:
             self._remove_replaced_actions(tasks)
+            self.task_table.setColumnHidden(START_COLUMN, not self.can_start)
             self.task_table.setRowCount(len(tasks))
             for row, task in enumerate(tasks):
                 self._render_task_row(
@@ -667,7 +732,7 @@ class TasksScreen(QFrame):
                     mutations_enabled,
                 )
         finally:
-            for column in (1, 2, 3, FOCUS_COLUMN):
+            for column in _ACTION_COLUMNS:
                 header.setSectionResizeMode(
                     column, QHeaderView.ResizeMode.ResizeToContents
                 )
@@ -679,7 +744,7 @@ class TasksScreen(QFrame):
         for row in range(self.task_table.rowCount()):
             task = tasks[row] if row < len(tasks) else None
             task_id = task.get("id") if isinstance(task, dict) else None
-            for column in (FOCUS_COLUMN, 3):
+            for column in _ACTION_COLUMNS:
                 button = self.task_table.cellWidget(row, column)
                 if button is not None and button.property("taskId") != task_id:
                     # Hiding a focused button would tab through the next rows
@@ -791,15 +856,57 @@ class TasksScreen(QFrame):
         finished = summary.get("finished", 0) if isinstance(summary, dict) else 0
         time_ms = summary.get("timeMs", 0) if isinstance(summary, dict) else 0
         self._set_text_cell(row, 0, title, None)
-        estimate = self._estimate(task_id)
+        estimate = self.estimate_for(task_id)
         progress = (self.strings.text("task.estimate_progress", count=finished, goal=estimate)
                     if estimate else str(finished))
         self._set_text_cell(row, 1, progress, Qt.AlignmentFlag.AlignCenter)
         self._set_text_cell(
             row, 2, self._format_task_time(time_ms), Qt.AlignmentFlag.AlignCenter
         )
-        self._render_focus_cell(row, task_id, title, mutations_enabled)
+        unit = self.strings.plural("task.sessions", estimate or finished)
+        detail = f"{progress} {unit} · {self._format_task_time(time_ms)}"
+        item = self.task_table.item(row, TITLE_COLUMN)
+        item.setData(Qt.ItemDataRole.UserRole, detail)
+        item.setData(Qt.ItemDataRole.AccessibleTextRole, f"{title} · {detail}")
+        self.task_table.setVerticalHeaderItem(row, QTableWidgetItem("⠿"))
+        self._render_buttons(row, task_id, title, mutations_enabled)
         self._render_delete_cell(row, task_id, title, mutations_enabled)
+
+    def _render_buttons(
+        self, row: int, task_id: str, title: str, mutations_enabled: bool
+    ) -> None:
+        def button_for(column: int, action: Callable[[str], None]) -> QPushButton:
+            button = self.task_table.cellWidget(row, column)
+            if button is None:
+                button = QPushButton()
+                if column == START_COLUMN:
+                    button.setObjectName("startTask")
+                button.setProperty("taskId", task_id)
+                button.installEventFilter(self)
+                button.clicked.connect(lambda: action(task_id))
+                self.task_table.setCellWidget(row, column, button)
+            button.setEnabled(mutations_enabled and bool(task_id))
+            return button
+
+        start = button_for(START_COLUMN, self.start_task_requested.emit)
+        start.setProperty("shortLabel", "▶")
+        start.setProperty("fullLabel", self.strings.text("task.start"))
+        start.setText(self.strings.text("task.start"))
+        start.setToolTip(start.text())
+        start.setAccessibleName(self.strings.text("task.action_name", action=start.text(), task=title))
+        self._render_focus_cell(row, task_id, title, mutations_enabled)
+        button_for(DONE_COLUMN, self._toggle_done)
+
+    def _show_completion(self, row: int, title: str, completed: bool) -> None:
+        start = self.task_table.cellWidget(row, START_COLUMN)
+        done = self.task_table.cellWidget(row, DONE_COLUMN)
+        start.setEnabled(self.can_start and done.isEnabled() and not completed)
+        action = self.strings.text("task.reopen" if completed else "task.done")
+        done.setProperty("shortLabel", "✓" if completed else "☐")
+        done.setProperty("fullLabel", ("✓ " if completed else "") + action)
+        self._fit_action(done, self._compact_actions)
+        done.setToolTip(action)
+        done.setAccessibleName(self.strings.text("task.action_name", action=action, task=title))
 
     def _render_focus_cell(
         self, row: int, task_id: str, title: str, mutations_enabled: bool
@@ -815,7 +922,16 @@ class TasksScreen(QFrame):
         button.setAccessibleName(
             self.strings.text("task.focus_accessible", title=title)
         )
-        hint = "task.next_detail" if self.assignment.next_only() else "task.retarget_hint"
+        switch = not self.can_start and not self.assignment.isHidden() and not self.assignment.next_only()
+        hint = "task.switch_detail" if switch else "task.next_detail"
+        if self.assignment.isHidden():
+            hint = "task.upcoming_hint"
+        keys = ("task.move_here", "task.current") if switch else ("task.use_next", "task.queued")
+        button.labels = tuple(self.strings.text(key) for key in keys)
+        if not self.can_start:
+            button.setAccessibleName(
+                self.strings.text("task.action_name", action=button.labels[0], task=title)
+            )
         button.setToolTip(self.strings.text(hint))
         button.setEnabled(mutations_enabled and bool(task_id))
         button.show_selection(task_id == self._selected_task_id)
@@ -856,6 +972,9 @@ class TasksScreen(QFrame):
             return
         delete = QPushButton(self.strings.text("task.delete"))
         delete.setObjectName("dangerButton")
+        delete.setProperty("shortLabel", "×")
+        delete.setProperty("fullLabel", delete.text())
+        delete.setToolTip(self.strings.text("task.delete"))
         delete.setProperty("taskId", task_id)
         delete.setAccessibleName(accessible)
         delete.setEnabled(mutations_enabled)
@@ -1091,11 +1210,12 @@ class TasksScreen(QFrame):
 
     def _focused_task_action(self) -> tuple[str | None, int, int]:
         focused = QApplication.focusWidget()
-        if isinstance(focused, TaskFocusButton):
+        if isinstance(focused, QPushButton) and focused.property("taskId"):
             task_id = focused.property("taskId")
             row = self._row_for_delete_id(task_id)
-            if row >= 0 and self.task_table.cellWidget(row, FOCUS_COLUMN) is focused:
-                return task_id, row, FOCUS_COLUMN
+            for column in _ACTION_COLUMNS:
+                if row >= 0 and self.task_table.cellWidget(row, column) is focused:
+                    return task_id, row, column
         task_id, row = self._focused_delete_id()
         return task_id, row, 3
 
@@ -1153,12 +1273,17 @@ class TasksScreen(QFrame):
         QLabel#emptyState { color: palette(text); padding: 24px; }
         QFrame#undoBanner { background: palette(base); color: palette(text); border: 2px solid @border; padding: 2px 8px; }
         QTableWidget { background: palette(base); color: palette(text); border: 2px solid @border; gridline-color: palette(alternate-base); outline: none; }
+        QTableWidget QPushButton:enabled { border-color: palette(base); background: palette(base); }
+        QTableWidget QPushButton#dangerButton:enabled { border-color: palette(base); background: palette(base); }
+        QTableWidget QPushButton#startTask:enabled { color: @platform; background: @ticket; }
+        QTableWidget QPushButton:hover, QTableWidget QPushButton:focus, QTableWidget QPushButton#startTask:focus,
+        QTableWidget QPushButton#dangerButton:focus, QTableWidget QPushButton#dangerButton:hover { border-color: @signal; }
         QTableWidget QPushButton[checkable="true"]:checked { background: @platform; color: @porcelain; }
         QTableWidget QPushButton[checkable="true"]:checked:disabled { background: palette(midlight); color: palette(window-text); border-color: palette(dark); }
         QTableWidget:focus { border-color: @signal; }
         QHeaderView::section { background: palette(button); color: palette(button-text); border: 1px solid palette(button); padding: 6px; font-weight: 800; }
         """.replace("@platform_deep", PLATFORM_DEEP).replace("@platform", PLATFORM).replace(
             "@porcelain", PORCELAIN
-        ).replace("@signal", signal_accent(QApplication.palette())).replace(
+        ).replace("@ticket", TICKET).replace("@signal", signal_accent(QApplication.palette())).replace(
             "@border", control_border(QApplication.palette())
         )

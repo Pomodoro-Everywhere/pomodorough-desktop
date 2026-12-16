@@ -25,6 +25,7 @@ class DesktopSettings(QDialog):
         self.prefs = QSettings(str(path), QSettings.Format.IniFormat)
         self.setWindowTitle(strings.text("desktop.title"))
         layout = QVBoxLayout(self)
+        self._build_personalization(layout)
         self.automatic = WrappingCheckBox(strings.text("desktop.automatic"))
         layout.addWidget(self.automatic)
         self.choices: dict[str, ElidingComboBox] = {}
@@ -46,6 +47,21 @@ class DesktopSettings(QDialog):
         self._load()
         self._register()
 
+    def _build_personalization(self, layout: QVBoxLayout) -> None:
+        scope = QLabel(self.strings.text("desktop.scope"))
+        scope.setWordWrap(True)
+        layout.addWidget(scope)
+        self.theme = ElidingComboBox()
+        label = QLabel(self.strings.text("desktop.theme"))
+        label.setBuddy(self.theme)
+        self.theme.setAccessibleName(label.text())
+        self.theme.addItem(self.strings.text("desktop.alpine"))
+        self.theme.addItem(self.strings.text("desktop.dusk"))
+        layout.addWidget(label)
+        layout.addWidget(self.theme)
+        self.ambient = WrappingCheckBox(self.strings.text("desktop.rain"))
+        layout.addWidget(self.ambient)
+
     def _choice(self, name: str) -> ElidingComboBox:
         combo = ElidingComboBox()
         combo.setAccessibleName(self.strings.text(name))
@@ -56,6 +72,10 @@ class DesktopSettings(QDialog):
         return combo
 
     def _load(self) -> None:
+        self.dusk = self.prefs.value("dusk", False, type=bool)
+        self.rain = self.prefs.value("rain", False, type=bool)
+        self.theme.setCurrentIndex(int(self.dusk))
+        self.ambient.setChecked(self.rain)
         self.auto_show = self.prefs.value("automatic", False, type=bool)
         self.automatic.setChecked(self.auto_show)
         for name, combo in self.choices.items():
@@ -102,8 +122,12 @@ class DesktopSettings(QDialog):
         if self.backend is not None:
             for name, combo in self.choices.items():
                 self.prefs.setValue(name, combo.currentIndex())
+        self.prefs.setValue("dusk", self.theme.currentIndex() == 1)
+        self.prefs.setValue("rain", self.ambient.isChecked())
         self.prefs.sync()
         if self.prefs.status() != QSettings.Status.NoError:
             self.status.setText(self.strings.text("desktop.save_failed"))
             return
+        self.dusk = self.theme.currentIndex() == 1
+        self.rain = self.ambient.isChecked()
         self.accept()

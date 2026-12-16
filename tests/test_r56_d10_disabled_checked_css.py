@@ -37,6 +37,7 @@ from pomodorough.railway_palette import (
     PLATFORM,
     PLATFORM_DEEP,
     SIGNAL,
+    SKY,
     STEEL,
     TEXT_CONTRAST,
     TICKET,
@@ -243,7 +244,7 @@ def test_task_focus_button_checked_disabled_renders_disabled(
             screen.render(tasks, [], mutations_enabled=False, selected_task_id="task-1")
             _process(app, 12)
             assert checked_btn.isChecked() and not checked_btn.isEnabled()
-            assert checked_btn.text() == "✓" and unchecked_btn.text() == "◎"
+            assert checked_btn.text() == "Next" and unchecked_btn.text() == "Use next"
 
             disabled_img = _grab(app, host)
             dis_surface, dis_glyph, _ = _surface_and_glyph(
@@ -379,7 +380,7 @@ def test_header_and_brand_disabled_buttons_render_muted_with_contrast(
             for key, expected_bg in (
                 ("nav", QColor(PLATFORM_DEEP)),
                 ("settings", QColor(PLATFORM_DEEP)),
-                ("account", QColor(PLATFORM)),
+                ("account", QColor(SKY if theme == "light" else PLATFORM)),
             ):
                 surface, glyph, _ = _surface_and_glyph(host, disabled_img, buttons[key])
                 assert surface == expected_bg

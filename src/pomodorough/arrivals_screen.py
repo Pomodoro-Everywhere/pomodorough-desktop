@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from PySide6.QtCore import QDateTime, QEvent, QLocale, QObject, QPoint, QRect, QSize, Qt, Signal
@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 
 from .arrival_minutes_wording import arrival_minutes
 from .core import TERMINAL_STATUSES, _local_tz_signature
-from .history_timetable import HistoryTimetable
+from .history_timetable import HistoryTimetable, Session, focus_totals
 from .wrapping_push_button import WrappingPushButton
 from .localization import Strings
 from .railway_palette import (
@@ -595,7 +595,7 @@ class ArrivalsScreen(QFrame):
         )
         if show_hint != (not self.sync_hint.isHidden()):
             self.sync_hint.setVisible(show_hint)
-        signature = self._signature(retained, known_tasks)
+        signature = (date.today(), self._signature(retained, known_tasks))
         if signature == self._render_signature:
             return
         self._render_signature = signature
@@ -692,6 +692,12 @@ class ArrivalsScreen(QFrame):
         # instead of reading "N of N".
         count = len(retained)
         self.history_count.setText(self.strings.plural("arrivals.total", count))
+        finished, minutes = focus_totals(Session.retained(retained), date.today())
+        scope = self.strings.text("arrivals.scope")
+        self.history_count.setToolTip(scope)
+        self.history_count.setAccessibleDescription(scope)
+        today = self.strings.plural("history.today", finished, minutes=minutes)
+        self.history_scope.setText(today if retained else scope)
         self.history_list.setAccessibleDescription(
             self.strings.plural("arrivals.total_description", count)
         )

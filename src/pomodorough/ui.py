@@ -31,6 +31,7 @@ from .network import CloudService
 from .railway_palette import STEEL, TRACK
 from .sentry_monitoring import set_sync_mode
 from .shown_failure_report import report_shown_failure
+from .ambient_sound import AmbientSound
 from .sound import CompletionSound
 from .storage import Store
 from .task_failure_notice import ask_to_retry, describe_task_failure
@@ -116,6 +117,7 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
         self._sound_active = False
         self._alert_timer_identity: tuple[object, object, object] | None = None
         self.completion_sound = CompletionSound()
+        self.ambience = AmbientSound(lambda: self.notice.emit(self.strings.text("desktop.no_audio")))
         self.sound_timer = QTimer(self)
         self.sound_timer.setInterval(1_200)
         self.sound_timer.timeout.connect(self.completion_sound.play)
@@ -388,6 +390,7 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
         if self._sound_active and self._alert_timer_identity == identity:
             return
         self._alert_timer_identity = identity
+        self.ambience.set_running(False)
         self.completion_sound.play()
         self._sound_active = True
         self.sound_timer.start()
@@ -422,6 +425,7 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
             self._owned_controller("timer").retry_withdrawn_task_delete_clear()
         )
         self._closed = True
+        self.ambience.close()
         self.desktop_settings.release()
         self._mini.close()
         self.tick_timer.stop()

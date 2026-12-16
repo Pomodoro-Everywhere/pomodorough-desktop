@@ -162,6 +162,7 @@ class TimerScreen(QWidget):
         )
         self.active_task_context.setWordWrap(True)
         self.end_hint = QLabel()
+        self.end_hint.setTextFormat(Qt.TextFormat.PlainText)
         self.end_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.end_hint.setWordWrap(True)
         self.end_hint.hide()
@@ -202,9 +203,6 @@ class TimerScreen(QWidget):
         secondary_layout.addWidget(self.skip_button)
         secondary_layout.addWidget(self.stop_sound_button)
         column_layout.addLayout(secondary_layout)
-        # Wrapped onboarding and progress text must not push Skip below the
-        # viewport when Settings shares the page at large font sizes.
-        column_layout.addWidget(self.progress_hint)
         column_layout.addWidget(self.first_focus)
         # B1: the column scrolls so the primary action keeps its height.
         self.controls_scroll = TimerControlsScroll(
@@ -214,9 +212,9 @@ class TimerScreen(QWidget):
             self.stop_sound_button,
         )
         self.controls_scroll.column_hints_changed.connect(self._bound_controls_width)
-        self.actions_layout.addStretch(1)
-        self.actions_layout.addWidget(self.controls_scroll)
-        self.actions_layout.addStretch(1)
+        # Use the same capped share of the window when immersive mode hides
+        # the picker. Its size hint must not decide the width of Pause.
+        self.actions_layout.addWidget(self.controls_scroll, 1)
         self.controls_layout.addLayout(self.actions_layout)
 
     def _build_focus_guidance(self, layout: QBoxLayout) -> None:
@@ -230,14 +228,13 @@ class TimerScreen(QWidget):
         layout.addWidget(self.primary_button)
         layout.addWidget(self.change_task)
         layout.addWidget(self.continue_task)
-        self.progress_hint = QLabel()
         self._first_focus = False
         self.first_focus = QLabel(self.strings.text("timer.first"))
         self.finish_hint = QLabel(self.strings.text("timer.finish_detail"))
         for button in (self.finish_button, self.cancel_button):
             button.setToolTip(self.finish_hint.text())
             button.setAccessibleDescription(self.finish_hint.text())
-        for hint in (self.progress_hint, self.first_focus, self.finish_hint):
+        for hint in (self.first_focus, self.finish_hint):
             hint.setWordWrap(True)
             hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
             hint.hide()
@@ -467,6 +464,8 @@ class TimerScreen(QWidget):
         self._build_pattern_heading()
         self._build_phase_buttons()
         self._build_duration_controls(settings)
+        self.preset_button = WrappingPushButton(self.strings.text("preset.title"))
+        self.right_layout.addWidget(self.preset_button)
         self._build_auto_break_controls(settings)
         self._build_alert_notice()
         self.desktop_settings_button = WrappingPushButton(self.strings.text("desktop.title"))
@@ -728,10 +727,12 @@ class TimerScreen(QWidget):
         if layout is not None:
             for index in range(layout.count()):
                 widget = layout.itemAt(index).widget()
-                if widget is not None and widget is not self.desktop_settings_button:
+                if widget is not None and widget not in (self.desktop_settings_button, self.preset_button):
                     needs.append(widget.minimumSizeHint().width())
         # Wrap the desktop action within the other controls' measured width.
         action = self.desktop_settings_button
+        self.preset_button.set_width_budget(max(needs))
+        needs.append(self.preset_button.minimumSizeHint().width())
         action.set_width_budget(max(needs))
         return max(*needs, action.minimumSizeHint().width())
 
@@ -874,10 +875,18 @@ class TimerScreen(QWidget):
             now_ms,
         )
 
-    def render_end_hint(self, state: TimerRenderState, destination: str | None) -> None:
+    def render_end_hint(
+        self, state: TimerRenderState, destination: str | None, summary: str = ""
+    ) -> None:
+        end = self._end_time(state, destination)
+        hint = "\n".join(line for line in (summary, end) if line)
+        if self.end_hint.text() != hint:
+            self.end_hint.setText(hint)
+        self.end_hint.setVisible(bool(hint))
+
+    def _end_time(self, state: TimerRenderState, destination: str | None) -> str:
         if state.status != "running" or state.remaining <= 0 or state.now_ms is None:
-            self.end_hint.hide()
-            return
+            return ""
         now = QDateTime.fromMSecsSinceEpoch(state.now_ms)
         end = now.addMSecs(state.remaining)
         time = QLocale.system().toString(end.time(), QLocale.FormatType.ShortFormat)
@@ -886,9 +895,7 @@ class TimerScreen(QWidget):
             hint = self.strings.text("timer.ends_at_next", time=time, phase=phase)
         else:
             hint = self.strings.text("timer.ends_at", time=time)
-        if self.end_hint.text() != hint:
-            self.end_hint.setText(hint)
-        self.end_hint.show()
+        return hint
 
     def render_clock(
         self,
@@ -905,7 +912,6 @@ class TimerScreen(QWidget):
             else focus_count
         )
         progress = long_break_progress(completed)
-        self.progress_hint.setText(self.strings.plural("timer.until_break", 4 - progress % 4))
         self._first_focus = not history and state.status == "idle" and state.display_timer["phase"] == "focus"
         self.clock.set_state(
             format_remaining(state.remaining),
@@ -961,6 +967,7 @@ class TimerScreen(QWidget):
         for phase, button in self.phase_buttons.items():
             button.setChecked(phase == selected_phase)
             button.setEnabled(mutations_enabled)
+        self.preset_button.setEnabled(mutations_enabled)
         self.auto_breaks.setEnabled(mutations_enabled)
         self.pattern_scope.setText(
             self.strings.text("pattern.next_scope") if state.active else ""
@@ -968,9 +975,8 @@ class TimerScreen(QWidget):
 
     def _render_guidance(self, state: TimerRenderState, sound_active: bool) -> None:
         # Keep Stop sound and the primary action reachable when space is tight.
-        # The clock and action descriptions still carry these cues.
+        # The action descriptions still carry the finish guidance.
         room = not sound_active and not self.clock.compact_readout
-        self.progress_hint.setVisible(room and bool(self.progress_hint.text()))
         self.first_focus.setVisible(room and self._first_focus and state.status == "idle")
         self.finish_hint.setVisible(room and state.active and state.display_timer["phase"] == "focus")
 

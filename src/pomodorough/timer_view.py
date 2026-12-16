@@ -154,7 +154,9 @@ class _ClockRenderer:
         progress: float,
         tick_count: int = 25,
         dots: int = 0,
+        dusk: bool = False,
     ) -> None:
+        self.dusk = dusk
         self.painter = painter
         self.geometry = geometry
         self.time_text = time_text
@@ -263,7 +265,8 @@ class _ClockRenderer:
     def _daylight_visibility(self, progress: float) -> float:
         if self.phase_id != "focus":
             return 1.0
-        return min(1.0, max(0.0, (0.88 - progress) / 0.16))
+        daylight = min(1.0, max(0.0, (0.88 - progress) / 0.16))
+        return daylight * 0.24 if self.dusk else daylight
 
     def _paint_phase(self) -> None:
         dial = self.geometry.dial
@@ -457,10 +460,7 @@ class _ClockRenderer:
         self.painter.setFont(font)
         self._paint_text_halo(board, self.time_text)
         self.painter.setPen(self._ink(TICKET))
-        self.painter.save()
-        self.painter.setOpacity(getattr(device, "digit_opacity", 1.0))
         self.painter.drawText(board, Qt.AlignmentFlag.AlignCenter, self.time_text)
-        self.painter.restore()
 
     def _paint_labels(self, board: QRectF | None = None) -> None:
         board = self._display_board() if board is None else board
@@ -539,12 +539,12 @@ class ClockWidget(QWidget):
     def __init__(self, strings: Strings | None = None) -> None:
         super().__init__()
         self.strings = strings or Strings()
+        self.dusk = False
         self.phase_id = "focus"
         self.time_text = "25:00"
         self.phase_text = self.strings.text("phase.focus").upper()
         self.status_text = self.strings.text("status.rail.idle")
         self.immersive = False
-        self.digit_opacity = 1.0
         self.sunrise = 0.0
         self._light = QVariantAnimation(self)
         self._light.setDuration(1500)
@@ -552,11 +552,6 @@ class ClockWidget(QWidget):
         self._light.setKeyValueAt(0.35, 1.0)
         self._light.setEndValue(0.0)
         self._light.valueChanged.connect(self._sunrise_frame)
-        self._digit = QVariantAnimation(self)
-        self._digit.setDuration(175)
-        self._digit.setStartValue(0.88)
-        self._digit.setEndValue(1.0)
-        self._digit.valueChanged.connect(self._digit_frame)
         self.progress = 0.0
         self.tick_count = 25
         self.dots = 0
@@ -668,19 +663,13 @@ class ClockWidget(QWidget):
             )
         )
 
-    def _digit_frame(self, value: float) -> None:
-        self.digit_opacity = value
-        self.update()
-
     def _sunrise_frame(self, value: float) -> None:
         self.sunrise = value
         self.update()
 
-    def _animate_change(self, text: str, dots: int) -> None:
+    def _animate_completion(self, dots: int) -> None:
         if not self.isVisible() or not self.style().styleHint(QStyle.StyleHint.SH_Widget_Animate):
             return
-        if text != self.time_text and self.immersive:
-            self._digit.start()
         if self._visual_state_key and self.dots != dots and (dots > self.dots or self.dots == 3):
             self._light.start()
 
@@ -696,7 +685,7 @@ class ClockWidget(QWidget):
         phase_id: str = "focus",
         ended: bool = False,
     ) -> None:
-        self._animate_change(time_text, dots)
+        self._animate_completion(dots)
         digits_changed = len(time_text) != len(self.time_text)
         self.time_text = time_text
         self.phase_id = phase_id
@@ -779,4 +768,5 @@ class ClockWidget(QWidget):
             progress=self.progress,
             tick_count=self.tick_count,
             dots=self.dots,
+            dusk=self.dusk,
         ).paint(background=background)
