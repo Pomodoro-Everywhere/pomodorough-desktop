@@ -4,7 +4,7 @@ import math
 from dataclasses import dataclass
 from typing import Any
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, QSizeF, Qt, QVariantAnimation
+from PySide6.QtCore import QEasingCurve, QEvent, QPointF, QRectF, QSize, QSizeF, Qt, QVariantAnimation
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -132,6 +132,13 @@ def ceiling_minutes(planned_ms: int | None) -> int:
     return max(1, (max(1, value) + 59_999) // 60_000)
 
 
+@dataclass(frozen=True)
+class _SkyHandoff:
+    previous_phase: str
+    previous_progress: float
+    fraction: float
+
+
 class _ClockRenderer:
     def __init__(
         self,
@@ -152,6 +159,8 @@ class _ClockRenderer:
         self.geometry = geometry
         self.time_text = time_text
         self.phase_id = phase_id
+        self.daylight_ink = phase_id == "focus"
+        self.twilight = 0.0
         self.phase_text = phase_text
         self.status_text = status_text
         self.progress = progress
@@ -169,14 +178,17 @@ class _ClockRenderer:
             board.translate(0, -self.geometry.radius * 0.08)
         return board
 
-    def paint(self, *, background: QPixmap | None = None) -> None:
+    def paint(self, *, background: QPixmap | None = None, handoff: _SkyHandoff | None = None) -> None:
         if not self._has_drawable_size():
             return
-        if background is not None:
+        if handoff and background is not None:
+            self._paint_handoff(background, handoff)
+        elif background is not None:
             self.painter.drawPixmap(0, 0, background)
+            self._paint_phase()
         else:
             self.paint_static_background()
-        self._paint_phase()
+            self._paint_phase()
         self._paint_sunrise()
         self._paint_ticks()
         self._paint_progress()
@@ -185,22 +197,42 @@ class _ClockRenderer:
         self._paint_labels(board)
         self._paint_dots()
 
+    def _paint_handoff(self, background: QPixmap, handoff: _SkyHandoff) -> None:
+        outgoing = _ClockRenderer(
+            self.painter, self.geometry, time_text="", phase_text="", status_text="",
+            phase_id=handoff.previous_phase, progress=handoff.previous_progress, dusk=self.dusk,
+        )
+        outgoing.paint_static_background()
+        self.painter.save()
+        self.painter.setOpacity(handoff.fraction)
+        self.painter.drawPixmap(0, 0, background)
+        self.painter.restore()
+        outgoing._paint_phase(1 - handoff.fraction, handoff.previous_progress)
+        self._paint_phase(handoff.fraction)
+        # A continuous ink blend would disappear against the sky at twilight.
+        self.twilight = 1 - abs(2 * handoff.fraction - 1)
+        if handoff.fraction < 0.5:
+            self.daylight_ink = outgoing.daylight_ink
+
     def paint_static_background(self) -> None:
         if not self._has_drawable_size():
             return
         self._paint_face()
 
     def _ink(self, night: str) -> QColor:
-        return QColor(PLATFORM_DEEP if self.phase_id == "focus" else night)
+        return QColor(PLATFORM_DEEP if self.daylight_ink else night)
 
     def _paint_dots(self) -> None:
         radius = self.geometry.radius
         center = self.geometry.center
         dot_radius = radius * 0.019
-        self.painter.setPen(QPen(self._ink(TICKET), radius * 0.007))
+        ink = self._ink(TICKET)
+        if self.twilight and not self.daylight_ink:
+            ink = _blend_rgba(ink, QColor("white"), self.twilight)
+        self.painter.setPen(QPen(ink, radius * 0.007))
         for index in range(4):
             x = center.x() + (index - 1.5) * radius * 0.1
-            self.painter.setBrush(self._ink(TICKET) if index < self.dots else Qt.BrushStyle.NoBrush)
+            self.painter.setBrush(ink if index < self.dots else Qt.BrushStyle.NoBrush)
             self.painter.drawEllipse(QPointF(x, center.y() + radius * (0.39 if self.status_text else 0.34)), dot_radius, dot_radius)
 
     def _paint_face(self) -> None:
@@ -232,7 +264,7 @@ class _ClockRenderer:
     def _light(self) -> QColor:
         return QColor({"short_break": "#a8e7d7", "long_break": TICKET}.get(self.phase_id, "#fff6b0"))
 
-    def _paint_stars(self, night: float, x_light: float, y_light: float) -> None:
+    def _paint_stars(self, night: float, x_light: float, y_light: float, visibility: float) -> None:
         painter = self.painter
         painter.save()
         painter.setBrush(QColor(PORCELAIN))
@@ -242,7 +274,7 @@ class _ClockRenderer:
         ):
             distance = math.hypot(x_light - x, y_light - y)
             clearance = max(0.0, min(1.0, (distance - 7) / 6))
-            painter.setOpacity(clearance * night ** (0.5 / radius) * 0.9)
+            painter.setOpacity(visibility * clearance * night ** (0.5 / radius) * 0.9)
             painter.drawEllipse(QPointF(x, y), radius, radius)
         painter.restore()
 
@@ -253,10 +285,11 @@ class _ClockRenderer:
         )
         return min(1.0, max(0.0, self.progress)) if self.status_text and moving else 0.5
 
-    def _paint_phase(self) -> None:
+    def _paint_phase(self, visibility: float = 1.0, progress: float | None = None) -> None:
         dial = self.geometry.dial
         painter = self.painter
-        progress = self._effective_progress()
+        if progress is None:
+            progress = self._effective_progress()
         position = progress * 2 - 1
         x, y = 50 + 16 * position, 16 + 4 * position ** 2
         focus = self.phase_id == "focus"
@@ -269,16 +302,20 @@ class _ClockRenderer:
         painter.scale(dial.width() / 100, dial.height() / 100)
         painter.setPen(Qt.PenStyle.NoPen)
         if focus:
-            self._paint_clouds()
+            self._paint_clouds(visibility)
         else:
-            self._paint_stars(night, x, y)
-        painter.translate(x, y)
+            self._paint_stars(night, x, y, visibility)
+        # Each light dips out of view before the other rises. The sky keeps blending.
+        light = max(0.0, 2 * visibility - 1)
+        painter.setOpacity(light)
+        painter.translate(x, y + 8 * (1 - light))
+        painter.scale(0.68 + 0.32 * light, 0.68 + 0.32 * light)
         self._paint_glow(30, 0.28 + 0.32 * progress if focus else 0.22 + 0.14 * night)
         self._paint_glow(13, 0.38)
         self._paint_symbol()
         painter.restore()
 
-    def _paint_clouds(self) -> None:
+    def _paint_clouds(self, visibility: float) -> None:
         painter = self.painter
         painter.save()
         painter.setBrush(QColor("white"))
@@ -286,13 +323,13 @@ class _ClockRenderer:
         west.quadTo(8, 26, 13, 26)
         west.cubicTo(14, 20, 22, 20, 23, 26)
         west.quadTo(28, 25, 30, 29)
-        painter.setOpacity(0.85)
+        painter.setOpacity(0.85 * visibility)
         painter.drawPath(west)
         east = QPainterPath(QPointF(72, 33))
         east.quadTo(74, 29, 78, 30)
         east.cubicTo(80, 22, 89, 24, 90, 30)
         east.quadTo(95, 29, 97, 33)
-        painter.setOpacity(0.70)
+        painter.setOpacity(0.70 * visibility)
         painter.drawPath(east)
         painter.restore()
 
@@ -355,7 +392,7 @@ class _ClockRenderer:
     def _paint_ticks(self) -> None:
         radius = self.geometry.radius
         stroke = self.geometry.side * 0.004
-        focus = self.phase_id == "focus"
+        focus = self.daylight_ink
         self.painter.save()
         self.painter.translate(self.geometry.center)
         step_deg = 360.0 / self.tick_count
@@ -402,14 +439,16 @@ class _ClockRenderer:
         if not light:
             return
         radius = self.geometry.radius
-        center = self.geometry.center + QPointF(0, radius * 0.52)
-        fill = QRadialGradient(center, radius * 0.45)
+        # Keep the warm horizon below the cycle dots, even at peak brightness.
+        fill = QRadialGradient(QPointF(), 1)
         fill.setColorAt(0, QColor(255, 229, 157, round(210 * light)))
         fill.setColorAt(1, QColor(255, 150, 65, 0))
         self.painter.save()
+        self.painter.translate(self.geometry.center + QPointF(0, radius * 0.65))
+        self.painter.scale(radius * 0.60, radius * 0.23)
         self.painter.setPen(Qt.PenStyle.NoPen)
         self.painter.setBrush(fill)
-        self.painter.drawEllipse(center, radius * 0.45, radius * 0.45)
+        self.painter.drawEllipse(QPointF(), 1, 1)
         self.painter.restore()
 
     def _paint_display(self, board: QRectF | None = None) -> None:
@@ -460,11 +499,11 @@ class _ClockRenderer:
         painter = self.painter
         painter.translate(rect.center())
         rx = min(width / 2 + height * 0.38, self.geometry.radius * 0.945)
-        painter.scale(rx, height * 0.75)
+        painter.scale(rx * (1 + 0.12 * self.twilight), height * (0.75 + 0.15 * self.twilight))
         glow = QColor("#eef9ff")
         halo = QRadialGradient(QPointF(), 1)
         for position, weight in ((0.0, 0.52), (0.55, 0.45), (0.8, 0.23), (1.0, 0.0)):
-            glow.setAlphaF(weight)
+            glow.setAlphaF(weight * (1 + 0.25 * self.twilight))
             halo.setColorAt(position, glow)
         painter.setBrush(halo)
         painter.drawEllipse(QPointF(), 1, 1)
@@ -475,11 +514,12 @@ class _ClockRenderer:
         core.moveCenter(rect.center())
         # Concentric soft pill layers keep outer glyph corners over mountain snow
         # at >= 4.5:1 across wider/taller OS fonts without touching outer ticks.
-        steps = 12
+        # At twilight the sky is still bright enough to reveal individual layers.
+        steps = 36 if self.twilight else 12
         max_pad_x = min(height * 0.34, max(0.0, self.geometry.radius * 0.935 - width / 2))
         max_pad_y = height * 0.42
         glow = QColor(PLATFORM_DEEP)
-        glow.setAlphaF(0.092)
+        glow.setAlphaF(1 - (1 - 0.092) ** (12 / steps))
         painter.setBrush(glow)
         for step in range(steps):
             frac = 1.0 - step / (steps - 1)
@@ -501,7 +541,7 @@ class _ClockRenderer:
             return
         painter.save()
         painter.setPen(Qt.PenStyle.NoPen)
-        if self.phase_id == "focus":
+        if self.daylight_ink:
             self._paint_focus_halo(rect, width, height)
         else:
             self._paint_break_halo(rect, width, height)
@@ -525,6 +565,13 @@ class ClockWidget(QWidget):
         self._light.setKeyValueAt(0.35, 1.0)
         self._light.setEndValue(0.0)
         self._light.valueChanged.connect(self._sunrise_frame)
+        self._previous_sky = ("focus", 0.5)
+        self._sky_fade = QVariantAnimation(self)
+        self._sky_fade.setDuration(1200)
+        self._sky_fade.setStartValue(0.0)
+        self._sky_fade.setEndValue(1.0)
+        self._sky_fade.setEasingCurve(QEasingCurve.Type.InOutSine)
+        self._sky_fade.valueChanged.connect(lambda _: self.update())
         self.progress = 0.0
         self.tick_count = 25
         self.dots = 0
@@ -558,6 +605,7 @@ class ClockWidget(QWidget):
         if compact == self._compact_readout:
             return
         self._compact_readout = compact
+        self._stop_dial_motion()
         grow = QSizePolicy.Policy.Preferred if compact else QSizePolicy.Policy.Expanding
         self.setMinimumSize(QSize(0, 0) if compact else self.round_minimum())
         self.setSizePolicy(grow, grow)
@@ -595,6 +643,8 @@ class ClockWidget(QWidget):
             QEvent.Type.StyleChange,
         ):
             self._natural_size_cache = None
+            if not self._can_animate_dial():
+                self._stop_dial_motion()
             # The readout's size follows the font.
             self.updateGeometry()
 
@@ -640,11 +690,34 @@ class ClockWidget(QWidget):
         self.sunrise = value
         self.update()
 
-    def _animate_completion(self, dots: int) -> None:
-        if not self.isVisible() or not self.style().styleHint(QStyle.StyleHint.SH_Widget_Animate):
+    def _can_animate_dial(self) -> bool:
+        return (
+            not self._compact_readout and self.isVisible()
+            and bool(self.style().styleHint(QStyle.StyleHint.SH_Widget_Animate))
+        )
+
+    def _stop_dial_motion(self) -> None:
+        self._sky_fade.stop()
+        self._light.stop()
+        self.sunrise = 0.0
+
+    def _animate_dial(self, phase_id: str, dots: int) -> None:
+        if self._visual_state_key is None or not self._can_animate_dial():
+            self._stop_dial_motion()
             return
-        if self._visual_state_key and self.dots != dots and (dots > self.dots or self.dots == 3):
+        if self.dots != dots and (dots > self.dots or self.dots == 3):
             self._light.start()
+        if (phase_id == "focus") != (self.phase_id == "focus"):
+            self._change_sky()
+
+    def _change_sky(self) -> None:
+        start = 0
+        if self._sky_fade.state() == QVariantAnimation.State.Running:
+            start = self._sky_fade.duration() - self._sky_fade.currentTime()
+            self._sky_fade.stop()
+        self._previous_sky = (self.phase_id, self.progress if self._visible_status() else 0.5)
+        self._sky_fade.start()
+        self._sky_fade.setCurrentTime(start)
 
     def set_state(
         self,
@@ -658,7 +731,7 @@ class ClockWidget(QWidget):
         phase_id: str = "focus",
         ended: bool = False,
     ) -> None:
-        self._animate_completion(dots)
+        self._animate_dial(phase_id, dots)
         digits_changed = len(time_text) != len(self.time_text)
         self.time_text = time_text
         self.phase_id = phase_id
@@ -732,6 +805,9 @@ class ClockWidget(QWidget):
     def _paint_round_dial(self, painter: QPainter) -> None:
         geometry = _ClockGeometry.for_widget(self)
         background = self._dial_background_pixmap(geometry)
+        handoff = None
+        if self._sky_fade.state() == QVariantAnimation.State.Running:
+            handoff = _SkyHandoff(*self._previous_sky, self._sky_fade.currentValue())
         _ClockRenderer(
             painter,
             geometry,
@@ -743,4 +819,4 @@ class ClockWidget(QWidget):
             tick_count=self.tick_count,
             dots=self.dots,
             dusk=self.dusk,
-        ).paint(background=background)
+        ).paint(background=background, handoff=handoff)

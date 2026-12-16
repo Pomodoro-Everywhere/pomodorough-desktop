@@ -4,10 +4,11 @@ from unittest.mock import patch
 
 import pytest
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QFont, QImage, QPainter
+from PySide6.QtGui import QFont, QImage, QPainter, QPixmap
+from PySide6.QtWidgets import QProxyStyle, QStyle
 
 from pomodorough.railway_palette import TEXT_CONTRAST, contrast_ratio
-from pomodorough.timer_view import _ClockGeometry, _ClockRenderer
+from pomodorough.timer_view import ClockWidget, _ClockGeometry, _ClockRenderer, _SkyHandoff
 
 
 class ContrastPainter(QPainter):
@@ -43,8 +44,13 @@ class ContrastPainter(QPainter):
         super().drawText(rect, flags, text)
 
 
-def _paint_and_measure(phase: str, progress: float | None, font_family: str | None = None) -> dict:
+def _paint_and_measure(
+    phase: str, progress: float | None, font_family: str | None = None, *,
+    handoff: _SkyHandoff | None = None, dusk: bool = False,
+) -> dict:
     canvas = QImage(320, 320, QImage.Format.Format_RGB32)
+    if handoff and handoff.previous_phase == "focus":
+        canvas.sunrise = 1.0
     geometry = _ClockGeometry(320, QRectF(0, 0, 320, 320), QPointF(160, 160), 160)
     painter = ContrastPainter(canvas)
     if font_family is not None:
@@ -54,10 +60,19 @@ def _paint_and_measure(phase: str, progress: float | None, font_family: str | No
     try:
         renderer = _ClockRenderer(
             painter, geometry, time_text="100:00", phase_text=phase, phase_id=phase,
-            status_text=status, progress=effective_progress, dots=4,
+            status_text=status, progress=effective_progress, dots=4, dusk=dusk,
         )
+        background = None
+        if handoff is not None:
+            background = QPixmap(canvas.size())
+            background.fill(Qt.GlobalColor.transparent)
+            with QPainter(background) as painter_bg:
+                _ClockRenderer(
+                    painter_bg, geometry, time_text="", phase_text="", phase_id=phase,
+                    status_text="", progress=effective_progress, dusk=dusk,
+                ).paint_static_background()
         with patch.object(renderer, "_effective_progress", return_value=effective_progress):
-            renderer.paint()
+            renderer.paint(background=background, handoff=handoff)
     finally:
         painter.end()
     assert len(painter.ratios) == (7 if status else 6)
@@ -77,3 +92,81 @@ def test_dial_labels_contrast_through_sunset_and_breaks(phase, progress):
 def test_dial_labels_contrast_across_fallback_font_families(font_family, phase, progress):
     ratios = _paint_and_measure(phase, progress, font_family=font_family)
     assert min(ratios.values()) >= TEXT_CONTRAST, (font_family, phase, progress, ratios)
+
+
+@pytest.mark.parametrize("dusk", [False, True])
+@pytest.mark.parametrize("rest", ["short_break", "long_break"])
+@pytest.mark.parametrize("fraction", [0, 0.25, 0.49, 0.50, 0.51, 0.75, 1])
+def test_sky_transition_keeps_clock_and_dots_legible(rest, fraction, dusk):
+    for previous, phase in [("focus", rest), (rest, "focus")]:
+        handoff = _SkyHandoff(previous, 1.0, fraction)
+        for progress in (0.0, None):
+            ratios = _paint_and_measure(phase, progress, handoff=handoff, dusk=dusk)
+            assert min(ratios.values()) >= TEXT_CONTRAST, (phase, progress, ratios)
+
+
+class MotionStyle(QProxyStyle):
+    def __init__(self, widget, enabled):
+        super().__init__()
+        self.setParent(widget)
+        self.enabled = enabled
+
+    def styleHint(self, hint, option=None, widget=None, returnData=None):
+        if hint == QStyle.StyleHint.SH_Widget_Animate:
+            return int(self.enabled)
+        return super().styleHint(hint, option, widget, returnData)
+
+
+def show_phase(clock, phase, progress=0):
+    clock.set_state("05:00", phase, "RUNNING", progress, phase_id=phase)
+
+
+def test_compact_and_hidden_clocks_skip_both_completion_effects():
+    clock = ClockWidget()
+    clock.setStyle(MotionStyle(clock, True))
+    try:
+        show_phase(clock, "focus", 1)
+        clock.set_state("05:00", "Break", "Ready", 0, phase_id="short_break", dots=1)
+        for effect in (clock._sky_fade, clock._light):
+            assert effect.state() == effect.State.Stopped
+        show_phase(clock, "focus")
+        clock.show()
+        clock.set_state("05:00", "Break", "Ready", 0, phase_id="short_break", dots=1)
+        for effect in (clock._sky_fade, clock._light):
+            assert effect.state() == effect.State.Running
+        clock.set_compact_readout(True)
+        show_phase(clock, "focus")
+        for effect in (clock._sky_fade, clock._light):
+            assert effect.state() == effect.State.Stopped
+    finally:
+        clock.close()
+
+
+@pytest.mark.parametrize("rest", ["short_break", "long_break"])
+def test_sky_only_moves_on_handoff_and_can_reverse_mid_fade(rest):
+    clock = ClockWidget()
+    clock.setStyle(MotionStyle(clock, True))
+    clock.resize(360, 360)
+    clock.show()
+    try:
+        fade = clock._sky_fade
+        show_phase(clock, "focus", 1)
+        assert fade.state() == fade.State.Stopped
+        show_phase(clock, rest)
+        assert fade.state() == fade.State.Running
+        fade.setCurrentTime(fade.duration() // 3)
+        first = clock.grab().toImage()
+        show_phase(clock, rest, 0.1)
+        assert fade.currentTime() == fade.duration() // 3
+        show_phase(clock, "focus")
+        assert fade.currentTime() == 2 * fade.duration() // 3
+        fade.setCurrentTime(fade.duration())
+        assert fade.state() == fade.State.Stopped
+        assert clock.grab().toImage() != first
+        show_phase(clock, rest)
+        clock.setStyle(MotionStyle(clock, False))
+        assert fade.state() == fade.State.Stopped
+        show_phase(clock, "focus")
+        assert fade.state() == fade.State.Stopped
+    finally:
+        clock.close()
