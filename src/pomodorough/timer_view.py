@@ -33,16 +33,14 @@ from .railway_palette import (
 from .timer_readout_face import LEAST_SCALE, ReadoutFace, ReadoutState
 
 _DAYLIGHT_STOPS: tuple[tuple[float, str], ...] = (
-    (0.0, "#369fef"),
+    (0.0, "#4daff9"),
     (0.42, "#a3e2ff"),
     (0.77, "#fff5cd"),
 )
-_SUNSET_STOPS: tuple[tuple[float, str], ...] = (
-    (0.0, "#162554"),
-    (0.16, "#54558b"),
-    (0.28, "#ffada2"),
-    (0.48, "#ffd4a8"),
-    (0.54, "#00ffd4a8"),
+_DUSK_STOPS: tuple[tuple[float, str], ...] = (
+    (0.0, "#b6b9ff"),
+    (0.42, "#ffc4b2"),
+    (0.77, "#ffe7b5"),
 )
 _VALLEY_RIDGE: tuple[tuple[float, float], ...] = (
     (0, 75), (17, 62), (21, 67), (25, 66), (40, 78), (54, 80), (69, 73),
@@ -77,24 +75,17 @@ def _gradient_color(stops: tuple[tuple[float, str], ...], offset: float) -> QCol
     return QColor(stops[-1][1])
 
 
-def _focus_backdrop_at(x_pct: float, y_pct: float, visibility: float) -> QColor:
+def _focus_backdrop_at(x_pct: float, y_pct: float, dusk: bool) -> QColor:
     point = QPointF(x_pct, y_pct)
     if _FOOTHILLS_POLYGON.containsPoint(point, Qt.FillRule.OddEvenFill):
         return QColor("#174562")
     if _VALLEY_POLYGON.containsPoint(point, Qt.FillRule.OddEvenFill):
         return QColor("#317786")
-    y_frac = y_pct / 100.0
-    base = _gradient_color(_DAYLIGHT_STOPS, y_frac)
-    if y_frac < 0.54 and visibility < 1.0:
-        sunset = _gradient_color(_SUNSET_STOPS, y_frac)
-        alpha = sunset.alphaF() * (1.0 - visibility)
-        opaque_sunset = QColor.fromRgbF(sunset.redF(), sunset.greenF(), sunset.blueF())
-        return _blend_rgba(base, opaque_sunset, alpha)
-    return base
+    return _gradient_color(_DUSK_STOPS if dusk else _DAYLIGHT_STOPS, y_pct / 100.0)
 
 
-def _focus_tick_color(x_pct: float, y_pct: float, visibility: float) -> QColor:
-    backdrop = _focus_backdrop_at(x_pct, y_pct, visibility)
+def _focus_tick_color(x_pct: float, y_pct: float, dusk: bool) -> QColor:
+    backdrop = _focus_backdrop_at(x_pct, y_pct, dusk)
     return max(
         (QColor(PLATFORM_DEEP), QColor(PORCELAIN)),
         key=lambda ink: contrast_ratio(ink, backdrop),
@@ -223,12 +214,12 @@ class _ClockRenderer:
         painter.scale(dial.width() / 100, dial.height() / 100)
         sky = QLinearGradient(0, 0, 0, 100)
         if self.phase_id == "focus":
-            for stop, color in _DAYLIGHT_STOPS:
+            for stop, color in (_DUSK_STOPS if self.dusk else _DAYLIGHT_STOPS):
                 sky.setColorAt(stop, QColor(color))
         elif self.phase_id == "short_break":
-            sky.setColorAt(0, QColor("#432e57"))
-            sky.setColorAt(0.56, QColor("#883f50"))
-            sky.setColorAt(1, QColor("#ef9951"))
+            sky.setColorAt(0, QColor("#0c233c"))
+            sky.setColorAt(0.56, QColor("#16394f"))
+            sky.setColorAt(1, QColor("#198b94"))
         else:
             sky.setColorAt(0, QColor(PLATFORM_DEEP))
             sky.setColorAt(0.56, QColor(PLATFORM))
@@ -239,7 +230,7 @@ class _ClockRenderer:
         painter.restore()
 
     def _light(self) -> QColor:
-        return QColor({"short_break": "#ffd39e", "long_break": TICKET}.get(self.phase_id, "#fff6b0"))
+        return QColor({"short_break": "#a8e7d7", "long_break": TICKET}.get(self.phase_id, "#fff6b0"))
 
     def _paint_stars(self, night: float, x_light: float, y_light: float) -> None:
         painter = self.painter
@@ -250,7 +241,7 @@ class _ClockRenderer:
             (59, 16, 0.26), (67, 21, 0.5), (74, 18, 0.35), (55, 22, 0.25),
         ):
             distance = math.hypot(x_light - x, y_light - y)
-            clearance = 1.0 if self.phase_id == "focus" else max(0.0, min(1.0, (distance - 7) / 6))
+            clearance = max(0.0, min(1.0, (distance - 7) / 6))
             painter.setOpacity(clearance * night ** (0.5 / radius) * 0.9)
             painter.drawEllipse(QPointF(x, y), radius, radius)
         painter.restore()
@@ -262,12 +253,6 @@ class _ClockRenderer:
         )
         return min(1.0, max(0.0, self.progress)) if self.status_text and moving else 0.5
 
-    def _daylight_visibility(self, progress: float) -> float:
-        if self.phase_id != "focus":
-            return 1.0
-        daylight = min(1.0, max(0.0, (0.88 - progress) / 0.16))
-        return daylight * 0.24 if self.dusk else daylight
-
     def _paint_phase(self) -> None:
         dial = self.geometry.dial
         painter = self.painter
@@ -275,10 +260,7 @@ class _ClockRenderer:
         position = progress * 2 - 1
         x, y = 50 + 16 * position, 16 + 4 * position ** 2
         focus = self.phase_id == "focus"
-        visibility = self._daylight_visibility(progress)
-        night = 1 - 0.45 * position ** 2 if self.phase_id == "long_break" else 0
-        if self.phase_id == "short_break":
-            y = 13 + 12 * progress
+        night = 0 if focus else 1 - 0.45 * position ** 2
         painter.save()
         clip = QPainterPath()
         clip.addEllipse(dial)
@@ -287,36 +269,30 @@ class _ClockRenderer:
         painter.scale(dial.width() / 100, dial.height() / 100)
         painter.setPen(Qt.PenStyle.NoPen)
         if focus:
-            self._paint_daylight(visibility)
-        if night > 0:
+            self._paint_clouds()
+        else:
             self._paint_stars(night, x, y)
         painter.translate(x, y)
-        painter.setOpacity(visibility)
         self._paint_glow(30, 0.28 + 0.32 * progress if focus else 0.22 + 0.14 * night)
         self._paint_glow(13, 0.38)
         self._paint_symbol()
         painter.restore()
 
-    def _paint_daylight(self, visibility: float) -> None:
+    def _paint_clouds(self) -> None:
         painter = self.painter
         painter.save()
-        sunset = QLinearGradient(0, 0, 0, 100)
-        for stop, color in _SUNSET_STOPS:
-            sunset.setColorAt(stop, QColor(color))
-        painter.setOpacity(1 - visibility)
-        painter.fillRect(QRectF(0, 0, 100, 54), sunset)
         painter.setBrush(QColor("white"))
         west = QPainterPath(QPointF(7, 29))
         west.quadTo(8, 26, 13, 26)
         west.cubicTo(14, 20, 22, 20, 23, 26)
         west.quadTo(28, 25, 30, 29)
-        painter.setOpacity(0.85 * visibility)
+        painter.setOpacity(0.85)
         painter.drawPath(west)
         east = QPainterPath(QPointF(72, 33))
         east.quadTo(74, 29, 78, 30)
         east.cubicTo(80, 22, 89, 24, 90, 30)
         east.quadTo(95, 29, 97, 33)
-        painter.setOpacity(0.70 * visibility)
+        painter.setOpacity(0.70)
         painter.drawPath(east)
         painter.restore()
 
@@ -334,7 +310,7 @@ class _ClockRenderer:
         painter = self.painter
         light = self._light()
         painter.setBrush(light)
-        if self.phase_id == "long_break":
+        if self.phase_id != "focus":
             moon = QPainterPath(QPointF(1, -4))
             moon.cubicTo(-6, -5, -6, 5, 1, 4)
             moon.quadTo(4, 3, 4, 1)
@@ -369,27 +345,24 @@ class _ClockRenderer:
             self.painter.setBrush(color)
             self.painter.drawPolygon(QPolygonF([QPointF(x, y) for x, y in ridge]))
 
-    def _tick_color(self, tick: int, inner_frac: float, visibility: float) -> QColor:
+    def _tick_color(self, tick: int, inner_frac: float) -> QColor:
         angle = math.radians(tick * 360.0 / self.tick_count)
         mid_radius = (0.91 + inner_frac) * 25.0
         x_pct = 50.0 + mid_radius * math.sin(angle)
         y_pct = 50.0 - mid_radius * math.cos(angle)
-        return _focus_tick_color(x_pct, y_pct, visibility)
+        return _focus_tick_color(x_pct, y_pct, self.dusk)
 
     def _paint_ticks(self) -> None:
         radius = self.geometry.radius
         stroke = self.geometry.side * 0.004
         focus = self.phase_id == "focus"
-        visibility = (
-            self._daylight_visibility(self._effective_progress()) if focus else 1.0
-        )
         self.painter.save()
         self.painter.translate(self.geometry.center)
         step_deg = 360.0 / self.tick_count
         for tick in range(self.tick_count):
             inner_frac = 0.84 if tick % 5 == 0 else 0.88
             color = (
-                self._tick_color(tick, inner_frac, visibility)
+                self._tick_color(tick, inner_frac)
                 if focus
                 else QColor(STEEL)
             )
@@ -563,7 +536,7 @@ class ClockWidget(QWidget):
         self._natural_size_cache: tuple[QFont, str, QSizeF] | None = None
         self._accessible_desc_key: tuple[Any, ...] | None = None
         self._visual_state_key: tuple[Any, ...] | None = None
-        self._dial_bg_cache: tuple[tuple[int, int, float, str], QPixmap] | None = None
+        self._dial_bg_cache: tuple[tuple[int, int, float, str, bool], QPixmap] | None = None
         self.setMinimumSize(self.round_minimum())
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
@@ -731,7 +704,7 @@ class ClockWidget(QWidget):
         if width <= 0 or height <= 0:
             return None
         dpr = float(self.devicePixelRatioF())
-        key = (width, height, dpr, self.phase_id)
+        key = (width, height, dpr, self.phase_id, self.dusk)
         cached = self._dial_bg_cache
         if cached is not None and cached[0] == key:
             return cached[1]
@@ -750,6 +723,7 @@ class ClockWidget(QWidget):
             progress=self.progress,
             tick_count=self.tick_count,
             dots=self.dots,
+            dusk=self.dusk,
         ).paint_static_background()
         bg_painter.end()
         self._dial_bg_cache = (key, pixmap)

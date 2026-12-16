@@ -185,7 +185,7 @@ def test_direct_renderer_paint_without_background_draws_ticks_after_phase(
 
 
 @pytest.mark.parametrize("progress", [0.0, 0.5, 0.85, 0.95, 1.0])
-def test_focus_ticks_keep_contrast_across_daylight_and_sunset(
+def test_focus_ticks_keep_contrast_throughout_the_day(
     app: QApplication, progress: float
 ) -> None:
     clock = _make_clock()
@@ -212,8 +212,7 @@ def test_focus_ticks_keep_contrast_across_daylight_and_sunset(
                 )
         assert not failures, f"focus progress={progress}:\n" + "\n".join(failures)
         top_ratio, _, _ = _tick_sample(geom, with_ticks, without_ticks, 0, 25)
-        if progress >= 0.95:
-            assert top_ratio >= 5.0, f"top sunset tick too faint: {top_ratio:.2f}:1"
+        assert top_ratio >= 5.0, f"top focus tick too faint: {top_ratio:.2f}:1"
     finally:
         clock.deleteLater()
 
@@ -315,5 +314,41 @@ def test_break_dials_preserve_steel_ticks_on_top_of_phase_sky(
         assert contrast_ratio(bottom_px, QColor(STEEL)) < 1.35, (
             f"expected STEEL tick on {phase_id}, got {bottom_px.name()}"
         )
+    finally:
+        clock.deleteLater()
+
+
+@pytest.mark.parametrize("phase", ["focus", "short_break", "long_break"])
+@pytest.mark.parametrize("progress", [0.0, 0.5, 0.95, 1.0])
+def test_focus_has_bright_sun_and_breaks_have_crescents(app, phase, progress):
+    clock = _make_clock()
+    try:
+        clock.set_state("01:00", phase, "RUNNING", progress, 25, phase_id=phase)
+        dial = _ClockGeometry.for_widget(clock).dial
+        position = 2 * progress - 1
+        x, y = 50 + 16 * position, 16 + 4 * position ** 2
+
+        def pixel(image, u, v):
+            return image.pixelColor(
+                round(dial.left() + dial.width() * u / 100),
+                round(dial.top() + dial.height() * v / 100),
+            )
+
+        skies = []
+        for dusk in (False, True):
+            clock.dusk = dusk
+            with patch.object(_ClockRenderer, "_effective_progress", return_value=progress):
+                scene = clock.grab().toImage()
+                with patch.object(_ClockRenderer, "_paint_symbol", lambda self: None):
+                    bare = clock.grab().toImage()
+            sky = pixel(scene, 42, 9)
+            skies.append(sky)
+            assert sky.lightnessF() > 0.55 if phase == "focus" else sky.lightnessF() < 0.46
+            # A sun fills both sides. The crescent leaves its upper right open.
+            assert pixel(scene, x - 2.5, y) != pixel(bare, x - 2.5, y)
+            filled = pixel(scene, x + 1.5, y - 1) != pixel(bare, x + 1.5, y - 1)
+            assert filled == (phase == "focus")
+        if phase == "focus":
+            assert skies[0] != skies[1]
     finally:
         clock.deleteLater()
