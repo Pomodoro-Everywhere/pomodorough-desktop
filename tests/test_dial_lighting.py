@@ -1,5 +1,6 @@
 """Sample the painted sky and diffuse shadows before Qt draws the timer labels."""
 
+import math
 from unittest.mock import patch
 
 import pytest
@@ -119,6 +120,100 @@ class MotionStyle(QProxyStyle):
 
 def show_phase(clock, phase, progress=0):
     clock.set_state("05:00", phase, "RUNNING", progress, phase_id=phase)
+
+
+def painted_lights(clock):
+    """Record the visible symbols in dial coordinates after all painter transforms."""
+    lights = {}
+    dial = _ClockGeometry.for_widget(clock)
+
+    def record(renderer):
+        painter = renderer.painter
+        if painter.opacity() > 0:
+            center = painter.worldTransform().map(QPointF())
+            offset = (center - dial.center) / dial.radius
+            lights[renderer.phase_id] = offset.x(), offset.y(), painter.opacity()
+
+    with patch.object(_ClockRenderer, "_paint_symbol", record):
+        clock.grab()
+    return lights
+
+
+@pytest.mark.parametrize("rest", ["short_break", "long_break"])
+@pytest.mark.parametrize("sunrise", [False, True])
+@pytest.mark.parametrize("start, finish", [(1, 0), (0.5, 0.5), (0, 0.75)])
+def test_both_lights_move_clockwise_on_circular_arcs(rest, sunrise, start, finish):
+    previous, phase = (rest, "focus") if sunrise else ("focus", rest)
+    clock = ClockWidget()
+    clock.setStyle(MotionStyle(clock, True))
+    clock.resize(480, 360)
+    clock.show()
+    try:
+        show_phase(clock, previous, start)
+        initial = painted_lights(clock)
+        show_phase(clock, phase, finish)
+        frames = []
+        for i in range(21):
+            clock._sky_fade.setCurrentTime(clock._sky_fade.duration() * i // 20)
+            frames.append(painted_lights(clock))
+        assert frames[0] == initial
+        assert set(frames[-1]) == {phase}
+        assert frames[10][previous][0] > 0.5
+        assert frames[10][phase][0] < -0.5
+        for light in (previous, phase):
+            points = [frame[light] for frame in frames if light in frame]
+            assert len(points) >= 10
+            radius = math.hypot(*points[0][:2])
+            for (x0, _, _), (x, y, _) in zip(points, points[1:]):
+                assert x > x0 and y < 0
+                assert math.hypot(x, y) == pytest.approx(radius)
+        assert frames[-1][phase][0] == pytest.approx((2 * finish - 1) * 0.32)
+    finally:
+        clock.close()
+
+
+def test_cancelling_a_switch_keeps_both_lights_on_their_arcs():
+    clock = ClockWidget()
+    clock.setStyle(MotionStyle(clock, True))
+    clock.show()
+    try:
+        show_phase(clock, "focus", 1)
+        show_phase(clock, "short_break")
+        clock._sky_fade.setCurrentTime(clock._sky_fade.duration() // 2)
+        midpoint = painted_lights(clock)
+        for phase, progress in [("focus", 1), ("short_break", 0), ("focus", 1)]:
+            show_phase(clock, phase, progress)
+            for light in midpoint:
+                assert painted_lights(clock)[light] == pytest.approx(midpoint[light])
+        clock._sky_fade.setCurrentTime(clock._sky_fade.duration())
+        show_phase(clock, "long_break")
+        clock._sky_fade.setCurrentTime(clock._sky_fade.duration() // 2)
+        assert painted_lights(clock)["focus"][0] > 0
+        assert painted_lights(clock)["long_break"][0] < 0
+    finally:
+        clock.close()
+
+
+@pytest.mark.parametrize("phase", ["short_break", "long_break", "focus"])
+def test_expiry_lands_exactly_where_the_next_countdown_starts(phase):
+    clock = ClockWidget()
+    style = MotionStyle(clock, True)
+    clock.setStyle(style)
+    clock.show()
+    try:
+        previous = "short_break" if phase == "focus" else "focus"
+        show_phase(clock, previous, 1)
+        idle = clock.strings.text("status.rail.idle")
+        clock.set_state("05:00", phase, idle, 0, phase_id=phase, ended=True)
+        clock._sky_fade.setCurrentTime(clock._sky_fade.duration())
+        ready = painted_lights(clock)
+        assert ready[phase][0] == pytest.approx(-0.32)
+        show_phase(clock, phase)
+        assert painted_lights(clock) == ready
+        clock.setStyle(MotionStyle(clock, False))
+        assert painted_lights(clock)[phase][0] == pytest.approx(0)
+    finally:
+        clock.close()
 
 
 def test_compact_and_hidden_clocks_skip_both_completion_effects():

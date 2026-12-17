@@ -137,6 +137,21 @@ class _SkyHandoff:
     previous_phase: str
     previous_progress: float
     fraction: float
+    rewinding: bool = False
+
+
+def _sky_orbit(position: float, visibility: float, *, departing: bool) -> tuple[float, float, float]:
+    """Rotate the light's center around the dial while keeping the crescent upright."""
+    x, height = 16 * position, 34 - 4 * position ** 2
+    radius = math.hypot(x, height)
+    start = math.atan2(x, height)
+    edge = math.radians(70 if departing else -70)
+    # Overlap the two arcs at twilight. Fade only on the outer half of each arc.
+    travel = min(1.0, (1 - visibility) / 0.62)
+    angle = start + (edge - start) * travel
+    fade = max(0.0, 2 * travel - 1)
+    opacity = 1 - fade * fade * (3 - 2 * fade)
+    return 50 + radius * math.sin(angle), 50 - radius * math.cos(angle), opacity
 
 
 class _ClockRenderer:
@@ -207,8 +222,8 @@ class _ClockRenderer:
         self.painter.setOpacity(handoff.fraction)
         self.painter.drawPixmap(0, 0, background)
         self.painter.restore()
-        outgoing._paint_phase(1 - handoff.fraction, handoff.previous_progress)
-        self._paint_phase(handoff.fraction)
+        outgoing._paint_phase(1 - handoff.fraction, handoff.previous_progress, departing=not handoff.rewinding)
+        self._paint_phase(handoff.fraction, departing=handoff.rewinding)
         # A continuous ink blend would disappear against the sky at twilight.
         self.twilight = 1 - abs(2 * handoff.fraction - 1)
         if handoff.fraction < 0.5:
@@ -280,18 +295,19 @@ class _ClockRenderer:
 
     def _effective_progress(self) -> float:
         widget = self.painter.device()
-        moving = isinstance(widget, QWidget) and widget.style().styleHint(
-            QStyle.StyleHint.SH_Widget_Animate
-        )
-        return min(1.0, max(0.0, self.progress)) if self.status_text and moving else 0.5
+        if isinstance(widget, ClockWidget) and widget._can_animate_dial():
+            return widget.sky_progress
+        return 0.5
 
-    def _paint_phase(self, visibility: float = 1.0, progress: float | None = None) -> None:
+    def _paint_phase(
+        self, visibility: float = 1.0, progress: float | None = None, *, departing: bool = False,
+    ) -> None:
         dial = self.geometry.dial
         painter = self.painter
         if progress is None:
             progress = self._effective_progress()
         position = progress * 2 - 1
-        x, y = 50 + 16 * position, 16 + 4 * position ** 2
+        x, y, light = _sky_orbit(position, visibility, departing=departing)
         focus = self.phase_id == "focus"
         night = 0 if focus else 1 - 0.45 * position ** 2
         painter.save()
@@ -305,11 +321,8 @@ class _ClockRenderer:
             self._paint_clouds(visibility)
         else:
             self._paint_stars(night, x, y, visibility)
-        # Each light dips out of view before the other rises. The sky keeps blending.
-        light = max(0.0, 2 * visibility - 1)
         painter.setOpacity(light)
-        painter.translate(x, y + 8 * (1 - light))
-        painter.scale(0.68 + 0.32 * light, 0.68 + 0.32 * light)
+        painter.translate(x, y)
         self._paint_glow(30, 0.28 + 0.32 * progress if focus else 0.22 + 0.14 * night)
         self._paint_glow(13, 0.38)
         self._paint_symbol()
@@ -566,6 +579,8 @@ class ClockWidget(QWidget):
         self._light.setEndValue(0.0)
         self._light.valueChanged.connect(self._sunrise_frame)
         self._previous_sky = ("focus", 0.5)
+        self.sky_progress = 0.5
+        self._rewinding_sky = False
         self._sky_fade = QVariantAnimation(self)
         self._sky_fade.setDuration(1200)
         self._sky_fade.setStartValue(0.0)
@@ -712,10 +727,13 @@ class ClockWidget(QWidget):
 
     def _change_sky(self) -> None:
         start = 0
-        if self._sky_fade.state() == QVariantAnimation.State.Running:
+        interrupted = self._sky_fade.state() == QVariantAnimation.State.Running
+        # Undo a partially completed switch without teleporting either light across the dial.
+        self._rewinding_sky = interrupted and not self._rewinding_sky
+        if interrupted:
             start = self._sky_fade.duration() - self._sky_fade.currentTime()
             self._sky_fade.stop()
-        self._previous_sky = (self.phase_id, self.progress if self._visible_status() else 0.5)
+        self._previous_sky = (self.phase_id, self.sky_progress)
         self._sky_fade.start()
         self._sky_fade.setCurrentTime(start)
 
@@ -738,6 +756,9 @@ class ClockWidget(QWidget):
         self.phase_text = phase.upper()
         self.status_text = status.upper()
         self.progress = max(0.0, min(1.0, progress))
+        # A completed timer previews the next interval. Land at its starting point
+        # so an automatic break can begin without snapping back from the zenith.
+        self.sky_progress = self.progress if ended or self._visible_status() else 0.5
         self.tick_count = max(1, int(tick_count))
         self.dots = max(0, min(4, int(dots)))
         self._update_accessible_description(time_text, phase, status, self.dots, ended)
@@ -749,6 +770,7 @@ class ClockWidget(QWidget):
             self.phase_text,
             self.phase_id,
             self.status_text,
+            ended,
             self.tick_count,
             self.dots,
             round(self.progress * 5760),
@@ -807,7 +829,7 @@ class ClockWidget(QWidget):
         background = self._dial_background_pixmap(geometry)
         handoff = None
         if self._sky_fade.state() == QVariantAnimation.State.Running:
-            handoff = _SkyHandoff(*self._previous_sky, self._sky_fade.currentValue())
+            handoff = _SkyHandoff(*self._previous_sky, self._sky_fade.currentValue(), self._rewinding_sky)
         _ClockRenderer(
             painter,
             geometry,
