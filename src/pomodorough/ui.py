@@ -119,8 +119,10 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
         self.completion_sound = CompletionSound()
         self.ambience = AmbientSound(lambda: self.notice.emit(self.strings.text("desktop.no_audio")))
         self.sound_timer = QTimer(self)
-        self.sound_timer.setInterval(1_200)
-        self.sound_timer.timeout.connect(self.completion_sound.play)
+        self.sound_timer.setSingleShot(True)
+        self.sound_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.sound_timer.setInterval(30_000)
+        self.sound_timer.timeout.connect(self._stop_sound)
         self._auto_finish_in_progress = False
         self._auto_break_not_before = 0.0
         self._tray_progress_state: tuple[bool, int] | None = None
@@ -389,13 +391,12 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
         )
         if self._sound_active and self._alert_timer_identity == identity:
             return
-        self._alert_timer_identity = identity
         self.ambience.set_running(False)
-        self.completion_sound.play()
-        self._sound_active = True
-        self.sound_timer.start()
-        self.stop_sound_button.setVisible(True)
-        self.stop_sound_button.setEnabled(True)
+        if self.completion_sound.play():
+            self._alert_timer_identity = identity
+            self._sound_active = True
+            self.sound_timer.start()
+            self._set_stop_sound_control(True)
         if self.tray and not self._is_window_foreground():
             self.tray.showMessage(title, message, self.app_icon, 7000)
 

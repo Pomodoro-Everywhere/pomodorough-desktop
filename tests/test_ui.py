@@ -6,7 +6,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import PropertyMock, patch
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -1604,47 +1604,59 @@ class MainWindowDurationTests(unittest.TestCase):
             [("Session complete", "Short break completed.")],
         )
 
-    def test_completion_loops_chime_until_stop_control_clears_terminal_timer(
-        self,
-    ) -> None:
+    def test_completion_plays_once_and_retires_the_stop_control(self) -> None:
         with (
-            patch.object(self.window.completion_sound, "play") as beep,
-            patch.object(self.window.completion_sound, "stop") as stop_sound,
+            patch.object(self.window.completion_sound, "play") as play,
+            patch.object(self.window.completion_sound, "stop") as stop,
+        ):
+            self._queue_completed_timer()
+            self.window._render()
+            self.window._notify("Session complete", "Focus completed.")
+            timer = self.window.sound_timer
+            self.assertTrue(timer.isActive())
+            self.assertTrue(timer.isSingleShot())
+            self.assertEqual(timer.timerType(), Qt.TimerType.PreciseTimer)
+            self.assertEqual(timer.interval(), 30_000)
+            self.assertFalse(self.window.stop_sound_button.isHidden())
+            self.assertEqual(self.window.stop_sound_button.text(), "Stop sound")
+            stop.assert_not_called()
+
+            timer.timeout.emit()
+            self.window._render()
+
+            play.assert_called_once_with()
+            stop.assert_called_once_with()
+            self.assertFalse(timer.isActive())
+            self.assertTrue(self.window.stop_sound_button.isHidden())
+            self.assertEqual(self.window.timer["status"], "completed")
+
+    def test_stop_sound_silences_completion_without_clearing_timer(self) -> None:
+        with (
+            patch.object(self.window.completion_sound, "play") as play,
+            patch.object(self.window.completion_sound, "stop") as stop,
             patch.object(self.window, "_issue") as issue,
         ):
             self._queue_completed_timer()
-
-            beep.assert_called_once_with()
-            # Looping: timer keeps running; each tick replays only after full play.
-            self.assertTrue(self.window.sound_timer.isActive())
-            self.assertFalse(self.window.stop_sound_button.isHidden())
-            self.assertEqual(self.window.stop_sound_button.text(), "Stop sound")
-
-            # Second completion event for the same timer must not stack a second loop.
-            self.window._render()
-            self.window._notify("Session complete", "Short break completed.")
-            beep.assert_called_once_with()
-            self.assertTrue(self.window.sound_timer.isActive())
-            # Tick during playback must not restart the sound.
-            with patch.object(
-                type(self.window.completion_sound),
-                "is_playing",
-                new_callable=PropertyMock,
-                return_value=True,
-            ):
-                self.window._notify("Session complete", "Short break completed.")
-                beep.assert_called_once_with()
-                self.assertTrue(self.window.sound_timer.isActive())
-
             completed_id = self.window.timer["id"]
             self.window.stop_sound_button.click()
+            self.window._render()
 
         self.assertFalse(self.window.sound_timer.isActive())
         self.assertTrue(self.window.stop_sound_button.isHidden())
-        stop_sound.assert_called_once_with()
+        play.assert_called_once_with()
+        stop.assert_called_once_with()
         issue.assert_not_called()
         self.assertEqual(self.window.timer["id"], completed_id)
         self.assertEqual(self.window.timer["status"], "completed")
+
+    def test_unavailable_player_does_not_offer_stop_or_replay(self) -> None:
+        with patch.object(self.window.completion_sound, "play", return_value=False) as play:
+            self._queue_completed_timer()
+            self.window._render()
+
+        play.assert_called_once_with()
+        self.assertFalse(self.window.sound_timer.isActive())
+        self.assertTrue(self.window.stop_sound_button.isHidden())
 
     def test_finished_timer_start_replaces_without_dismiss(self) -> None:
         self._queue_completed_timer()
@@ -1697,7 +1709,6 @@ class MainWindowDurationTests(unittest.TestCase):
             patch.object(self.window.completion_sound, "stop") as stop,
         ):
             self._queue_completed_timer()
-            # Looping chime runs until the next timer claims the alert identity.
             self.assertTrue(self.window.sound_timer.isActive())
             completed_timer_id = self.window.timer["id"]
 
@@ -1709,22 +1720,35 @@ class MainWindowDurationTests(unittest.TestCase):
         self.assertTrue(self.window.stop_sound_button.isHidden())
         stop.assert_called_once_with()
 
-    def test_local_focus_completion_waits_before_auto_starting_break(self) -> None:
+    def test_auto_start_keeps_music_playing_and_stop_does_not_cancel_break(self) -> None:
         self.window.auto_breaks.setChecked(True)
         self.window._issue("start")
-        with patch("pomodorough.ui.time.monotonic", return_value=100.0):
-            self.window._issue("finish")
+        with (
+            patch.object(self.window.completion_sound, "play") as play,
+            patch.object(self.window.completion_sound, "stop") as stop,
+        ):
+            with patch("pomodorough.ui.time.monotonic", return_value=100.0):
+                self.window._issue("finish")
+            with patch("pomodorough.ui.time.monotonic", return_value=100.25):
+                self.window._tick()
+            self.assertEqual(self.window.timer["status"], "completed")
 
-        with patch("pomodorough.ui.time.monotonic", return_value=100.25):
-            self.window._tick()
-        self.assertEqual(self.window.timer["status"], "completed")
+            with patch("pomodorough.ui.time.monotonic", return_value=101.2):
+                self.window._tick()
+            self.window._load_state()
+            self.window._render()
 
-        with patch("pomodorough.ui.time.monotonic", return_value=101.2):
-            self.window._tick()
-        self.assertEqual(
-            (self.window.timer["phase"], self.window.timer["status"]),
-            ("short_break", "running"),
-        )
+            self.assertEqual(self.window.timer["phase"], "short_break")
+            self.assertEqual(self.window.timer["status"], "running")
+            play.assert_called_once_with()
+            stop.assert_not_called()
+            self.assertTrue(self.window.sound_timer.isActive())
+            self.assertFalse(self.window.stop_sound_button.isHidden())
+            self.window.stop_sound_button.click()
+            stop.assert_called_once_with()
+            self.assertFalse(self.window.sound_timer.isActive())
+            self.assertTrue(self.window.stop_sound_button.isHidden())
+            self.assertEqual(self.window.timer["status"], "running")
 
     def test_relaunch_completes_and_alerts_for_owned_overdue_timer(self) -> None:
         settings = self.store.load()["settings"]
