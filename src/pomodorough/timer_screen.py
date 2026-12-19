@@ -129,6 +129,7 @@ class TimerScreen(QWidget):
         self._status_labels_cache = self.status_labels_for(strings)
         self._task_selector_signature: tuple[Any, ...] | None = None
         self._controls_signature: tuple[Any, ...] | None = None
+        self._observed_focus: str | None = None
         self.content_layout = QHBoxLayout(self)
         self.content_layout.setContentsMargins(0, 0, 0, 0)
         self._settings_reflow_timer = QTimer(self)
@@ -912,6 +913,7 @@ class TimerScreen(QWidget):
             else focus_count
         )
         progress = long_break_progress(completed)
+        changed = self.clock.dots != progress
         self._first_focus = not history and state.status == "idle" and state.display_timer["phase"] == "focus"
         self.clock.set_state(
             format_remaining(state.remaining),
@@ -923,6 +925,18 @@ class TimerScreen(QWidget):
             phase_id=state.display_timer["phase"],
             ended=state.status in TERMINAL_STATUSES,
         )
+        if changed and self._observed_focus and any(
+            item.get("timerId") == self._observed_focus
+            and item.get("phase") == "focus" and item.get("status") == "completed"
+            for item in history
+        ):
+            self._observed_focus = None
+            self.clock.celebrate_focus()
+        # History can arrive after the next interval has already started.
+        if state.active and state.source_timer.get("phase") == "focus":
+            self._observed_focus = state.source_timer.get("id")
+        elif state.status in {"cancelled", "superseded"}:
+            self._observed_focus = None
 
     def render_controls(
         self,

@@ -222,11 +222,13 @@ def test_compact_and_hidden_clocks_skip_both_completion_effects():
     try:
         show_phase(clock, "focus", 1)
         clock.set_state("05:00", "Break", "Ready", 0, phase_id="short_break", dots=1)
+        clock.celebrate_focus()
         for effect in (clock._sky_fade, clock._light):
             assert effect.state() == effect.State.Stopped
         show_phase(clock, "focus")
         clock.show()
         clock.set_state("05:00", "Break", "Ready", 0, phase_id="short_break", dots=1)
+        clock.celebrate_focus()
         for effect in (clock._sky_fade, clock._light):
             assert effect.state() == effect.State.Running
         clock.set_compact_readout(True)

@@ -24,6 +24,7 @@
   <url type="homepage">https://github.com/Pomodoro-Everywhere/pomodorough-desktop</url>
   <url type="bugtracker">https://github.com/Pomodoro-Everywhere/pomodorough-desktop/issues</url>
   <releases>
+    <release version="0.62.0" date="2026-12-19"/>
     <release version="0.61.0" date="2026-12-16"/>
     <release version="0.60.2" date="2026-12-14"/>
     <release version="0.60.1" date="2026-12-14"/>
