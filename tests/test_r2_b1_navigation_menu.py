@@ -189,6 +189,8 @@ def test_empty_tasks_hint_wraps_instead_of_widening_page(app, tmp_path):
             _show_tasks(app, window)
             hint = window.tasks_screen.tasks_empty
             assert hint.wordWrap()
+            hint.setText(" ".join([hint.text()] * 5))
+            _process(app, 12)
             advance = hint.fontMetrics().horizontalAdvance(hint.text())
             assert window.tasks_screen.minimumSizeHint().width() < advance
             assert window.tasks_screen.width() <= window.tasks_page.viewport().width()

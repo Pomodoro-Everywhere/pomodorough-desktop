@@ -362,10 +362,11 @@ class TasksScreen(QFrame):
         # Wait for inherited styles and cell widgets to finish updating their hints.
         if self._in_layout_refresh:
             return
-        if not self._row_resize_timer.isActive():
-            table = self.task_table
-            bar_v = table.verticalScrollBar()
-            bar_h = table.horizontalScrollBar()
+        table = self.task_table
+        bar_v = table.verticalScrollBar()
+        bar_h = table.horizontalScrollBar()
+        # A temporary viewport expansion can clamp the scroll before the range rebounds.
+        if self._scheduled_scroll is None or self._scheduled_scroll[0] > bar_v.maximum():
             self._scheduled_scroll = (
                 bar_v.value(),
                 bar_h.value(),
@@ -511,7 +512,7 @@ class TasksScreen(QFrame):
                 table.horizontalScrollBar().value(),
             )
             and not viewport.rect().contains(
-                button.mapTo(viewport, button.rect().center())
+                button.rect().translated(button.mapTo(viewport, QPoint()))
             )
         ):
             table.scrollTo(

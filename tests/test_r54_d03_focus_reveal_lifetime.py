@@ -163,6 +163,7 @@ def test_destroyed_screen_reports_nothing_under_exec(destroy_parent):
 def test_surviving_queued_reveal_keeps_scroll_state_and_reveals_focus(board):
     _, page, screen, deliveries, errors = board
     table = screen.task_table
+    page.resize(page.width(), table.y())
     button = table.cellWidget(23, 3)
     button.setFocus()
     _pump_events(errors)
