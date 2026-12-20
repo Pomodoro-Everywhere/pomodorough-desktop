@@ -115,6 +115,40 @@ def test_sky_transition_keeps_wide_font_clock_legible(font_family, rest, fractio
         assert min(ratios.values()) >= TEXT_CONTRAST, (font_family, phase, ratios)
 
 
+@pytest.mark.parametrize("phase", ["focus", "short_break", "long_break"])
+def test_steady_day_and_night_paint_zero_backlight_shadow(phase):
+    canvas = QImage(320, 320, QImage.Format.Format_RGB32)
+    geometry = _ClockGeometry(320, QRectF(0, 0, 320, 320), QPointF(160, 160), 160)
+    painter = QPainter(canvas)
+    try:
+        renderer = _ClockRenderer(
+            painter, geometry, time_text="100:00", phase_text=phase, phase_id=phase,
+            status_text="", progress=0.5, dots=4,
+        )
+        with patch.object(renderer, "_backlight_boxes", side_effect=AssertionError("steady shadow painted")):
+            renderer.paint()
+    finally:
+        painter.end()
+
+
+def test_immersive_wide_break_digits_stay_clear_of_snow_with_zero_shadow():
+    canvas = QImage(500, 500, QImage.Format.Format_RGB32)
+    canvas.immersive = True
+    geometry = _ClockGeometry(500, QRectF(0, 0, 500, 500), QPointF(250, 250), 250)
+    painter = ContrastPainter(canvas)
+    painter.setFont(QFont("Arial"))
+    try:
+        renderer = _ClockRenderer(
+            painter, geometry, time_text="100:02", phase_text="short_break",
+            phase_id="short_break", status_text="RUNNING", progress=0.5, dots=4,
+        )
+        with patch.object(renderer, "_effective_progress", return_value=0.5):
+            renderer.paint()
+    finally:
+        painter.end()
+    assert min(painter.ratios.values()) >= TEXT_CONTRAST, painter.ratios
+
+
 class MotionStyle(QProxyStyle):
     def __init__(self, widget, enabled):
         super().__init__()
