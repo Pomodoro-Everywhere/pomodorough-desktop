@@ -51,14 +51,6 @@ class DesktopSettings(QDialog):
         scope = QLabel(self.strings.text("desktop.scope"))
         scope.setWordWrap(True)
         layout.addWidget(scope)
-        self.theme = ElidingComboBox()
-        label = QLabel(self.strings.text("desktop.theme"))
-        label.setBuddy(self.theme)
-        self.theme.setAccessibleName(label.text())
-        self.theme.addItem(self.strings.text("desktop.alpine"))
-        self.theme.addItem(self.strings.text("desktop.dusk"))
-        layout.addWidget(label)
-        layout.addWidget(self.theme)
         self.ambient = WrappingCheckBox(self.strings.text("desktop.rain"))
         layout.addWidget(self.ambient)
 
@@ -72,9 +64,7 @@ class DesktopSettings(QDialog):
         return combo
 
     def _load(self) -> None:
-        self.dusk = self.prefs.value("dusk", False, type=bool)
         self.rain = self.prefs.value("rain", False, type=bool)
-        self.theme.setCurrentIndex(int(self.dusk))
         self.ambient.setChecked(self.rain)
         self.auto_show = self.prefs.value("automatic", False, type=bool)
         self.automatic.setChecked(self.auto_show)
@@ -122,12 +112,10 @@ class DesktopSettings(QDialog):
         if self.backend is not None:
             for name, combo in self.choices.items():
                 self.prefs.setValue(name, combo.currentIndex())
-        self.prefs.setValue("dusk", self.theme.currentIndex() == 1)
         self.prefs.setValue("rain", self.ambient.isChecked())
         self.prefs.sync()
         if self.prefs.status() != QSettings.Status.NoError:
             self.status.setText(self.strings.text("desktop.save_failed"))
             return
-        self.dusk = self.theme.currentIndex() == 1
         self.rain = self.ambient.isChecked()
         self.accept()
