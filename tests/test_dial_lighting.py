@@ -106,6 +106,16 @@ def test_sky_transition_keeps_clock_and_dots_legible(rest, fraction, dusk):
             assert min(ratios.values()) >= TEXT_CONTRAST, (phase, progress, ratios)
 
 
+@pytest.mark.parametrize("font_family", ["Helvetica", "Verdana", "Georgia"])
+@pytest.mark.parametrize("rest", ["short_break", "long_break"])
+@pytest.mark.parametrize("fraction", [0.25, 0.75])
+def test_sky_transition_keeps_wide_font_clock_legible(font_family, rest, fraction):
+    for previous, phase in [("focus", rest), (rest, "focus")]:
+        handoff = _SkyHandoff(previous, 1.0, fraction)
+        ratios = _paint_and_measure(phase, None, font_family=font_family, handoff=handoff)
+        assert min(ratios.values()) >= TEXT_CONTRAST, (font_family, phase, ratios)
+
+
 class MotionStyle(QProxyStyle):
     def __init__(self, widget, enabled):
         super().__init__()

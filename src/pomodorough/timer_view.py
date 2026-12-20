@@ -632,9 +632,9 @@ class _ClockRenderer:
 
     def _paint_backlight(self, board: QRectF) -> None:
         # The sky and blue-hour twilight gradient keep normal readouts readable
-        # without any blob behind the digits. Only a wide night readout that
-        # reaches the moonlit snow peaks gets a soft edge fade at those peaks.
-        if self.night < 0.999:
+        # without any blob behind the digits. Only a wide light-ink readout that
+        # reaches the snow peaks gets a soft edge fade at those peaks.
+        if self.daylight_ink:
             return
         boxes = [box for box in self._backlight_boxes(board) if self._touches_snow(box)]
         if not boxes:
