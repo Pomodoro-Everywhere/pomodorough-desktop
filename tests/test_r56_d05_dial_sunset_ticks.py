@@ -334,21 +334,15 @@ def test_focus_has_bright_sun_and_breaks_have_crescents(app, phase, progress):
                 round(dial.top() + dial.height() * v / 100),
             )
 
-        skies = []
-        for dusk in (False, True):
-            clock.dusk = dusk
-            with patch.object(_ClockRenderer, "_effective_progress", return_value=progress):
-                scene = clock.grab().toImage()
-                with patch.object(_ClockRenderer, "_paint_symbol", lambda self: None):
-                    bare = clock.grab().toImage()
-            sky = pixel(scene, 42, 9)
-            skies.append(sky)
-            assert sky.lightnessF() > 0.55 if phase == "focus" else sky.lightnessF() < 0.46
-            # A sun fills both sides. The crescent leaves its upper right open.
-            assert pixel(scene, x - 2.5, y) != pixel(bare, x - 2.5, y)
-            filled = pixel(scene, x + 1.5, y - 1) != pixel(bare, x + 1.5, y - 1)
-            assert filled == (phase == "focus")
-        if phase == "focus":
-            assert skies[0] != skies[1]
+        with patch.object(_ClockRenderer, "_effective_progress", return_value=progress):
+            scene = clock.grab().toImage()
+            with patch.object(_ClockRenderer, "_paint_symbol", lambda self: None):
+                bare = clock.grab().toImage()
+        sky = pixel(scene, 42, 9)
+        assert sky.lightnessF() > 0.55 if phase == "focus" else sky.lightnessF() < 0.46
+        # A sun fills both sides. The crescent leaves its upper right open.
+        assert pixel(scene, x - 2.5, y) != pixel(bare, x - 2.5, y)
+        filled = pixel(scene, x + 1.5, y - 1) != pixel(bare, x + 1.5, y - 1)
+        assert filled == (phase == "focus")
     finally:
         clock.deleteLater()

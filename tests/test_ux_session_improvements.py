@@ -110,18 +110,16 @@ def test_personalization_is_local_explicit_and_cancellable(app, tmp_path):
     parent = QWidget()
     path = tmp_path / "local.ini"
     dialog = DesktopSettings(parent, path, Strings("en"), {})
-    assert not dialog.rain and not dialog.dusk
-    dialog.theme.setCurrentIndex(1)
+    assert not dialog.rain
     dialog.ambient.setChecked(True)
     dialog.reject()
-    assert not dialog.theme.currentIndex() and not dialog.ambient.isChecked()
-    dialog.theme.setCurrentIndex(1)
+    assert not dialog.ambient.isChecked()
     dialog.ambient.setChecked(True)
     dialog._save()
     same = DesktopSettings(parent, path, Strings("en"), {})
-    assert same.dusk and same.rain
+    assert same.rain
     other = DesktopSettings(parent, tmp_path / "other.ini", Strings("en"), {})
-    assert not other.dusk and not other.rain
+    assert not other.rain
 
 
 def test_saved_preset_is_validated_deduplicated_applied_and_removable(app, tmp_path):

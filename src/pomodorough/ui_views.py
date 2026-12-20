@@ -976,9 +976,6 @@ class MainWindowViewMixin:
             self.timer_dock.update_timer(state.display_timer, self.clock.time_text, context, self.primary_button)
 
     def _render_personalization(self, state: TimerRenderState) -> None:
-        if self.clock.dusk != self.desktop_settings.dusk:
-            self.clock.dusk = self.desktop_settings.dusk
-            self.clock.update()
         self.ambience.set_running(
             self.desktop_settings.rain and state.status == "running" and state.remaining > 0
             and state.display_timer.get("phase") == "focus" and not self._sound_active

@@ -49,8 +49,8 @@ on screen, then reconciled with the Pomodorough service when signed in.
 - In **Timer settings**, save focus and break lengths as a preset. Presets
   stay on this device. Applying one syncs the new durations when connected
   and leaves any running timer unchanged.
-- Open **Device settings** to choose an Alpine or Dusk dial and enable
-  locally generated rain during focus. Rain stops when focus pauses or ends.
+- Open **Device settings** to enable locally generated rain during focus. Rain
+  stops when focus pauses or ends.
 - The four dots on the dial show progress toward a long break. A short
   five-note melody plays when a timer ends and completion sound is enabled.
 

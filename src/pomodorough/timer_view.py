@@ -38,11 +38,6 @@ _DAYLIGHT_STOPS: tuple[tuple[float, str], ...] = (
     (0.42, "#a3e2ff"),
     (0.77, "#fff5cd"),
 )
-_DUSK_STOPS: tuple[tuple[float, str], ...] = (
-    (0.0, "#b6b9ff"),
-    (0.42, "#ffc4b2"),
-    (0.77, "#ffe7b5"),
-)
 _VALLEY_RIDGE: tuple[tuple[float, float], ...] = (
     (0, 75), (17, 62), (21, 67), (25, 66), (40, 78), (54, 80), (69, 73),
     (80, 65), (84, 67), (93, 60), (100, 64), (100, 100), (0, 100),
@@ -76,17 +71,17 @@ def _gradient_color(stops: tuple[tuple[float, str], ...], offset: float) -> QCol
     return QColor(stops[-1][1])
 
 
-def _focus_backdrop_at(x_pct: float, y_pct: float, dusk: bool) -> QColor:
+def _focus_backdrop_at(x_pct: float, y_pct: float) -> QColor:
     point = QPointF(x_pct, y_pct)
     if _FOOTHILLS_POLYGON.containsPoint(point, Qt.FillRule.OddEvenFill):
         return QColor("#174562")
     if _VALLEY_POLYGON.containsPoint(point, Qt.FillRule.OddEvenFill):
         return QColor("#317786")
-    return _gradient_color(_DUSK_STOPS if dusk else _DAYLIGHT_STOPS, y_pct / 100.0)
+    return _gradient_color(_DAYLIGHT_STOPS, y_pct / 100.0)
 
 
-def _focus_tick_color(x_pct: float, y_pct: float, dusk: bool) -> QColor:
-    backdrop = _focus_backdrop_at(x_pct, y_pct, dusk)
+def _focus_tick_color(x_pct: float, y_pct: float) -> QColor:
+    backdrop = _focus_backdrop_at(x_pct, y_pct)
     return max(
         (QColor(PLATFORM_DEEP), QColor(PORCELAIN)),
         key=lambda ink: contrast_ratio(ink, backdrop),
@@ -170,9 +165,7 @@ class _ClockRenderer:
         progress: float,
         tick_count: int = 25,
         dots: int = 0,
-        dusk: bool = False,
     ) -> None:
-        self.dusk = dusk
         self.painter = painter
         self.geometry = geometry
         self.time_text = time_text
@@ -225,7 +218,7 @@ class _ClockRenderer:
     def _paint_handoff(self, _background: QPixmap, handoff: _SkyHandoff) -> _ClockRenderer:
         outgoing = _ClockRenderer(
             self.painter, self.geometry, time_text="", phase_text="", status_text="",
-            phase_id=handoff.previous_phase, progress=handoff.previous_arc, dusk=self.dusk,
+            phase_id=handoff.previous_phase, progress=handoff.previous_arc,
             tick_count=handoff.previous_ticks,
         )
         self.night = handoff.fraction if outgoing.daylight_ink else 1 - handoff.fraction
@@ -287,7 +280,7 @@ class _ClockRenderer:
         painter.scale(dial.width() / 100, dial.height() / 100)
         sky = QLinearGradient(0, 0, 0, 100)
         if self.phase_id == "focus":
-            for stop, color in (_DUSK_STOPS if self.dusk else _DAYLIGHT_STOPS):
+            for stop, color in _DAYLIGHT_STOPS:
                 sky.setColorAt(stop, QColor(color))
         elif self.phase_id == "short_break":
             sky.setColorAt(0, QColor("#0c233c"))
@@ -486,7 +479,7 @@ class _ClockRenderer:
         mid_radius = (0.91 + inner_frac) * 25.0
         x_pct = 50.0 + mid_radius * math.sin(angle)
         y_pct = 50.0 - mid_radius * math.cos(angle)
-        return _focus_tick_color(x_pct, y_pct, self.dusk)
+        return _focus_tick_color(x_pct, y_pct)
 
     def _paint_ticks(self) -> None:
         radius = self.geometry.radius
@@ -665,7 +658,6 @@ class ClockWidget(QWidget):
     def __init__(self, strings: Strings | None = None) -> None:
         super().__init__()
         self.strings = strings or Strings()
-        self.dusk = False
         self.phase_id = "focus"
         self.time_text = "25:00"
         self.phase_text = self.strings.text("phase.focus").upper()
@@ -917,7 +909,7 @@ class ClockWidget(QWidget):
         if width <= 0 or height <= 0:
             return None
         dpr = float(self.devicePixelRatioF())
-        key = (width, height, dpr, self.phase_id, self.dusk)
+        key = (width, height, dpr, self.phase_id)
         cached = self._dial_bg_cache
         if cached is not None and cached[0] == key:
             return cached[1]
@@ -936,7 +928,6 @@ class ClockWidget(QWidget):
             progress=self.progress,
             tick_count=self.tick_count,
             dots=self.dots,
-            dusk=self.dusk,
         ).paint_static_background()
         bg_painter.end()
         self._dial_bg_cache = (key, pixmap)
@@ -958,5 +949,4 @@ class ClockWidget(QWidget):
             progress=self.progress,
             tick_count=self.tick_count,
             dots=self.dots,
-            dusk=self.dusk,
         ).paint(background=background, handoff=handoff)

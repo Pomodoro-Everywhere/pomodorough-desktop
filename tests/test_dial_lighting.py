@@ -47,7 +47,7 @@ class ContrastPainter(QPainter):
 
 def _paint_and_measure(
     phase: str, progress: float | None, font_family: str | None = None, *,
-    handoff: _SkyHandoff | None = None, dusk: bool = False,
+    handoff: _SkyHandoff | None = None,
 ) -> dict:
     canvas = QImage(320, 320, QImage.Format.Format_RGB32)
     if handoff and handoff.previous_phase == "focus":
@@ -61,7 +61,7 @@ def _paint_and_measure(
     try:
         renderer = _ClockRenderer(
             painter, geometry, time_text="100:00", phase_text=phase, phase_id=phase,
-            status_text=status, progress=effective_progress, dots=4, dusk=dusk,
+            status_text=status, progress=effective_progress, dots=4,
         )
         background = None
         if handoff is not None:
@@ -70,7 +70,7 @@ def _paint_and_measure(
             with QPainter(background) as painter_bg:
                 _ClockRenderer(
                     painter_bg, geometry, time_text="", phase_text="", phase_id=phase,
-                    status_text="", progress=effective_progress, dusk=dusk,
+                    status_text="", progress=effective_progress,
                 ).paint_static_background()
         with patch.object(renderer, "_effective_progress", return_value=effective_progress):
             renderer.paint(background=background, handoff=handoff)
@@ -95,14 +95,13 @@ def test_dial_labels_contrast_across_fallback_font_families(font_family, phase, 
     assert min(ratios.values()) >= TEXT_CONTRAST, (font_family, phase, progress, ratios)
 
 
-@pytest.mark.parametrize("dusk", [False, True])
 @pytest.mark.parametrize("rest", ["short_break", "long_break"])
 @pytest.mark.parametrize("fraction", [0, 0.25, 0.49, 0.50, 0.51, 0.75, 1])
-def test_sky_transition_keeps_clock_and_dots_legible(rest, fraction, dusk):
+def test_sky_transition_keeps_clock_and_dots_legible(rest, fraction):
     for previous, phase in [("focus", rest), (rest, "focus")]:
         handoff = _SkyHandoff(previous, 1.0, fraction)
         for progress in (0.0, None):
-            ratios = _paint_and_measure(phase, progress, handoff=handoff, dusk=dusk)
+            ratios = _paint_and_measure(phase, progress, handoff=handoff)
             assert min(ratios.values()) >= TEXT_CONTRAST, (phase, progress, ratios)
 
 
