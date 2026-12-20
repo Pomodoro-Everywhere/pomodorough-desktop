@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import date, timedelta
 from typing import Any
 
-from PySide6.QtCore import QDate, QDateTime, QLocale, QRectF, Qt, Signal
+from PySide6.QtCore import QDate, QDateTime, QLocale, QRectF, Qt, QTime, Signal
 from PySide6.QtGui import QBrush, QColor, QMouseEvent, QPainter, QPen
 from PySide6.QtWidgets import (
     QDateEdit,
@@ -70,8 +70,9 @@ def _local_time(stamp: int) -> str:
 
 
 def midnight(day: date) -> int:
-    # Convert each midnight separately. A local day can be 23 or 25 hours.
-    return int(datetime.combine(day, time.min).timestamp() * 1000)
+    # Convert each midnight separately. A local day can be 23 or 25 hours,
+    # and QDateTime handles 1970-01-01 on Windows where mktime() raises EINVAL.
+    return QDateTime(QDate(day.year, day.month, day.day), QTime(0, 0)).toMSecsSinceEpoch()
 
 
 def focus_totals(sessions: list[Session], day: date) -> tuple[int, int]:

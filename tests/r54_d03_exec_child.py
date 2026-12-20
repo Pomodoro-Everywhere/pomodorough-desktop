@@ -93,6 +93,10 @@ def reveal_errors_inside_modal_dialog(app, page, screen):
             dialog.exec()
         app.quit()
 
+    screen._row_resize_timer.stop()
+    screen._resize_task_rows()
+    pump_events([])
+    screen._row_resize_timer.stop()
     screen._focused_delete_id = fail_focus_lookup
     QTimer.singleShot(10000, page, app.quit)  # Bound; cancelled with the page.
     QTimer.singleShot(0, page, run_dialogs)
