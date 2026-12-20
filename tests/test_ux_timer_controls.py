@@ -113,12 +113,14 @@ def test_skip_follows_mutation_fence(screen) -> None:
 
 def test_button_block_height_is_stable_across_idle_and_active(screen) -> None:
     _render(screen, "idle", skip_destination="short_break")
-    assert screen.finish_hint.isHidden()
     idle_height = screen.secondary_actions.sizeHint().height()
     _render(screen, "running")
     assert screen.secondary_actions.sizeHint().height() == idle_height
-    assert screen.finish_hint.isVisibleTo(screen)
-    assert screen.finish_hint.text()
+    guidance = screen.strings.text("timer.finish_detail")
+    assert guidance
+    for button in (screen.finish_button, screen.cancel_button):
+        assert button.toolTip() == guidance
+        assert button.accessibleDescription() == guidance
 
 
 def test_task_picker_empty_label_is_no_task(screen) -> None:

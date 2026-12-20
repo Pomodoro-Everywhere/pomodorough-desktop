@@ -219,10 +219,8 @@ class TasksScreen(QFrame):
         self.task_title.setObjectName("sectionTitle")
         self.task_title.setWordWrap(True)
         header.addWidget(self.task_title)
-        self.task_subtitle = QLabel(self.strings.text("task.board_detail"))
-        self.task_subtitle.setObjectName("taskSubtitle")
-        self.task_subtitle.setWordWrap(True)
-        header.addWidget(self.task_subtitle)
+        self.task_title.setToolTip(self.strings.text("task.board_detail"))
+        self.task_title.setAccessibleDescription(self.task_title.toolTip())
         self.task_totals = QLabel(self._empty_totals())
         self.task_totals.setObjectName("countBadge")
         self.task_totals.setWordWrap(True)
@@ -546,7 +544,7 @@ class TasksScreen(QFrame):
         # column would squeeze them vertically. Claim the wrapped height.
         # Clear first: heightForWidth honors the current minimum height,
         # which would freeze a stale enlarged value after font shrink.
-        for label in (self.task_title, self.task_subtitle, self.task_totals):
+        for label in (self.task_title, self.task_totals):
             width = label.width()
             if width <= 0 or not label.isVisible():
                 continue

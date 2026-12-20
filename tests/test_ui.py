@@ -2089,7 +2089,7 @@ class MainWindowDurationTests(unittest.TestCase):
 
         tasks = self.window.tasks_screen
         self.assertTrue(tasks.tasks_empty.isVisible())
-        for label in (tasks.task_title, tasks.task_subtitle, tasks.task_totals):
+        for label in (tasks.task_title, tasks.task_totals):
             self.assertLessEqual(label.height(), label.sizeHint().height())
 
     def test_arrivals_is_separate_tab_next_to_tasks(self) -> None:

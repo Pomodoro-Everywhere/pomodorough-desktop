@@ -511,7 +511,7 @@ class ArrivalsScreen(QFrame):
         heading = QVBoxLayout()
         title = QLabel(self.strings.text("arrivals.title"))
         title.setObjectName("sectionTitle")
-        self.history_scope = QLabel(self.strings.text("arrivals.scope"))
+        self.history_scope = QLabel(self.strings.plural("history.today", 0, minutes=0))
         self.history_scope.setObjectName("taskSubtitle")
         self.history_scope.setWordWrap(True)
         self.sync_hint = QLabel(self.strings.text("arrivals.sync_hint"))
@@ -699,7 +699,7 @@ class ArrivalsScreen(QFrame):
         self.history_count.setToolTip(scope)
         self.history_count.setAccessibleDescription(scope)
         today = self.strings.plural("history.today", finished, minutes=minutes)
-        self.history_scope.setText(today if retained else scope)
+        self.history_scope.setText(today)
         self.history_list.setAccessibleDescription(
             self.strings.plural("arrivals.total_description", count)
         )
