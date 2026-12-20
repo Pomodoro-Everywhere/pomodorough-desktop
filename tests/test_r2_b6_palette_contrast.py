@@ -41,6 +41,7 @@ from pomodorough.shared_core import SharedCore
 from pomodorough.storage import Store
 from pomodorough.timer_view import ClockWidget
 from pomodorough.ui import MainWindow
+from pomodorough.ui_motion import PageFade, _Reveal
 from test_ui import FakeCloud, MemorySecretStore
 
 TEXT_LIMIT = 4.5
@@ -201,6 +202,9 @@ def _open_screen(app: QApplication, window: MainWindow, screen: str) -> QWidget:
 
 def _grab(app: QApplication, window: QWidget) -> QImage:
     _process(app)
+    # Sample settled widget coordinates, independent of the animation clock.
+    for effect in window.findChildren(_Reveal) + window.findChildren(PageFade):
+        effect.animation.setCurrentTime(effect.animation.duration())
     return window.grab().toImage().convertToFormat(QImage.Format.Format_RGB32)
 
 

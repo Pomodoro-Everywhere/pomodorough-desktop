@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .ui_motion import PageFade, motion_enabled, reveal
 from .account_resolution_controller import build_account_presentation
 from .arrivals_screen import ArrivalsScreen
 from .core import _local_tz_signature, completed_focus_count_for_day, format_remaining, parse_timestamp_ms
@@ -90,6 +91,16 @@ class PageStack(QStackedWidget):
     content and ignores the minimum set on the widget. Reporting no
     height-for-width lets the header fit set how short the page may get.
     """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.fade = PageFade(self)
+
+    def show_page(self, index: int) -> None:
+        if self.currentIndex() == index:
+            return
+        self.setCurrentIndex(index)
+        self.fade.start()
 
     def hasHeightForWidth(self) -> bool:
         return False
@@ -442,13 +453,14 @@ class MainWindowViewMixin:
         self._immersive = active
         opacity = 0.8 if active else 1.0
         self._nav_fade.stop()
-        if self.isVisible() and self.style().styleHint(QStyle.StyleHint.SH_Widget_Animate):
+        if motion_enabled(self):
             self._nav_fade.setStartValue(self._nav_opacity.opacity())
             self._nav_fade.setEndValue(opacity)
             self._nav_fade.start()
         else:
             self._nav_opacity.setOpacity(opacity)
         self.timer_screen.task_selector_panel.setVisible(not active)
+        reveal(self.timer_screen.controls_column)
         focus = not self.tasks_screen.assignment.isHidden()
         self.timer_screen.assignment.setVisible(focus and not active)
         self.timer_screen.change_task.setVisible(focus and active)
@@ -682,7 +694,7 @@ class MainWindowViewMixin:
             return QSize(0, 0)
 
     def _display_screen(self, index: int) -> None:
-        self.page_stack.setCurrentIndex(index)
+        self.page_stack.show_page(index)
         if index and self._immersive:
             self._set_immersive(False)
         self.navigation.select(index)
@@ -934,6 +946,8 @@ class MainWindowViewMixin:
         summary = "" if state.active else " · ".join(str(spin.value()) for spin in self.duration_spins.values())
         if summary != self._duration_summary:
             self._duration_summary = summary
+            reveal(self.settings_button)
+            reveal(self.timer_screen.right_panel)
             self._schedule_nav_reflow()
         title = ""
         if state.active and state.display_timer.get("phase") == "focus":
@@ -955,6 +969,7 @@ class MainWindowViewMixin:
         show_dock = state.active and self.page_stack.currentIndex() != 0
         if self.timer_dock.isHidden() == show_dock:
             self.timer_dock.setVisible(show_dock)
+            reveal(self.timer_dock)
             self._schedule_nav_reflow()
         if show_dock:
             context = title or self.strings.text(f"phase.{state.display_timer['phase']}")
@@ -1228,7 +1243,7 @@ class MainWindowViewMixin:
                 message += " · " + self.strings.text("sync.completion_local")
             if getattr(self, "_completion_error", ""):
                 message += " · " + self._completion_error
-        self.network_screen.save_status.setText(message)
+        self.network_screen.set_save_status(message)
 
     def _render_account_button_mode(self) -> None:
         enabled = self.replication_mode == "centralized"
@@ -1255,6 +1270,7 @@ class MainWindowViewMixin:
             self.account_button.setToolTip(tooltip)
         if self.account_button.accessibleName() != accessible:
             self.account_button.setAccessibleName(accessible)
+            reveal(self.account_button)
 
     def _cached_iroh_room_value(self) -> Any:
         try:

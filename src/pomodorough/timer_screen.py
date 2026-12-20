@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .ui_motion import reveal
 from . import __version__, task_picker_row, timer_settings_placement
 from .core import (
     ACTIVE_STATUSES,
@@ -578,6 +579,7 @@ class TimerScreen(QWidget):
         self.right_panel.setVisible(visible)
         if hasattr(self, "settings_scroll"):
             self.settings_scroll.setVisible(visible)
+        reveal(self.right_panel if visible else self.controls_column)
         # C M3: the settings column takes width from the controls.
         self._bound_controls_width()
         self.dial_form.schedule()
@@ -963,6 +965,8 @@ class TimerScreen(QWidget):
         ):
             return
         self._controls_signature = signature
+        reveal(self.controls_column)
+        reveal(self.right_panel)
         self.primary_button.setText(
             primary_label(self.strings, state.status, selected_phase)
         )
@@ -1075,6 +1079,7 @@ class TimerScreen(QWidget):
         self._task_selector_signature = signature
         self._populate_task_selector(choices, selected_task_id)
         self._configure_task_selector(mutations_enabled)
+        reveal(self.controls_column)
 
     def invalidate_task_selector(self) -> None:
         self._task_selector_signature = None

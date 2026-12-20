@@ -3,6 +3,8 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
+from .ui_motion import reveal
+
 
 class FloatingTimer(QDialog):
     def __init__(self, parent: QWidget | None, title: str = "Pomodorough") -> None:
@@ -37,9 +39,14 @@ class FloatingTimer(QDialog):
         metrics = self.task.fontMetrics()
         width = self.digits.fontMetrics().horizontalAdvance("000:00")
         self.task.setText(metrics.elidedText(title, Qt.TextElideMode.ElideRight, width))
-        self.task.setToolTip(title)
         self.task.setVisible(bool(title))
+        if self.task.toolTip() != title:
+            self.task.setToolTip(title)
+            reveal(self.task)
         for target, source in ((self.primary, primary), (self.finish, finish)):
+            changed = target.text() != source.text() or target.isHidden() != source.isHidden()
             target.setText(source.text())
             target.setEnabled(source.isEnabled())
             target.setVisible(not source.isHidden())
+            if changed:
+                reveal(target)

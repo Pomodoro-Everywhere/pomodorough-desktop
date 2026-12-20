@@ -46,6 +46,7 @@ from pomodorough.railway_palette import (
 )
 from pomodorough.tasks_screen import FOCUS_COLUMN, TaskFocusButton, TasksScreen
 from pomodorough.timer_screen import TimerScreen
+from pomodorough.ui_motion import PageFade, _Reveal
 from pomodorough.ui_views import MainWindowViewMixin
 
 PALETTE_ROLES = {
@@ -124,6 +125,9 @@ def _composed_stylesheet() -> str:
 
 def _grab(app: QApplication, widget: QWidget) -> QImage:
     _process(app)
+    # Compare the indicator at its final position in both button states.
+    for effect in widget.findChildren(_Reveal) + widget.findChildren(PageFade):
+        effect.animation.setCurrentTime(effect.animation.duration())
     return widget.grab().toImage().convertToFormat(QImage.Format.Format_RGB32)
 
 

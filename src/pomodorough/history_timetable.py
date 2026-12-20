@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .ui_motion import reveal
 from .arrival_minutes_wording import arrival_minutes
 from .core import counted_run_ms, parse_timestamp_ms, shown_run_minutes
 from .localization import Strings
@@ -154,8 +155,10 @@ class DayStrip(QWidget):
         self.update()
 
     def highlight(self, index: int) -> None:
-        self.current = index
-        self.update()
+        if self.current != index:
+            self.current = index
+            reveal(self)
+            self.update()
 
     def _bounds(self, index: int) -> QRectF:
         first, last, _, _ = self.blocks[index]
@@ -239,6 +242,8 @@ class HistoryTimetable(QDialog):
         ]))
         self.visible_sessions = [s for s in self.sessions if s.intersects(first, last)]
         self._show_range()
+        reveal(self.summary)
+        reveal(self.rows)
         self.rows.clear()
         for session in self.visible_sessions:
             self.rows.addItem(session.description(self.strings, self.tasks))
@@ -260,6 +265,7 @@ class HistoryTimetable(QDialog):
             first = max(first, ((left - padding) // 60_000) * 60_000)
             last = min(last, ((right + padding + 59_999) // 60_000) * 60_000)
         self.strip.show_day(first, last, self.visible_sessions)
+        reveal(self.strip)
 
     def _repeat(self) -> None:
         index = self.rows.currentRow()

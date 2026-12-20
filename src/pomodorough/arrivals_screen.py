@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .ui_motion import reveal
 from .arrival_minutes_wording import arrival_minutes
 from .core import TERMINAL_STATUSES, _local_tz_signature
 from .history_timetable import HistoryTimetable, Session, focus_totals
@@ -628,6 +629,7 @@ class ArrivalsScreen(QFrame):
         finally:
             self.history_list.setUpdatesEnabled(True)
         self._restore_arrival(current_id, scroll, anchor)
+        reveal(self.history_list)
 
     def _signature(
         self,

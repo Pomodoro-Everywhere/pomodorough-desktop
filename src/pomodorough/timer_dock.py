@@ -6,6 +6,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy
 
+from .ui_motion import reveal
+
 
 class TimerDock(QFrame):
     """Active session controls for pages away from the main clock."""
@@ -34,6 +36,8 @@ class TimerDock(QFrame):
     def update_timer(
         self, timer: dict[str, Any], digits: str, context: str, primary: QPushButton
     ) -> None:
+        if context != self.title.accessibleName() or self.toggle.text() != primary.text():
+            reveal(self)
         self._timer = timer.copy()
         self.clock.setText(digits)
         self.clock.setAccessibleName(f"{self._open_timer}, {digits}")

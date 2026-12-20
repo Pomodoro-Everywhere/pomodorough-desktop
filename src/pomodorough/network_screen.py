@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .ui_motion import reveal
 from .eliding_combo import ElidingComboBox
 from .font_families import MONO_CSS
 from .localization import Strings
@@ -458,6 +459,11 @@ class NetworkScreen(QFrame):
             self._iroh_route_requested,
         )
 
+    def set_save_status(self, message: str) -> None:
+        if self.save_status.text() != message:
+            self.save_status.setText(message)
+            reveal(self.save_status)
+
     def render(
         self,
         *,
@@ -485,6 +491,7 @@ class NetworkScreen(QFrame):
             return
         self.set_replication_mode(replication_mode)
         self._render_signature = signature
+        reveal(self)
         self._render_status_and_account(
             replication_mode, iroh_status, cloud_authenticated, cloud_deleting_account
         )

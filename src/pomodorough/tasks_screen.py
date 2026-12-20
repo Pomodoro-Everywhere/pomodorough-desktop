@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .ui_motion import reveal
 from .core import (
     normalize_task_title,
     shown_run_minutes,
@@ -585,6 +586,7 @@ class TasksScreen(QFrame):
         )
         if signature == self._render_signature:
             if selection_changed:
+                reveal(self.task_table)
                 for row in range(self.task_table.rowCount()):
                     button = self.task_table.cellWidget(row, FOCUS_COLUMN)
                     button.show_selection(button.property("taskId") == selected_task_id)
@@ -599,9 +601,10 @@ class TasksScreen(QFrame):
         self.add_task_button.setEnabled(mutations_enabled)
         focused_action = self._focused_task_action()
         self._populate_task_table(tasks, summaries, mutations_enabled)
-        self._apply_board()
         self.task_table.setVisible(bool(tasks))
+        self._apply_board()
         self.tasks_empty.setVisible(not tasks)
+        reveal(self.tasks_empty)
         self._restore_action_focus(*focused_action)
         self.link_undo_tab_order()
         self._schedule_row_resize()
@@ -657,6 +660,7 @@ class TasksScreen(QFrame):
         self._completed_button.setVisible(bool(count))
         marker = "▾" if self._completed_button.isChecked() else "▸"
         self._completed_button.setText(f"{marker} {self.strings.text('arrivals.status.completed')} ({count})")
+        reveal(self.task_table)
 
     def _style_pin(self, title: QTableWidgetItem, pinned: bool) -> None:
         hint = self.strings.text("task.title_tooltip", task=title.text())
@@ -1003,6 +1007,7 @@ class TasksScreen(QFrame):
             # The owner could not record the delete and withdrew it.
             return
         self.undo_banner.present(title)
+        reveal(self.undo_banner)
         self.undo_window_changed.emit()
         self._rerender()
 
