@@ -205,7 +205,6 @@ class TimerScreen(QWidget):
         secondary_layout.addWidget(self.skip_button)
         secondary_layout.addWidget(self.stop_sound_button)
         column_layout.addLayout(secondary_layout)
-        column_layout.addWidget(self.first_focus)
         # B1: the column scrolls so the primary action keeps its height.
         self.controls_scroll = TimerControlsScroll(
             self.controls_column,
@@ -230,17 +229,10 @@ class TimerScreen(QWidget):
         layout.addWidget(self.primary_button)
         layout.addWidget(self.change_task)
         layout.addWidget(self.continue_task)
-        self._first_focus = False
-        self.first_focus = QLabel(self.strings.text("timer.first"))
-        self.finish_hint = QLabel(self.strings.text("timer.finish_detail"))
+        finish_detail = self.strings.text("timer.finish_detail")
         for button in (self.finish_button, self.cancel_button):
-            button.setToolTip(self.finish_hint.text())
-            button.setAccessibleDescription(self.finish_hint.text())
-        for hint in (self.first_focus, self.finish_hint):
-            hint.setWordWrap(True)
-            hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            hint.hide()
-        layout.addWidget(self.finish_hint)
+            button.setToolTip(finish_detail)
+            button.setAccessibleDescription(finish_detail)
 
     def _build_action_buttons(self) -> None:
         self.primary_button = WrappingPushButton(
@@ -489,18 +481,16 @@ class TimerScreen(QWidget):
     def _build_pattern_heading(self) -> None:
         label = QLabel(self.strings.text("pattern.title"))
         label.setObjectName("sectionTitle")
+        label.setToolTip(self.strings.text("pattern.detail"))
+        label.setAccessibleDescription(label.toolTip())
         label.setWordWrap(True)
         self.right_layout.addWidget(label)
-        detail = QLabel(self.strings.text("pattern.detail"))
-        detail.setObjectName("taskSubtitle")
-        detail.setWordWrap(True)
-        self.right_layout.addWidget(detail)
         self.pattern_scope = QLabel("")
         self.pattern_scope.setObjectName("taskSubtitle")
         self.pattern_scope.setWordWrap(True)
         self.pattern_scope.setAccessibleName(self.strings.text("pattern.next_scope"))
         self.right_layout.addWidget(self.pattern_scope)
-        self._settings_heading_labels = (label, detail, self.pattern_scope)
+        self._settings_heading_labels = (label, self.pattern_scope)
 
     def _build_phase_buttons(self) -> None:
         self.phase_group = QButtonGroup(self)
@@ -551,12 +541,10 @@ class TimerScreen(QWidget):
     def _build_auto_break_controls(self, settings: dict[str, Any]) -> None:
         self.auto_breaks = WrappingCheckBox(self.strings.text("pattern.auto_breaks"))
         self.auto_breaks.setChecked(bool(settings.get("autoStartBreaks")))
+        self.auto_breaks.setToolTip(self.strings.text("pattern.auto_breaks_detail"))
+        self.auto_breaks.setAccessibleDescription(self.auto_breaks.toolTip())
         self.auto_breaks.toggled.connect(self.auto_breaks_changed)
         self.right_layout.addWidget(self.auto_breaks)
-        detail = QLabel(self.strings.text("pattern.auto_breaks_detail"))
-        detail.setObjectName("taskSubtitle")
-        detail.setWordWrap(True)
-        self.right_layout.addWidget(detail)
 
     def _build_alert_notice(self) -> None:
         self.alert_guarantee = QLabel(self.strings.text("pattern.alert_guarantee"))
@@ -916,7 +904,6 @@ class TimerScreen(QWidget):
         )
         progress = long_break_progress(completed)
         changed = self.clock.dots != progress
-        self._first_focus = not history and state.status == "idle" and state.display_timer["phase"] == "focus"
         self.clock.set_state(
             format_remaining(state.remaining),
             phase_label,
@@ -949,7 +936,6 @@ class TimerScreen(QWidget):
         sound_active: bool,
         skip_destination: str | None = None,
     ) -> None:
-        self._render_guidance(state, sound_active)
         signature = (
             state.status,
             state.display_timer["phase"],
@@ -990,13 +976,6 @@ class TimerScreen(QWidget):
         self.pattern_scope.setText(
             self.strings.text("pattern.next_scope") if state.active else ""
         )
-
-    def _render_guidance(self, state: TimerRenderState, sound_active: bool) -> None:
-        # Keep Stop sound and the primary action reachable when space is tight.
-        # The action descriptions still carry the finish guidance.
-        room = not sound_active and not self.clock.compact_readout
-        self.first_focus.setVisible(room and self._first_focus and state.status == "idle")
-        self.finish_hint.setVisible(room and state.active and state.display_timer["phase"] == "focus")
 
     def _render_secondary_actions(
         self,

@@ -50,6 +50,9 @@ def test_focus_entering_the_form_scrolls_it_into_view(app, tmp_path, locale, poi
         _shrink_to_minimum(app, window)
         window.navigation.screen_requested.emit(1)
         _process(app)
+        screen = window.tasks_screen
+        screen.tasks_empty.setMinimumHeight(window.tasks_page.viewport().height())
+        _process(app)
         bar = window.tasks_page.verticalScrollBar()
         for widget in (window.tasks_screen.task_input, window.tasks_screen.add_task_button):
             window.navigation.setFocus(Qt.FocusReason.OtherFocusReason)

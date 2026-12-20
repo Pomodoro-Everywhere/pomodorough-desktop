@@ -1,7 +1,7 @@
 """Choose where a task selection made during a focus should apply."""
 
 from PySide6.QtCore import QSignalBlocker
-from PySide6.QtWidgets import QLabel, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QSizePolicy, QVBoxLayout, QWidget
 
 from .eliding_combo import ElidingComboBox
 from .localization import Strings
@@ -15,12 +15,9 @@ class TaskAssignment(QWidget):
         self.combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.combo.setAccessibleName(strings.text("task.assignment"))
         self.combo.addItems([strings.text("task.switch"), strings.text("task.next")])
-        self.explanation = QLabel()
-        self.explanation.setWordWrap(True)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.combo)
-        layout.addWidget(self.explanation)
         self.combo.currentIndexChanged.connect(self._explain)
         self._explain()
         self.hide()
@@ -30,8 +27,8 @@ class TaskAssignment(QWidget):
 
     def _explain(self) -> None:
         detail = self.strings.text("task.next_detail" if self.next_only() else "task.switch_detail")
-        self.explanation.setText(detail)
         self.combo.setAccessibleDescription(detail)
+        self.combo.setToolTip(detail)
 
     def show_for_focus(self, focus: bool) -> None:
         if not focus and self.next_only():

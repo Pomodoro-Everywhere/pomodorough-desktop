@@ -1,4 +1,4 @@
-"""R52-D06: task explanation and daily totals wrap and reflow intact.
+"""R52-D06: task title and daily totals wrap and reflow intact.
 
 Qt 6.11.1 verified; allowed 6.8-6.12. Layout-only: no raw WASM envelope
 here (covered by domain envelope proofs); this file asserts Qt geometry.
@@ -103,14 +103,15 @@ def _fresh_need(label: QLabel) -> int:
     return probe.heightForWidth(max(1, label.width()))
 
 
-def _header_labels(window: MainWindow) -> tuple[QLabel, QLabel, QLabel]:
+def _header_labels(window: MainWindow) -> tuple[QLabel, QLabel]:
     found = {
         label.objectName(): label
         for label in window.tasks_screen.findChildren(QLabel)
     }
+    assert "taskSubtitle" not in found
+    assert found["sectionTitle"].accessibleDescription() == window.tasks_screen.strings.text("task.board_detail")
     return (
         found["sectionTitle"],
-        found["taskSubtitle"],
         found["countBadge"],
     )
 
