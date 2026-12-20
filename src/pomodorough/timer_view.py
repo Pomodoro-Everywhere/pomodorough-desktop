@@ -112,9 +112,9 @@ class _ClockGeometry:
 
     def display_board(self) -> QRectF:
         return QRectF(
-            self.center.x() - self.radius * 0.79,
+            self.center.x() - self.radius * 0.72,
             self.center.y() - self.radius * 0.27,
-            self.radius * 1.58,
+            self.radius * 1.44,
             self.radius * 0.54,
         )
 
@@ -224,8 +224,7 @@ class _ClockRenderer:
         self.night = handoff.fraction if outgoing.daylight_ink else 1 - handoff.fraction
         # A continuous ink blend would disappear against the sky at twilight.
         self.twilight = 1 - abs(2 * handoff.fraction - 1)
-        if handoff.fraction < 0.5:
-            self.daylight_ink = outgoing.daylight_ink
+        self.daylight_ink = self.night < 0.5
         twilight = math.sin(self.night * math.pi)
         outgoing._paint_sky()
         self.painter.save()
@@ -295,7 +294,7 @@ class _ClockRenderer:
 
     def _paint_blue_hour(self, twilight: float) -> QColor:
         if self.daylight_ink:
-            mid = _blend_rgba(QColor("#6fa5cc"), QColor("#4c81ab"), min(1.0, self.night * 2.0))
+            mid = _blend_rgba(QColor("#82b8de"), QColor("#74acd5"), min(1.0, self.night * 2.0))
             alpha = twilight ** 1.05
         else:
             mid = _blend_rgba(QColor("#3f6f98"), QColor("#1c405e"), max(0.0, (self.night - 0.5) * 2.0))
@@ -548,10 +547,8 @@ class _ClockRenderer:
 
     def _time_layout(self, board: QRectF) -> tuple[QRectF, QFont]:
         if getattr(self.painter.device(), "immersive", False):
-            board = board.adjusted(
-                -board.width() * 0.035, -board.height() * 0.035,
-                board.width() * 0.035, board.height() * 0.035,
-            )
+            # Grow vertically for immersive readability without crossing the outer snow peaks.
+            board = board.adjusted(0, -board.height() * 0.035, 0, board.height() * 0.035)
         font = QFont(self.painter.font())
         font.setWeight(QFont.Weight.Bold)
         font.setPixelSize(max(1, round(self.geometry.side * 0.28)))
@@ -615,28 +612,23 @@ class _ClockRenderer:
         boxes.append(QRectF(center.x() - 1.5 * radius * 0.1 - dot_r, dots_y - dot_r, 3.0 * radius * 0.1 + 2 * dot_r, 2 * dot_r))
         return boxes
 
-    def _touches_snow(self, box: QRectF) -> bool:
-        dial = self.geometry.dial
-        side = self.geometry.side
-        return (
-            box.bottom() > dial.top() + side * 0.53
-            and (box.left() < dial.left() + side * 0.14 or box.right() > dial.left() + side * 0.86)
-        )
+    def _twilight_shadow_color(self) -> QColor:
+        if self.night <= 0.5:
+            return _blend_rgba(QColor("#eef9ff"), QColor("#3a5a73"), self.night * 2.0)
+        return _blend_rgba(QColor("#3a5a73"), QColor("#0c1b39"), (self.night - 0.5) * 2.0)
 
     def _paint_backlight(self, board: QRectF) -> None:
-        # The sky and blue-hour twilight gradient keep normal readouts readable
-        # without any blob behind the digits. Only a wide light-ink readout that
-        # reaches the snow peaks gets a soft edge fade at those peaks.
-        if self.daylight_ink:
+        # User shadow preset: day alpha 0, night alpha 0, twilight per-element
+        # soft blur (#3a5a73 @ 0.59, power 4.5, blur 5.5%, spread 1.03 x 1.09).
+        alpha = 0.59 * (math.sin(self.night * math.pi) ** 4.5)
+        if alpha <= 0.001:
             return
-        boxes = [box for box in self._backlight_boxes(board) if self._touches_snow(box)]
-        if not boxes:
-            return
+        color = self._twilight_shadow_color()
         blur = 0.055 * self.geometry.side
         glow = QRadialGradient(QPointF(), 1)
-        for stop, weight in ((0.0, 0.82), (0.62, 0.78), (0.86, 0.42), (1.0, 0.0)):
-            tint = QColor(PLATFORM_DEEP)
-            tint.setAlphaF(weight)
+        for stop, factor in ((0.0, 1.0), (0.35, 0.90), (0.60, 0.58), (0.80, 0.22), (1.0, 0.0)):
+            tint = QColor(color)
+            tint.setAlphaF(alpha * factor)
             glow.setColorAt(stop, tint)
         painter = self.painter
         painter.save()
@@ -645,10 +637,10 @@ class _ClockRenderer:
         painter.setClipPath(clip)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(glow)
-        for box in boxes:
+        for box in self._backlight_boxes(board):
             painter.save()
             painter.translate(box.center())
-            painter.scale(box.width() * 0.72 + blur * 1.35, box.height() * 0.76 + blur * 1.35)
+            painter.scale(box.width() * 1.03 * 0.5 + blur * 1.6, box.height() * 1.09 * 0.5 + blur * 1.6)
             painter.drawEllipse(QPointF(), 1, 1)
             painter.restore()
         painter.restore()
