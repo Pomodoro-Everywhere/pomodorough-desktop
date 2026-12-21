@@ -321,6 +321,12 @@ def _count_badge_beside_title(page) -> bool:
     return page.history_count.geometry().top() < title.bottom()
 
 
+def _use_long_history_heading(page, locale="en"):
+    # Cross the wrap threshold even when the current translation is short.
+    title = "⟦‼ SËSSÏØN HÏSTØRY ‼⟧" if locale == "ar-XB" else "SESSION HISTORY"
+    page.findChild(QLabel, "sectionTitle").setText(title)
+
+
 @LOCALES
 def test_arrivals_count_moves_under_the_title_only_while_the_row_is_too_wide(
     app, tmp_path, locale
@@ -329,6 +335,7 @@ def test_arrivals_count_moves_under_the_title_only_while_the_row_is_too_wide(
     with _tasks_window(app, tmp_path, locale, 600, 340) as window:
         window._show_screen(2)
         window.arrivals_screen.render([_arrival(index) for index in range(3)], {})
+        _use_long_history_heading(window.arrivals_screen, locale)
         _process(app, 30)
         page = window.arrivals_screen
         assert _count_badge_beside_title(page)
@@ -423,6 +430,7 @@ def test_arrivals_count_moves_under_the_title_when_the_page_narrows_in_two_steps
     so a sideways bar that comes and goes does not resize it either.
     """
     with _arrivals_page(app, 3) as page:
+        _use_long_history_heading(page)
         page.resize(page.width(), page._scroll.widget().minimumSizeHint().height() // 2)
         _process(app, 30)
         assert page._scroll.verticalScrollBar().maximum() > 0
@@ -447,6 +455,7 @@ def test_arrivals_header_follows_a_window_narrowed_through_the_exact_width(
     ):
         window._show_screen(2)
         window.arrivals_screen.render([_arrival(index) for index in range(3)], {})
+        _use_long_history_heading(window.arrivals_screen, "ar-XB")
         _process(app, 30)
         page = window.arrivals_screen
         exact = window.width() - _header_room(page) + _one_row_header_width(page)
