@@ -95,6 +95,14 @@ def test_dial_labels_contrast_across_fallback_font_families(font_family, phase, 
     assert min(ratios.values()) >= TEXT_CONTRAST, (font_family, phase, progress, ratios)
 
 
+@pytest.mark.parametrize("status, symbol", [("running", "▶︎"), ("paused", "⏸︎")])
+def test_dial_speaks_the_status_behind_the_symbol(status, symbol):
+    clock = ClockWidget()
+    clock.set_state("17:00", "Focus", clock.strings.text(f"status.rail.{status}"), 0.32)
+    assert clock._visible_status() == symbol
+    assert status in clock.accessibleDescription()
+
+
 @pytest.mark.parametrize("rest", ["short_break", "long_break"])
 @pytest.mark.parametrize("fraction", [0, 0.25, 0.49, 0.50, 0.51, 0.75, 1])
 def test_sky_transition_keeps_clock_and_dots_legible(rest, fraction):

@@ -748,7 +748,10 @@ class ClockWidget(QWidget):
             self.updateGeometry()
 
     def _visible_status(self) -> str:
-        return "" if self.status_text.upper() == self.strings.text("status.rail.idle").upper() else self.status_text
+        for state, symbol in (("idle", ""), ("running", "▶︎"), ("paused", "⏸︎")):
+            if self.status_text.upper() == self.strings.text(f"status.rail.{state}").upper():
+                return symbol
+        return self.status_text
 
     def _readout_face(self) -> ReadoutFace:
         state = ReadoutState(
