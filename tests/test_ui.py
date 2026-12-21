@@ -295,7 +295,7 @@ class MainWindowDurationTests(unittest.TestCase):
             [
                 "Show Timer screen",
                 "Show Tasks screen",
-                "Show Sessions screen",
+                "Show History screen",
                 "Show Sync screen",
             ],
         )
@@ -2095,7 +2095,7 @@ class MainWindowDurationTests(unittest.TestCase):
     def test_arrivals_is_separate_tab_next_to_tasks(self) -> None:
         self.assertEqual(
             [button.text() for button in self.window.screen_buttons],
-            ["TIMER", "TASKS", "SESSIONS", "SYNC"],
+            ["Timer", "Tasks", "History", "Sync"],
         )
         self.assertIs(self.window.page_stack.widget(2), self.window.arrivals_page)
         self.assertTrue(self.window.arrivals_page.isAncestorOf(self.window.history_list))
@@ -2172,7 +2172,7 @@ class MainWindowDurationTests(unittest.TestCase):
 
         self.window._show_screen(3)
 
-        self.assertEqual(self.window.screen_buttons[3].text(), "SYNC")
+        self.assertEqual(self.window.screen_buttons[3].text(), "Sync")
         self.assertIn("unavailable", self.window.network_unavailable.text().lower())
         self.assertFalse(self.window.iroh_panel.isEnabled())
         self.assertEqual(iroh.started, [])
