@@ -47,7 +47,6 @@ from .railway_palette import (
     signal_accent,
 )
 from .reflow_row import ReflowRow
-from .task_assignment import TaskAssignment
 from .task_completions import BoardCompletions
 from .task_rename_merge import confirm_rename_merge
 from .task_undo_banner import TaskUndoBanner
@@ -144,12 +143,11 @@ class TasksScreen(QFrame):
         layout.setContentsMargins(18, 16, 18, 18)
         layout.setSpacing(10)
         layout.addLayout(self._build_header())
-        self.assignment = TaskAssignment(strings)
-        layout.addWidget(self.assignment)
         self._form = self._build_form()
         layout.addLayout(self._form)
         self._build_table(layout)
         self.can_start = True
+        self.focus_active = False
         self._room: str | None = None
         self._preferences: Any = (
             QSettings(str(preferences_path), QSettings.Format.IniFormat)
@@ -580,7 +578,7 @@ class TasksScreen(QFrame):
         self._last_render = (tasks, history, mutations_enabled)
         tasks = self._without_pending_deletion(tasks)
         signature = (
-            self.can_start, self.assignment.isHidden(), self.assignment.next_only(),
+            self.can_start, self.focus_active,
             self._signature(tasks, history, mutations_enabled),
         )
         if signature == self._render_signature:
@@ -925,11 +923,8 @@ class TasksScreen(QFrame):
         button.setAccessibleName(
             self.strings.text("task.focus_accessible", title=title)
         )
-        switch = not self.can_start and not self.assignment.isHidden() and not self.assignment.next_only()
-        hint = "task.switch_detail" if switch else "task.next_detail"
-        if self.assignment.isHidden():
-            hint = "task.upcoming_hint"
-        keys = ("task.move_here", "task.current") if switch else ("task.use_next", "task.queued")
+        hint = "task.switch_detail" if self.focus_active else "task.upcoming_hint"
+        keys = ("task.move_here", "task.current") if self.focus_active else ("task.use_next", "task.queued")
         button.labels = tuple(self.strings.text(key) for key in keys)
         if not self.can_start:
             button.setAccessibleName(

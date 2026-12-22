@@ -35,7 +35,6 @@ from .core import (
 from .font_families import MONO_CSS
 from .localization import Strings
 from .railway_palette import PLATFORM, PORCELAIN, SIGNAL, control_border
-from .task_assignment import TaskAssignment
 from .task_picker import TaskPicker
 from .timer_task_dialog import TimerTaskDialog
 from .timer_action_flow import TimerActionFlow
@@ -219,13 +218,11 @@ class TimerScreen(QWidget):
         self.controls_layout.addLayout(self.actions_layout)
 
     def _build_focus_guidance(self, layout: QBoxLayout) -> None:
-        self.assignment = TaskAssignment(self.strings)
         self.change_task = WrappingPushButton(self.strings.text("task.change"))
         self.continue_task = WrappingPushButton("")
         self.change_task.hide()
         self.continue_task.hide()
         layout.addWidget(self.task_selector_panel)
-        layout.addWidget(self.assignment)
         layout.addWidget(self.primary_button)
         layout.addWidget(self.change_task)
         layout.addWidget(self.continue_task)
@@ -1037,10 +1034,8 @@ class TimerScreen(QWidget):
     ) -> None:
         del selected_phase
         focus = active and timer.get("phase") == "focus"
-        self.assignment.show_for_focus(focus)
-        self.assignment.setVisible(focus and not self.task_selector_panel.isHidden())
         self.change_task.setVisible(focus and self.task_selector_panel.isHidden())
-        selected_task_id = (timer.get("taskId") if focus and not self.assignment.next_only()
+        selected_task_id = (timer.get("taskId") if focus
                             else settings.get("selectedTaskId"))
         if self.active_task_context.text():
             self.active_task_context.setText("")
@@ -1052,7 +1047,6 @@ class TimerScreen(QWidget):
             choices,
             mutations_enabled,
         )
-        signature += (self.assignment.next_only(),)
         if signature == self._task_selector_signature:
             return
         self._task_selector_signature = signature
@@ -1119,8 +1113,7 @@ class TimerScreen(QWidget):
     ) -> None:
         self.task_combo.setEnabled(mutations_enabled)
         self.task_combo.setAccessibleName(self.strings.text("task.focus"))
-        hint = "task.next_detail" if self.assignment.next_only() else "task.retarget_hint"
-        self.task_combo.set_hint(self.strings.text(hint))
+        self.task_combo.set_hint(self.strings.text("task.retarget_hint"))
 
     def refresh_duration_spins(self, settings: dict[str, Any]) -> None:
         for phase, spin in self.duration_spins.items():
