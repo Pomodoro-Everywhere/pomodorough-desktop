@@ -100,6 +100,7 @@ def test_dial_speaks_the_status_behind_the_symbol(status, symbol):
     clock = ClockWidget()
     clock.set_state("17:00", "Focus", clock.strings.text(f"status.rail.{status}"), 0.32)
     assert clock._visible_status() == symbol
+    assert clock._dial_labels() == (f"FOCUS {symbol}", "")
     assert status in clock.accessibleDescription()
 
 
