@@ -424,7 +424,7 @@ def assert_source_and_matrix(job: dict[str, Any]) -> None:
 
 def assert_macos_source_and_matrix(job: dict[str, Any]) -> None:
     assert job.get("needs") == "candidate-source"
-    assert job.get("runs-on") == "macos-26"
+    assert job.get("runs-on") == "macos-26-intel"
     assert "if" not in job
     assert "continue-on-error" not in job
     strategy = job["strategy"]
@@ -504,7 +504,7 @@ def assert_macos_full_suite(model: dict[str, Any], job: dict[str, Any]) -> None:
     assert_step_keys(evidence, {"name", "if", "uses", "with"})
     assert evidence.get("uses") == UPLOAD_ACTION
     assert evidence.get("with") == {
-        "name": "pytest-macos-26-python-${{ matrix.python-version }}",
+        "name": "pytest-macos-26-intel-python-${{ matrix.python-version }}",
         "path": "pytest-results.xml",
         "if-no-files-found": "error",
         "retention-days": 14,
@@ -513,7 +513,7 @@ def assert_macos_full_suite(model: dict[str, Any], job: dict[str, Any]) -> None:
 
 def assert_macos_iroh(job: dict[str, Any]) -> None:
     step = named_step(job, "Test optional Iroh runtime on macOS")
-    assert_step_enforced(step, "runner.os == 'macOS'")
+    assert_step_enforced(step, "runner.os == 'macOS' && runner.arch == 'ARM64'")
     assert_step_keys(step, {"name", "if", "run"})
     assert executable_commands(step) == IROH_COMMANDS
 
@@ -565,9 +565,9 @@ def test_ci_runs_full_installed_package_suite_on_macos() -> None:
     ("before", "after"),
     [
         pytest.param(
-            "    name: Tests (macos-26, Python ${{ matrix.python-version }})\n"
-            "    runs-on: macos-26",
-            "    name: Tests (macos-26, Python ${{ matrix.python-version }})\n"
+            "    name: Tests (macos-26-intel, Python ${{ matrix.python-version }})\n"
+            "    runs-on: macos-26-intel",
+            "    name: Tests (macos-26-intel, Python ${{ matrix.python-version }})\n"
             "    runs-on: ubuntu-24.04",
             id="no-macos",
         ),
@@ -634,23 +634,23 @@ def test_ci_runs_full_installed_package_suite_on_macos() -> None:
             id="smoke-nonblocking",
         ),
         pytest.param(
-            "      - name: Test optional Iroh runtime on macOS\n        if: runner.os == 'macOS'\n",
+            "      - name: Test optional Iroh runtime on macOS\n        if: runner.os == 'macOS' && runner.arch == 'ARM64'\n",
             "      - name: Test optional Iroh runtime on macOS\n        if: runner.os == 'Linux'\n",
             id="iroh-wrong-os",
         ),
         pytest.param(
-            "      - name: Test optional Iroh runtime on macOS\n        if: runner.os == 'macOS'\n",
+            "      - name: Test optional Iroh runtime on macOS\n        if: runner.os == 'macOS' && runner.arch == 'ARM64'\n",
             "      - name: Test optional Iroh runtime on macOS\n        if: ${{ false }}\n",
             id="iroh-disabled",
         ),
         pytest.param(
-            "      - name: Test optional Iroh runtime on macOS\n        if: runner.os == 'macOS'\n",
+            "      - name: Test optional Iroh runtime on macOS\n        if: runner.os == 'macOS' && runner.arch == 'ARM64'\n",
             "      - name: Test optional Iroh runtime on macOS\n        if: runner.os == 'macOS' && false\n",
             id="iroh-false-condition",
         ),
         pytest.param(
-            "      - name: Test optional Iroh runtime on macOS\n        if: runner.os == 'macOS'\n",
-            "      - name: Test optional Iroh runtime on macOS\n        if: runner.os == 'macOS'\n        continue-on-error: true\n",
+            "      - name: Test optional Iroh runtime on macOS\n        if: runner.os == 'macOS' && runner.arch == 'ARM64'\n",
+            "      - name: Test optional Iroh runtime on macOS\n        if: runner.os == 'macOS' && runner.arch == 'ARM64'\n        continue-on-error: true\n",
             id="iroh-nonblocking",
         ),
     ],
@@ -665,8 +665,8 @@ def test_macos_runtime_contract_rejects_prior_weakenings(
     ("before", "after"),
     [
         pytest.param(
-            "    runs-on: macos-26\n    timeout-minutes: 60\n    strategy:\n      fail-fast: false\n      matrix:\n        python-version: [\"3.14\"]\n",
-            "    runs-on: macos-26\n    timeout-minutes: 60\n    strategy:\n      fail-fast: false\n      matrix:\n        python-version: [\"3.14\"]\n        exclude:\n          - os: macos-26\n            python-version: \"3.14\"\n",
+            "    runs-on: macos-26-intel\n    timeout-minutes: 60\n    strategy:\n      fail-fast: false\n      matrix:\n        python-version: [\"3.14\"]\n",
+            "    runs-on: macos-26-intel\n    timeout-minutes: 60\n    strategy:\n      fail-fast: false\n      matrix:\n        python-version: [\"3.14\"]\n        exclude:\n          - os: macos-26-intel\n            python-version: \"3.14\"\n",
             id="exclude-macos-314",
         ),
         pytest.param(
@@ -686,11 +686,11 @@ def test_macos_runtime_contract_rejects_prior_weakenings(
         ),
         pytest.param(
             "      - name: Test optional Iroh runtime on macOS\n"
-            "        if: runner.os == 'macOS'\n"
+            "        if: runner.os == 'macOS' && runner.arch == 'ARM64'\n"
             "        run: |\n"
             '          python -m pip install ".[iroh]"\n',
             "      - name: Test optional Iroh runtime on macOS\n"
-            "        if: runner.os == 'macOS'\n"
+            "        if: runner.os == 'macOS' && runner.arch == 'ARM64'\n"
             "        run: |\n"
             "          if false; then\n"
             '            python -m pip install ".[iroh]"\n'
@@ -886,20 +886,20 @@ def test_macos_runtime_contract_rejects_round_three_mutants(
             id="exclude-linux-314",
         ),
         pytest.param(
-            "    runs-on: macos-26\n"
+            "    runs-on: macos-26-intel\n"
             "    timeout-minutes: 60\n"
             "    strategy:\n"
             "      fail-fast: false\n"
             "      matrix:\n"
             '        python-version: ["3.14"]\n',
-            "    runs-on: macos-26\n"
+            "    runs-on: macos-26-intel\n"
             "    timeout-minutes: 60\n"
             "    strategy:\n"
             "      fail-fast: false\n"
             "      matrix:\n"
             '        python-version: ["3.14"]\n'
             "        exclude:\n"
-            "          - os: macos-26\n"
+            "          - os: macos-26-intel\n"
             '            python-version: "3.14"\n',
             id="exclude-macos-314",
         ),

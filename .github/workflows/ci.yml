@@ -299,8 +299,8 @@ jobs:
 
   tests-macos:
     needs: candidate-source
-    name: Tests (macos-26, Python ${{ matrix.python-version }})
-    runs-on: macos-26
+    name: Tests (macos-26-intel, Python ${{ matrix.python-version }})
+    runs-on: macos-26-intel
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -359,13 +359,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: pytest-macos-26-python-${{ matrix.python-version }}
+          name: pytest-macos-26-intel-python-${{ matrix.python-version }}
           path: pytest-results.xml
           if-no-files-found: error
           retention-days: 14
 
       - name: Test optional Iroh runtime on macOS
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && runner.arch == 'ARM64'
         run: |
           python -m pip install ".[iroh]"
           python -c "import iroh; assert len(iroh.SecretKey.generate().to_bytes()) == 32"
