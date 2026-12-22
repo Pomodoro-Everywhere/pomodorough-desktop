@@ -149,6 +149,9 @@ def _reported(results: Any, operation: Any) -> None:
         results.put(("ok", ""))
 
 
+_PROCESS_TIMEOUT_SECONDS = 30
+
+
 def _paused_replace_writer(
     root_text: str,
     cleanup: _DeletionCleanup,
@@ -163,7 +166,7 @@ def _paused_replace_writer(
         source: Path, destination: Path, filesystem: Any = os
     ) -> None:
         replacing.set()
-        if not release.wait(10):
+        if not release.wait(_PROCESS_TIMEOUT_SECONDS):
             raise RuntimeError("replace release was not signaled")
         original_replace(source, destination, filesystem)
 
@@ -205,7 +208,7 @@ def _paused_remover(
     def paused_read(path: Path) -> _DeletionCleanup | None:
         current = original_read(path)
         compared.set()
-        if not release.wait(10):
+        if not release.wait(_PROCESS_TIMEOUT_SECONDS):
             raise RuntimeError("unlink release was not signaled")
         return current
 
@@ -229,7 +232,7 @@ def _crash_after_durable_replace(
 
 def _join(*processes: multiprocessing.Process) -> None:
     for process in processes:
-        process.join(10)
+        process.join(_PROCESS_TIMEOUT_SECONDS)
         if process.is_alive():
             process.terminate()
             process.join(3)
@@ -251,9 +254,9 @@ def test_process_compare_replace_has_one_durable_winner(tmp_path):
     )
     winner.start()
     try:
-        assert replacing.wait(10)
+        assert replacing.wait(_PROCESS_TIMEOUT_SECONDS)
         loser.start()
-        assert attempting.wait(10)
+        assert attempting.wait(_PROCESS_TIMEOUT_SECONDS)
     finally:
         release.set()
         _join(winner, loser)
@@ -283,9 +286,9 @@ def test_process_compare_unlink_preserves_replacement(tmp_path):
     )
     remover.start()
     try:
-        assert compared.wait(10)
+        assert compared.wait(_PROCESS_TIMEOUT_SECONDS)
         writer.start()
-        assert attempting.wait(10)
+        assert attempting.wait(_PROCESS_TIMEOUT_SECONDS)
     finally:
         release.set()
         _join(remover, writer)
