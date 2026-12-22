@@ -27,7 +27,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ inputs.candidate-request || (github.event_name == 'pull_request' && format('{0}/{1}', github.event.pull_request.head.repo.full_name || github.event.pull_request.number, github.head_ref)) || format('{0}/{1}', github.repository, github.ref_name) }}
+  group: ci-${{ github.workflow }}-${{ inputs.candidate-request || (github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)) || github.ref }}
   cancel-in-progress: true
 
 env:

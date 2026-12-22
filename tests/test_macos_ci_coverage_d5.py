@@ -671,8 +671,8 @@ def test_macos_runtime_contract_rejects_prior_weakenings(
     ("before", "after"),
     [
         pytest.param(
-            '        python-version: ["3.14"]\n',
-            '        python-version: ["3.14"]\n        exclude:\n          - os: macos-26\n            python-version: "3.14"\n',
+            '        python-version: ["3.14"]\n        shard: [1, 2]\n',
+            '        python-version: ["3.14"]\n        shard: [1, 2]\n        exclude:\n          - os: macos-26\n            python-version: "3.14"\n',
             id="exclude-macos-314",
         ),
         pytest.param(
@@ -892,8 +892,9 @@ def test_macos_runtime_contract_rejects_round_three_mutants(
             id="exclude-linux-314",
         ),
         pytest.param(
-            '        python-version: ["3.14"]\n',
+            '        python-version: ["3.14"]\n        shard: [1, 2]\n',
             '        python-version: ["3.14"]\n'
+            "        shard: [1, 2]\n"
             "        exclude:\n"
             "          - os: macos-26\n"
             '            python-version: "3.14"\n',
