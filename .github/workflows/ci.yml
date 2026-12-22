@@ -27,7 +27,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ inputs.candidate-request || github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.workflow }}-${{ inputs.candidate-request || (github.event_name == 'pull_request' && format('{0}/{1}', github.event.pull_request.head.repo.full_name || github.event.pull_request.number, github.head_ref)) || format('{0}/{1}', github.repository, github.ref_name) }}
   cancel-in-progress: true
 
 env:
@@ -163,7 +163,7 @@ jobs:
   quality:
     needs: candidate-source
     name: Static checks
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     steps:
       - name: Check out source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -299,8 +299,8 @@ jobs:
 
   tests-macos:
     needs: candidate-source
-    name: Tests (macos-15, Python ${{ matrix.python-version }}, shard ${{ matrix.shard }}/2)
-    runs-on: macos-15
+    name: Tests (macos-26, Python ${{ matrix.python-version }}, shard ${{ matrix.shard }}/2)
+    runs-on: macos-26
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -360,7 +360,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: pytest-macos-15-python-${{ matrix.python-version }}-shard-${{ matrix.shard }}
+          name: pytest-macos-26-python-${{ matrix.python-version }}-shard-${{ matrix.shard }}
           path: pytest-results.xml
           if-no-files-found: error
           retention-days: 14

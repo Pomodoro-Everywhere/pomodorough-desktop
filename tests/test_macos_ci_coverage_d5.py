@@ -429,7 +429,7 @@ def assert_source_and_matrix(job: dict[str, Any]) -> None:
 
 def assert_macos_source_and_matrix(job: dict[str, Any]) -> None:
     assert job.get("needs") == "candidate-source"
-    assert job.get("runs-on") == "macos-15"
+    assert job.get("runs-on") == "macos-26"
     assert "if" not in job
     assert "continue-on-error" not in job
     strategy = job["strategy"]
@@ -510,7 +510,7 @@ def assert_macos_full_suite(model: dict[str, Any], job: dict[str, Any]) -> None:
     assert_step_keys(evidence, {"name", "if", "uses", "with"})
     assert evidence.get("uses") == UPLOAD_ACTION
     assert evidence.get("with") == {
-        "name": "pytest-macos-15-python-${{ matrix.python-version }}-shard-${{ matrix.shard }}",
+        "name": "pytest-macos-26-python-${{ matrix.python-version }}-shard-${{ matrix.shard }}",
         "path": "pytest-results.xml",
         "if-no-files-found": "error",
         "retention-days": 14,
@@ -571,9 +571,9 @@ def test_ci_runs_full_installed_package_suite_on_macos() -> None:
     ("before", "after"),
     [
         pytest.param(
-            "    name: Tests (macos-15, Python ${{ matrix.python-version }}, shard ${{ matrix.shard }}/2)\n"
-            "    runs-on: macos-15",
-            "    name: Tests (macos-15, Python ${{ matrix.python-version }}, shard ${{ matrix.shard }}/2)\n"
+            "    name: Tests (macos-26, Python ${{ matrix.python-version }}, shard ${{ matrix.shard }}/2)\n"
+            "    runs-on: macos-26",
+            "    name: Tests (macos-26, Python ${{ matrix.python-version }}, shard ${{ matrix.shard }}/2)\n"
             "    runs-on: ubuntu-24.04",
             id="no-macos",
         ),
@@ -672,7 +672,7 @@ def test_macos_runtime_contract_rejects_prior_weakenings(
     [
         pytest.param(
             '        python-version: ["3.14"]\n',
-            '        python-version: ["3.14"]\n        exclude:\n          - os: macos-15\n            python-version: "3.14"\n',
+            '        python-version: ["3.14"]\n        exclude:\n          - os: macos-26\n            python-version: "3.14"\n',
             id="exclude-macos-314",
         ),
         pytest.param(
@@ -895,7 +895,7 @@ def test_macos_runtime_contract_rejects_round_three_mutants(
             '        python-version: ["3.14"]\n',
             '        python-version: ["3.14"]\n'
             "        exclude:\n"
-            "          - os: macos-15\n"
+            "          - os: macos-26\n"
             '            python-version: "3.14"\n',
             id="exclude-macos-314",
         ),

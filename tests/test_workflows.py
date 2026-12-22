@@ -148,7 +148,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
             "      - name: Verify pinned source and released shared core\n", 1
         )[1].split("      - name:", 1)[0]
 
-        self.assertIn("runs-on: macos-15", quality_job.split("  dependency-review:", 1)[0])
+        self.assertIn("runs-on: ubuntu-24.04", quality_job.split("  dependency-review:", 1)[0])
         self.assertIn(f'CORE_COMMIT: "{CORE_COMMIT}"', workflow)
         self.assertIn(f'CORE_RELEASE_TAG: "{CORE_RELEASE_TAG}"', workflow)
         self.assertIn(f'CORE_SHA256: "{CORE_SHA256}"', workflow)
