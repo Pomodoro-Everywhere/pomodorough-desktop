@@ -67,12 +67,13 @@ def test_pending_lines_use_real_plurals(locale: str, key: str, _field: str) -> N
 
 @pytest.mark.parametrize("key, field", PENDING_KEYS)
 def test_pending_lines_avoid_queue_jargon(key: str, field: str) -> None:
-    lines = tui._pending_lines(timer_state(**{field: 2}), Strings("en"))
+    # The CLI still prints these lines; the TUI stays quiet (DESIGN §4).
+    line = Strings("en").plural(key, 2)
 
-    assert lines == [Strings("en").plural(key, 2)]
+    assert tui._sync_attention_lines(timer_state(**{field: 2}), Strings("en")) == []
     for jargon in ("(s)", "command", "operation", "preference"):
-        assert jargon not in lines[0]
-    assert lines[0].endswith("pending sync")
+        assert jargon not in line
+    assert line.endswith("pending sync")
 
 
 def _history_row(**item: object) -> str:
@@ -81,12 +82,13 @@ def _history_row(**item: object) -> str:
     return tui._history_lines([entry], 80, Strings("en"))[0]
 
 
-def test_pending_arrival_says_pending_sync() -> None:
+def test_pending_arrival_looks_like_any_other() -> None:
+    # Quiet sync (DESIGN §4): an arrival waiting to sync carries no mark.
     row = _history_row(pending=True, taskTitle="Notes")
 
     assert not row.endswith("*"), row
-    assert row.endswith("| pending sync"), row
-    assert "pending" not in _history_row(taskTitle="Notes")
+    assert "pending" not in row, row
+    assert row == _history_row(taskTitle="Notes")
 
 
 def test_arrival_phase_uses_catalog_casing() -> None:

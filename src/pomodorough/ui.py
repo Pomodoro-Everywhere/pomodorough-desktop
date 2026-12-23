@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from .controller_outcomes import ControllerOutcome, EmitFailure, EmitTaskFailure
-from .failure_notice import describe_failure
+from .failure_notice import describe_failure, is_storage_failure
 from .localization import Strings
 from .network import CloudService
 from .railway_palette import STEEL, TRACK
@@ -339,6 +339,8 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
 
     def _show_failure(self, failure: EmitFailure) -> None:
         report_shown_failure(failure.error)
+        if is_storage_failure(failure.error):
+            self._note_storage_failure()
         notice = describe_failure(self.strings, failure.error)
         self._show_failure_sentence(
             notice.sentence, failure.retry if notice.can_retry else None

@@ -23,7 +23,6 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QStackedWidget,
     QStyle,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -36,6 +35,8 @@ from .desktop_settings import DesktopSettings
 from .duration_presets import DurationPresets
 from .floating_timer import FloatingTimer
 from .session_summary import credit_text, credited_focus
+from .settings_button import SettingsButton
+from .sync_attention_window import SyncAttentionWindowMixin
 from .font_families import BRAND_CSS
 from .network_screen import PRIVACY_POLICY_URL as PRIVACY_POLICY_URL, NetworkScreen
 from .screen_navigation import ScreenNavigation as ScreenNavigation
@@ -114,6 +115,10 @@ def _railway_stylesheet() -> str:
     ring = TICKET if band == PLATFORM else "@signal"
     return (
         f"QWidget#headerBand, QFrame#timerDock {{ background: {band}; border-radius: 15px; }}\n"
+        # Quiet sync: the one message wears the ticket colour; dark ink keeps
+        # well over 4.5:1 on it in both themes.
+        f"QFrame#syncAttention {{ background: {TICKET}; border-radius: 15px; }}\n"
+        f"QFrame#syncAttention QLabel {{ color: {TRACK}; }}\n"
         "QScrollArea#navScroll, QScrollArea#navScroll > QWidget > QWidget { background: transparent; }\n"
         # Qt paints a native bevel when background and border are both
         # transparent, so the idle tab wears the band color as its border.
@@ -150,13 +155,14 @@ def _railway_stylesheet() -> str:
     )
 
 
-class MainWindowViewMixin:
+class MainWindowViewMixin(SyncAttentionWindowMixin):
     def _build_ui(self) -> None:
         root = QWidget()
         root.setObjectName("root")
         self.setCentralWidget(root)
         self.outer_layout = QVBoxLayout(root)
         self._build_header()
+        self._build_sync_attention()
         self._build_pages()
         self._connect_screen_signals()
         self._build_shortcuts()
@@ -209,7 +215,7 @@ class MainWindowViewMixin:
     def _build_header_actions(self, header: QHBoxLayout) -> None:
         self._timer_running = False
         self._restore_settings = False
-        self.settings_button = QToolButton()
+        self.settings_button = SettingsButton()
         self.settings_button.setObjectName("settingsButton")
         self.settings_button.setCheckable(True)
         self.settings_button.setMinimumSize(40, 40)
@@ -1229,15 +1235,18 @@ class MainWindowViewMixin:
                     locally_saved = count > 0
                 else:
                     waiting += count
-            if waiting:
-                message = self.strings.plural("sync.waiting", waiting)
-            elif getattr(self, "_account_synced", False):
+            synced = bool(getattr(self, "_account_synced", False))
+            detail = self._sync_detail(waiting, synced)
+            if detail is not None:
+                message = detail
+            elif synced:
                 message = self.strings.text("sync.saved")
             if locally_saved:
                 message += " · " + self.strings.text("sync.completion_local")
             if getattr(self, "_completion_error", ""):
                 message += " · " + self._completion_error
         self.network_screen.set_save_status(message)
+        self._render_sync_attention()
 
     def _render_account_button_mode(self) -> None:
         enabled = self.replication_mode == "centralized"
@@ -1253,7 +1262,6 @@ class MainWindowViewMixin:
                 history_resolution_active=bool(
                     getattr(self, "_history_resolution_active", False)
                 ),
-                account_synced=bool(getattr(self, "_account_synced", False)),
             )
             tooltip = presentation.tooltip
             accessible = presentation.accessible_name

@@ -113,7 +113,7 @@ def build_lines(
 ) -> list[str]:
     strings = strings or Strings()
     lines = _timer_lines(state, width, strings)
-    lines.extend(_pending_lines(state, strings))
+    lines.extend(_sync_attention_lines(state, strings))
     if message:
         lines.extend(("", message))
     lines.extend(("", strings.text("arrivals.title")))
@@ -147,18 +147,11 @@ def _timer_lines(
     return lines
 
 
-def _pending_lines(state: dict[str, Any], strings: Strings) -> list[str]:
-    lines = []
-    for key, count in (
-        ("terminal.pending_commands", state["pendingCommands"]),
-        ("terminal.pending_durations", state["pendingDurationOperations"]),
-        ("terminal.pending_auto_start", state["pendingAutoStartOperations"]),
-    ):
-        if count:
-            lines.append(strings.plural(key, count))
+def _sync_attention_lines(state: dict[str, Any], strings: Strings) -> list[str]:
+    """Quiet sync: queued changes say nothing; only a needed choice speaks."""
     if state["historyResolutionPending"]:
-        lines.append(strings.text("terminal.history_resolution_pending"))
-    return lines
+        return [strings.text("terminal.history_resolution_pending")]
+    return []
 
 
 def _history_lines(
@@ -186,7 +179,8 @@ def _history_lines(
                 phase=phase,
                 status=strings.text(wording.status_key),
                 minutes=wording.minutes,
-                pending=(strings.text("tui.pending_mark") if item.get("pending") else ""),
+                # Quiet sync: an arrival waiting to sync looks like any other.
+                pending="",
             )
         )
     return lines
@@ -254,7 +248,7 @@ def _screen_lines(
     reserved = _reserved_lines(message, max(0, height - len(core)), width, strings)
     content_rows = height - len(reserved)
     ordered = core_wrapped[:content_rows] + reserved
-    optional = _pending_lines(state, strings)
+    optional = _sync_attention_lines(state, strings)
     optional += _legend_lines(width, strings)
     optional += [strings.text("arrivals.title")]
     optional += _history_lines(history, width, strings)

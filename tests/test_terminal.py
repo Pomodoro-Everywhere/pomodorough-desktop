@@ -394,7 +394,8 @@ class LocalTimerTests(unittest.TestCase):
         rendered = "\n".join(
             build_lines(self.timer.state(now_ms=1_000), [], 80)
         )
-        self.assertIn("1 duration change pending sync", rendered)
+        # Quiet sync (DESIGN §4): the queued change stays off the TUI screen.
+        self.assertNotIn("pending sync", rendered)
 
     def test_duration_edit_does_not_change_active_timer_plan(self) -> None:
         self.timer.issue("start", now_ms=1_000)
@@ -417,7 +418,9 @@ class LocalTimerTests(unittest.TestCase):
         self.assertIn("05:00", rendered)
         self.assertIn("SHORT BREAK", rendered)
         self.assertIn("Focus", rendered)
-        self.assertIn("pending sync", rendered)
+        # Quiet sync (DESIGN §4): the queued arrival carries no mark on screen.
+        self.assertTrue(self.timer.retained_history()[0]["pending"])
+        self.assertNotIn("pending sync", rendered)
 
 
 if __name__ == "__main__":

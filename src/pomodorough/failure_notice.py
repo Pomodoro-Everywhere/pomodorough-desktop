@@ -76,6 +76,14 @@ def describe_failure(strings: Strings, error: Exception) -> FailureNotice:
     return FailureNotice(strings.text("failure.generic"), True)
 
 
+def is_storage_failure(error: Exception) -> bool:
+    """True when the error means local storage failed, as the user is told."""
+    for error_type, key, _can_retry in _SENTENCES_BY_ERROR:
+        if isinstance(error, error_type):
+            return key == "failure.storage"
+    return False
+
+
 def _service_sentence(strings: Strings, error: ApiError) -> str:
     """Word a failed service request.
 

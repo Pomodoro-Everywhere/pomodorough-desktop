@@ -10,6 +10,7 @@ from .controller_outcomes import (
     ControllerOutcome,
     EmitFailure,
     EmitNotice,
+    NoteRefusedChanges,
     LoadState,
     MaybeAutoStartBreak,
     Render,
@@ -215,7 +216,7 @@ class SynchronizationController:
         if has_pending:
             effects.append(Synchronize())
         if notices:
-            effects.append(self._conflict_notice(context, notices))
+            effects.append(NoteRefusedChanges(tuple(notices)))
         return done(*effects)
 
     def _sendable_fallback(
@@ -223,25 +224,20 @@ class SynchronizationController:
     ) -> ControllerOutcome[None]:
         effects: list[Any] = [SetAccountState(False), EmitFailure(error)]
         if notices:
-            effects.append(self._conflict_notice(context, notices))
+            effects.append(NoteRefusedChanges(tuple(notices)))
         return done(*effects)
 
-    def _conflict_notice(
-        self, context: SynchronizationContext, notices: list[str]
-    ) -> EmitNotice:
-        return EmitNotice(
-            context.strings.text(
-                "resolution.sync_conflict", detail="; ".join(notices)
-            )
-        )
-
     def cloud_failure(self, message: str) -> ControllerOutcome[None]:
+        # Quiet sync: a failed background sync retries by itself, so it says
+        # nothing. Failures of an action the user took (sign-in, sign-out)
+        # arrive with no sync request in flight and keep their status line.
+        background_sync = self.sync_request is not None
         self.sync_request = None
         context = self._context()
         effects: list[Any] = []
         if context.cloud.authenticated:
             effects.append(SetAccountState(False))
         effects.append(SchedulePendingAutoBreak(require_canonical=False))
-        if "Sign in to sync" not in message:
+        if not background_sync and "Sign in to sync" not in message:
             effects.append(ShowStatus(message, 10_000))
         return done(*effects)

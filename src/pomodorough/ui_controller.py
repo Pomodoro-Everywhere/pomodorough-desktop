@@ -19,6 +19,7 @@ from .controller_outcomes import (
     ControllerOutcome,
     EmitFailure,
     EmitNotice,
+    NoteRefusedChanges,
     EmitTaskFailure,
     LoadState,
     MaybeAutoStartBreak,
@@ -204,7 +205,10 @@ _SIMPLE_EFFECT_METHODS: dict[type[Any], str] = {
 
 # Each entry applies one effect type that carries values to the window.
 _PARAMETERIZED_EFFECT_APPLIERS: dict[type[Any], Callable[[Any, Any], None]] = {
-    SetAccountState: lambda window, effect: window._set_account_state(effect.synced),
+    SetAccountState: lambda window, effect: window._note_account_state(effect.synced),
+    NoteRefusedChanges: lambda window, effect: window._note_refused_changes(
+        effect.reasons
+    ),
     MaybeAutoStartBreak: lambda window, effect: window._maybe_auto_start_break(
         sync=effect.sync,
         allow_busy=effect.allow_busy,
