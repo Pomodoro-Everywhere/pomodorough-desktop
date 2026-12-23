@@ -16,7 +16,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont, QFontInfo
+from PySide6.QtGui import QFont, QFontInfo, QFontMetricsF
 from PySide6.QtWidgets import QApplication
 
 from pomodorough import font_families, timer_readout_face
@@ -36,57 +36,36 @@ def _css_families(stack: str) -> list[str]:
     return [part.strip().strip('"') for part in stack.split(",")]
 
 
-def test_darwin_font_families_use_macos_stacks_with_generic_fallbacks() -> None:
+def test_darwin_font_families_use_the_brand_face() -> None:
     resolved = font_families_for("darwin")
-    assert _css_families(resolved.ui_sans_css) == ["Helvetica Neue", "sans-serif"]
-    assert _css_families(resolved.display_condensed_css) == [
-        "Helvetica Neue",
-        "sans-serif",
-    ]
-    assert resolved.display_condensed_family == "Helvetica Neue"
-    assert _css_families(resolved.mono_css) == ["Menlo", "monospace"]
+    assert _css_families(resolved.brand_css) == ["Avenir Next", "sans-serif"]
+    assert resolved.brand_family == "Avenir Next"
     assert resolved.mono_family == "Menlo"
+    assert resolved.mono_fallback_families == ("Monaco",)
 
 
-def test_windows_font_families_use_windows_stacks_without_dejavu() -> None:
+def test_windows_font_families_use_system_ui_without_dejavu() -> None:
     resolved = font_families_for("win32")
-    assert _css_families(resolved.ui_sans_css) == ["Segoe UI", "sans-serif"]
-    assert _css_families(resolved.display_condensed_css) == [
-        "Bahnschrift",
-        "Segoe UI",
-        "sans-serif",
-    ]
-    assert resolved.display_condensed_family == "Bahnschrift"
-    assert _css_families(resolved.mono_css) == [
-        "Consolas",
-        "Courier New",
-        "monospace",
-    ]
+    assert _css_families(resolved.brand_css) == ["Segoe UI", "sans-serif"]
+    assert resolved.brand_family == "Segoe UI"
     assert resolved.mono_family == "Consolas"
     for value in (
-        resolved.ui_sans_css,
-        resolved.display_condensed_css,
-        resolved.display_condensed_family,
-        resolved.mono_css,
+        resolved.brand_css,
+        resolved.brand_family,
         resolved.mono_family,
         *resolved.mono_fallback_families,
     ):
         assert "DejaVu" not in value
-    assert resolved.mono_fallback_families == ("Courier New", "Lucida Console")
+    assert resolved.mono_fallback_families == ("Lucida Console",)
 
 
 @pytest.mark.parametrize("platform", ["linux", "freebsd"])
-def test_linux_and_other_platforms_keep_dejavu_with_generic_fallbacks(
+def test_linux_and_other_platforms_use_system_ui_with_dejavu_mono(
     platform: str,
 ) -> None:
     resolved = font_families_for(platform)
-    assert _css_families(resolved.ui_sans_css) == ["Noto Sans", "sans-serif"]
-    assert _css_families(resolved.display_condensed_css) == [
-        "DejaVu Sans Condensed",
-        "sans-serif",
-    ]
-    assert resolved.display_condensed_family == "DejaVu Sans Condensed"
-    assert _css_families(resolved.mono_css) == ["DejaVu Sans Mono", "monospace"]
+    assert _css_families(resolved.brand_css) == ["Noto Sans", "sans-serif"]
+    assert resolved.brand_family == "Noto Sans"
     assert resolved.mono_family == "DejaVu Sans Mono"
 
 
@@ -95,26 +74,46 @@ def test_every_platform_declares_generic_fallbacks_and_matching_primary(
     platform: str,
 ) -> None:
     resolved = font_families_for(platform)
-    assert _css_families(resolved.ui_sans_css)[-1] == "sans-serif"
-    condensed_stack = _css_families(resolved.display_condensed_css)
-    assert condensed_stack[0] == resolved.display_condensed_family
-    assert condensed_stack[-1] == "sans-serif"
-    mono_stack = _css_families(resolved.mono_css)
-    assert mono_stack[0] == resolved.mono_family
-    assert mono_stack[-1] == "monospace"
+    brand_stack = _css_families(resolved.brand_css)
+    assert brand_stack[0] == resolved.brand_family
+    assert brand_stack[-1] == "sans-serif"
+
+
+@pytest.mark.parametrize("platform", ["darwin", "win32", "linux", "freebsd"])
+def test_no_platform_names_a_face_the_brand_retired(platform: str) -> None:
+    resolved = font_families_for(platform)
+    named = " ".join(
+        (
+            resolved.brand_css,
+            resolved.brand_family,
+            resolved.mono_family,
+            *resolved.mono_fallback_families,
+        )
+    )
+    for retired in ("Courier", "Impact", "Trebuchet", "Bahnschrift", "Condensed"):
+        assert retired not in named
 
 
 def test_module_constants_match_current_platform() -> None:
     expected = font_families_for(sys.platform)
-    assert font_families.UI_SANS_CSS == expected.ui_sans_css
-    assert font_families.DISPLAY_CONDENSED_CSS == expected.display_condensed_css
-    assert font_families.DISPLAY_CONDENSED_FAMILY == expected.display_condensed_family
-    assert font_families.MONO_CSS == expected.mono_css
+    assert font_families.BRAND_CSS == expected.brand_css
+    assert font_families.BRAND_FAMILY == expected.brand_family
     assert font_families.MONO_FAMILY == expected.mono_family
     assert font_families.MONO_FALLBACK_FAMILIES == expected.mono_fallback_families
 
 
-def test_stylesheets_include_resolved_generic_font_fallbacks(
+def test_apply_brand_typeface_keeps_the_system_size(app: QApplication) -> None:
+    previous = QFont(app.font())
+    try:
+        font_families.apply_brand_typeface(app)
+        assert app.font().families() == [font_families.BRAND_FAMILY]
+        assert app.font().pointSizeF() == previous.pointSizeF()
+        assert app.font().pixelSize() == previous.pixelSize()
+    finally:
+        app.setFont(previous)
+
+
+def test_stylesheets_set_the_brand_stack_and_no_monospace_stack(
     app: QApplication,
 ) -> None:
     sheets = (
@@ -123,27 +122,35 @@ def test_stylesheets_include_resolved_generic_font_fallbacks(
         NetworkScreen.stylesheet(),
     )
     for sheet in sheets:
-        assert "@ui_sans" not in sheet
-        assert "@condensed" not in sheet
-        assert "@mono" not in sheet
-        assert font_families.MONO_CSS in sheet
-    assert font_families.UI_SANS_CSS in sheets[0]
-    assert font_families.DISPLAY_CONDENSED_CSS in sheets[0]
+        assert "@brand" not in sheet
+        assert font_families.BRAND_CSS in sheet
+        assert "monospace" not in sheet
+        assert font_families.MONO_FAMILY not in sheet
 
 
-def test_readout_countdown_font_sets_monospace_style_hint_and_fixed_pitch(
+def test_readout_countdown_font_keeps_the_face_with_tabular_digits(
     app: QApplication,
 ) -> None:
     state = ReadoutState("25:00", "Focus", "Running", 0.5, 2)
-    face = ReadoutFace(QFont(app.font()), state, Qt.LayoutDirection.LeftToRight)
-    assert face._countdown_font.family() == font_families.MONO_FAMILY
-    assert face._countdown_font.styleHint() == QFont.StyleHint.Monospace
-    assert face._countdown_font.fixedPitch() is True
-    assert QFontInfo(face._countdown_font).fixedPitch() is True
+    font = QFont(app.font())
+    font.setFamilies([font_families.BRAND_FAMILY])
+    face = ReadoutFace(font, state, Qt.LayoutDirection.LeftToRight)
+    countdown = face._countdown_font
+    assert countdown.families() == [font_families.BRAND_FAMILY]
+    assert countdown.featureValue(QFont.Tag("tnum")) == 1
+    metrics = QFontMetricsF(countdown)
+    assert len({metrics.horizontalAdvance(digit) for digit in "0123456789"}) == 1
+
+
+@pytest.fixture
+def proportional_digits() -> Iterator[None]:
+    """The brand face measured with proportional digits, as a face without tnum."""
+    with patch.object(timer_readout_face, "_has_tabular_digits", return_value=False):
+        yield
 
 
 def test_readout_countdown_font_falls_back_to_fixed_pitch_when_family_missing(
-    app: QApplication,
+    app: QApplication, proportional_digits: None
 ) -> None:
     state = ReadoutState("25:00", "Focus", "Running", 0.5, 2)
     with patch.object(
@@ -161,7 +168,7 @@ def test_readout_countdown_font_falls_back_to_fixed_pitch_when_family_missing(
 
 
 def test_readout_countdown_font_probes_database_when_style_hint_is_not_fixed_pitch(
-    app: QApplication,
+    app: QApplication, proportional_digits: None
 ) -> None:
     """Windows offscreen (QFreeTypeFontDatabase) ignores StyleHint.Monospace when
     every named family is absent; ReadoutFace must still append an installed

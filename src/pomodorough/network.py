@@ -34,6 +34,7 @@ from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, Signal, Slot
 from PySide6.QtNetwork import QNetworkReply
 
 from . import __version__
+from .dial_spec import BRAND_PLATFORM, BRAND_PORCELAIN, BRAND_SKY, BRAND_TRACK
 from .cloud_request_errors import (
     ServiceUnreachableError,
     SignInRejectedError,
@@ -1178,9 +1179,10 @@ class _CallbackHandler(BaseHTTPRequestHandler):
         )
         body = (
             "<!doctype html><meta charset=utf-8><title>Pomodorough</title>"
-            "<style>body{margin:0;background:#dceaf1;color:#111923;font:18px sans-serif}"
-            "main{max-width:36rem;margin:12vh auto;background:#f7f8f2;border:5px solid #142c5c;"
-            "padding:3rem;box-shadow:12px 12px 0 #111923}h1{color:#142c5c}</style>"
+            f"<style>body{{margin:0;background:{BRAND_SKY};color:{BRAND_TRACK};"
+            'font:18px "Avenir Next",ui-rounded,system-ui,sans-serif}'
+            f"main{{max-width:36rem;margin:12vh auto;background:{BRAND_PORCELAIN};"
+            f"border-radius:1rem;padding:3rem}}h1{{color:{BRAND_PLATFORM}}}</style>"
             f"<main><h1>{title}</h1><p>{message}</p></main>"
         ).encode()
         self.send_response(200)

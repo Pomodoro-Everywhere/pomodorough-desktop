@@ -36,13 +36,14 @@ from .desktop_settings import DesktopSettings
 from .duration_presets import DurationPresets
 from .floating_timer import FloatingTimer
 from .session_summary import credit_text, credited_focus
-from .font_families import DISPLAY_CONDENSED_CSS, MONO_CSS, UI_SANS_CSS
+from .font_families import BRAND_CSS
 from .network_screen import PRIVACY_POLICY_URL as PRIVACY_POLICY_URL, NetworkScreen
 from .screen_navigation import ScreenNavigation as ScreenNavigation
 from .railway_palette import (
     DANGER,
     PLATFORM,
     PLATFORM_DEEP,
+    MUTED,
     PORCELAIN,
     SIGNAL,
     STEEL,
@@ -109,7 +110,7 @@ class PageStack(QStackedWidget):
 def _railway_stylesheet() -> str:
     """Use the system theme for large surfaces and keep selected tabs distinct."""
     band, ink = band_colors(QApplication.palette())
-    muted = STEEL if band == PLATFORM else "#4c6378"
+    muted = STEEL if band == PLATFORM else MUTED
     ring = TICKET if band == PLATFORM else "@signal"
     return (
         f"QWidget#headerBand, QFrame#timerDock {{ background: {band}; border-radius: 15px; }}\n"
@@ -1381,11 +1382,11 @@ class MainWindowViewMixin:
     def _stylesheet() -> str:
         scale = _app_font_scale()
         sheet = """
-        QWidget#root { background: palette(window); color: palette(window-text); font-family: @ui_sans; font-size: 12px; }
-        QLabel#brand { color: palette(window-text); font-family: @condensed; font-size: 24px; font-weight: 900; letter-spacing: 2px; }
-        QLabel#tagline, QLabel#device { color: palette(window-text); font-family: @mono; font-size: 9px; letter-spacing: 2px; }
+        QWidget#root { background: palette(window); color: palette(window-text); font-family: @brand; font-size: 12px; }
+        QLabel#brand { color: palette(window-text); font-family: @brand; font-size: 24px; font-weight: 900; letter-spacing: 2px; }
+        QLabel#tagline, QLabel#device { color: palette(window-text); font-family: @brand; font-size: 9px; letter-spacing: 2px; }
         QFrame#ticket { background: palette(base); color: palette(text); border: 1px solid @steel; border-radius: 16px; }
-        QLabel#sectionTitle { color: palette(text); font-family: @condensed; font-size: 14px; font-weight: 900; letter-spacing: 1px; }
+        QLabel#sectionTitle { color: palette(text); font-family: @brand; font-size: 14px; font-weight: 900; letter-spacing: 1px; }
         QPushButton { min-height: 29px; background: palette(button); color: palette(text); border: 2px solid @border; border-radius: 11px; padding: 3px 7px; font-weight: 700; }
         QPushButton:hover { border-color: @steel; }
         QPushButton:pressed { border-color: @signal; }
@@ -1396,11 +1397,11 @@ class MainWindowViewMixin:
         QPushButton#primaryButton { min-height: 36px; font-size: 14px; }
         QPushButton#accountButton { min-width: 72px; max-width: 150px; }
         QPushButton#accountButton[authenticated="true"] { min-width: 36px; max-width: 36px; min-height: 36px; max-height: 36px; padding: 0; }
-        QPushButton[screen="true"] { min-width: 64px; font-family: @ui_sans; }
+        QPushButton[screen="true"] { min-width: 64px; font-family: @brand; }
         QToolButton#settingsButton { font-size: 24px; }
-        QLabel#microLabel { color: palette(text); font-family: @mono; font-size: 9px; letter-spacing: 1px; }
+        QLabel#microLabel { color: palette(text); font-family: @brand; font-size: 9px; letter-spacing: 1px; }
         QLabel#currentTask { color: palette(window-text); font-weight: 700; }
-        QLabel#taskSubtitle { color: palette(text); font-family: @mono; font-size: 9px; letter-spacing: 1px; }
+        QLabel#taskSubtitle { color: palette(text); font-family: @brand; font-size: 9px; letter-spacing: 1px; }
         QComboBox, QLineEdit, QPlainTextEdit { min-height: 29px; background: palette(base); color: palette(text); border: 2px solid @border; border-radius: 8px; padding: 2px 6px; placeholder-text-color: @placeholder; }
         QComboBox:focus, QLineEdit:focus, QPlainTextEdit:focus, QSpinBox:focus { border: 3px solid @signal; }
         QCheckBox::indicator { border: 2px solid palette(text); background: palette(base); }
@@ -1411,7 +1412,7 @@ class MainWindowViewMixin:
         """ + _railway_stylesheet()
         palette = QApplication.palette()
         sheet = (
-            sheet.replace("@ui_sans", UI_SANS_CSS).replace("@condensed", DISPLAY_CONDENSED_CSS).replace("@mono", MONO_CSS)
+            sheet.replace("@brand", BRAND_CSS)
             .replace("font-size: 12px", f"font-size: {9.0 * scale:.1f}pt").replace("font-size: 24px", f"font-size: {18.0 * scale:.1f}pt")
             .replace("font-size: 14px", f"font-size: {10.5 * scale:.1f}pt").replace("font-size: 9px", f"font-size: {6.75 * scale:.1f}pt")
             .replace("@steel", STEEL).replace("@signal", signal_accent(palette)).replace("@danger", danger_text(palette))

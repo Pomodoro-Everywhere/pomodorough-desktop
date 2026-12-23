@@ -367,6 +367,7 @@ class _ClockRenderer:
         font.setWeight(QFont.Weight.Bold)
         font.setPixelSize(max(1, round(self.geometry.side * 0.28)))
         font.setLetterSpacing(QFont.SpacingType.PercentageSpacing, 95)
+        font.setFeature(QFont.Tag("tnum"), 1)
         self.painter.setFont(font)
         metrics = self.painter.fontMetrics()
         scale = min(

@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 
 from .ui_motion import reveal
 from .eliding_combo import ElidingComboBox
-from .font_families import MONO_CSS
+from .font_families import BRAND_CSS
 from .localization import Strings
 from .railway_palette import control_border, signal_accent
 from .reflow_row import ReflowRow
@@ -660,11 +660,11 @@ class NetworkScreen(QFrame):
         scale = _app_font_scale()
         sheet = """
         QFrame#networkPanel { background: palette(base); border: 2px solid @border; }
-        QLabel#privacyNotice { color: palette(text); background: palette(alternate-base); border-left: 4px solid @signal; padding: 8px; font-family: @mono; font-size: 9px; }
+        QLabel#privacyNotice { color: palette(text); background: palette(alternate-base); border-left: 4px solid @signal; padding: 8px; font-family: @brand; font-size: 9px; }
         """
         palette = QApplication.palette()
         return (
-            sheet.replace("@mono", MONO_CSS)
+            sheet.replace("@brand", BRAND_CSS)
             .replace("@signal", signal_accent(palette))
             .replace("@border", control_border(palette))
             .replace("font-size: 9px", f"font-size: {6.75 * scale:.1f}pt")

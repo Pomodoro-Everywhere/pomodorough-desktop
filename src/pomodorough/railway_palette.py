@@ -24,7 +24,12 @@ TICKET = spec.BRAND_TICKET
 PORCELAIN = spec.BRAND_PORCELAIN
 TRACK = spec.BRAND_TRACK
 STEEL = spec.BRAND_STEEL
+MUTED = spec.BRAND_MUTED
 DANGER = spec.BRAND_DANGER
+# History blocks per break phase. The dial spec has no history colours, so
+# the breaks take the web history's teal and violet; focus takes the signal
+# accent for the palette (see signal_accent).
+HISTORY_BREAK_COLORS = {"short_break": "#13756b", "long_break": "#6754b4"}
 # WCAG 1.4.11 minimum for graphical objects next to each other.
 NON_TEXT_CONTRAST = 3.0
 # WCAG 1.4.3 minimum for normal-size text.

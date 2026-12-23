@@ -32,7 +32,7 @@ from .core import (
     long_break_progress,
     timer_for_display,
 )
-from .font_families import MONO_CSS
+from .font_families import BRAND_CSS
 from .localization import Strings
 from .railway_palette import PLATFORM, PORCELAIN, SIGNAL, control_border
 from .task_picker import TaskPicker
@@ -1135,8 +1135,8 @@ class TimerScreen(QWidget):
         QPushButton#skipButton:hover { background: palette(midlight); }
         QScrollArea#timerControlsScroll, QScrollArea#timerControlsScroll > QWidget { background: transparent; }
         QFrame#taskSelector { background: palette(base); border: 2px solid @border; border-radius: 9px; }
-        QSpinBox { font-family: @mono; background: palette(base); color: palette(text); border: 2px solid @border; padding: 2px 6px; }
+        QSpinBox { font-family: @brand; background: palette(base); color: palette(text); border: 2px solid @border; padding: 2px 6px; }
         QCheckBox { spacing: 8px; }
-        """.replace("@mono", MONO_CSS).replace("@platform", PLATFORM).replace("@porcelain", PORCELAIN).replace("@signal", SIGNAL).replace(
+        """.replace("@brand", BRAND_CSS).replace("@platform", PLATFORM).replace("@porcelain", PORCELAIN).replace("@signal", SIGNAL).replace(
             "@border", control_border(QApplication.palette())
         )

@@ -23,6 +23,7 @@ from .ui_motion import reveal
 from .arrival_minutes_wording import arrival_minutes
 from .core import counted_run_ms, parse_timestamp_ms, shown_run_minutes
 from .localization import Strings
+from .railway_palette import HISTORY_BREAK_COLORS, MUTED, signal_accent
 from .wrapping_check_box import WrappingCheckBox
 
 
@@ -175,10 +176,10 @@ class DayStrip(QWidget):
 
     def paintEvent(self, event: Any) -> None:
         painter = QPainter(self)
-        colors = {"focus": "#287966", "short_break": "#b45d2a", "long_break": "#7156ad"}
         painter.fillRect(self.rect(), self.palette().base())
+        colors = {**HISTORY_BREAK_COLORS, "focus": signal_accent(self.palette())}
         for index, (_, _, phase, interrupted) in enumerate(self.blocks):
-            color = QColor(colors.get(phase, "#64748b"))
+            color = QColor(colors.get(phase, MUTED))
             brush = QBrush(color, Qt.BrushStyle.BDiagPattern if interrupted else Qt.BrushStyle.SolidPattern)
             painter.fillRect(self._bounds(index), brush)
         if 0 <= self.current < len(self.blocks):

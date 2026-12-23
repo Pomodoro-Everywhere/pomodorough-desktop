@@ -10,6 +10,7 @@ from PySide6.QtCore import QLockFile, QStandardPaths, QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
+from .font_families import apply_brand_typeface
 from .iroh_network import IrohService
 from .network import CloudService
 from .sentry_monitoring import capture_exception, init_sentry_from_environment
@@ -53,6 +54,7 @@ def main() -> int:
     app.setApplicationDisplayName("Pomodorough")
     app.setOrganizationName("egigoka")
     app.setDesktopFileName("me.egigoka.Pomodorough")
+    apply_brand_typeface(app)
     icon = QIcon(str(resource_path("icon.svg")))
     app.setWindowIcon(icon)
     app.setQuitOnLastWindowClosed(True)
