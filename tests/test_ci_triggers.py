@@ -14,7 +14,7 @@ def assert_ci_triggers(source: str) -> None:
     assert set(triggers) == {
         "push", "pull_request", "workflow_call", "workflow_dispatch",
     }
-    assert triggers["push"] == {"branches": ["**"]}
+    assert triggers["push"] == {"branches": ["main"]}
     assert triggers["pull_request"] is None
     assert triggers["workflow_call"] is None
     inputs = triggers["workflow_dispatch"]["inputs"]
@@ -22,7 +22,7 @@ def assert_ci_triggers(source: str) -> None:
     assert all(value["required"] is True for value in inputs.values())
 
 
-def test_standalone_ci_covers_all_branches_and_release_calls_ci():
+def test_standalone_ci_covers_main_and_prs_and_release_calls_ci():
     assert_ci_triggers((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
     release = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
     assert_release_dependencies(release)
@@ -32,9 +32,9 @@ def test_standalone_ci_covers_all_branches_and_release_calls_ci():
 @pytest.mark.parametrize("replacement", [
     "  push:",
     '  push:\n    tags:\n      - "**"',
-    '  push:\n    branches:\n      - "main"',
+    '  push:\n    branches:\n      - "**"',
     '  push:\n    branches:\n      - "*"',
-    '  push:\n    branches:\n      - "**"\n    tags:\n      - "v*"',
+    '  push:\n    branches:\n      - "main"\n    tags:\n      - "v*"',
 ])
 def test_duplicate_tag_runs_and_missing_branch_coverage_are_rejected(replacement):
     source = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")

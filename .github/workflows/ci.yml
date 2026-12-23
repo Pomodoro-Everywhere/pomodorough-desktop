@@ -3,9 +3,9 @@ run-name: candidate-${{ inputs.candidate-request || github.run_id }}
 
 on:
   push:
-    # Release tags run this workflow through release.yml's required CI job.
+    # Run push CI on main only; PR branches run via pull_request and release tags via workflow_call.
     branches:
-      - "**"
+      - "main"
   pull_request:
   workflow_call:
   workflow_dispatch:
