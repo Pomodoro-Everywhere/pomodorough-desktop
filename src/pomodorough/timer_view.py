@@ -753,9 +753,15 @@ class ClockWidget(QWidget):
                 return symbol
         return self.status_text
 
+    def _dial_labels(self) -> tuple[str, str]:
+        status = self._visible_status()
+        if status in ("▶︎", "⏸︎"):
+            return f"{self.phase_text} {status}", ""
+        return self.phase_text, status
+
     def _readout_face(self) -> ReadoutFace:
         state = ReadoutState(
-            self.time_text, self.phase_text, self._visible_status(), self.progress, self.dots
+            self.time_text, *self._dial_labels(), self.progress, self.dots
         )
         return ReadoutFace(self.font(), state, self.layoutDirection())
 
@@ -930,6 +936,7 @@ class ClockWidget(QWidget):
 
     def _paint_round_dial(self, painter: QPainter) -> None:
         geometry = _ClockGeometry.for_widget(self)
+        phase, status = self._dial_labels()
         background = self._dial_background_pixmap(geometry)
         handoff = None
         if self._sky_fade.state() == QVariantAnimation.State.Running:
@@ -938,9 +945,9 @@ class ClockWidget(QWidget):
             painter,
             geometry,
             time_text=self.time_text,
-            phase_text=self.phase_text,
+            phase_text=phase,
             phase_id=self.phase_id,
-            status_text=self._visible_status(),
+            status_text=status,
             progress=self.progress,
             tick_count=self.tick_count,
             dots=self.dots,
