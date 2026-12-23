@@ -359,9 +359,6 @@ class MainWindowViewMixin:
         tasks.add_task_requested.connect(self._add_task)
         tasks.board_error.connect(self.notice.emit)
         tasks.completion_changed.connect(self._board_changed)
-        timer.assignment.combo.currentIndexChanged.connect(tasks.assignment.combo.setCurrentIndex)
-        tasks.assignment.combo.currentIndexChanged.connect(timer.assignment.combo.setCurrentIndex)
-        timer.assignment.combo.currentIndexChanged.connect(self._render)
         timer.change_task.clicked.connect(self._reveal_task_selector)
         timer.continue_task.clicked.connect(self._continue_previous_task)
         tasks.focus_task_requested.connect(self._focus_board_task)
@@ -461,8 +458,7 @@ class MainWindowViewMixin:
             self._nav_opacity.setOpacity(opacity)
         self.timer_screen.task_selector_panel.setVisible(not active)
         reveal(self.timer_screen.controls_column)
-        focus = not self.tasks_screen.assignment.isHidden()
-        self.timer_screen.assignment.setVisible(focus and not active)
+        focus = self.tasks_screen.focus_active
         self.timer_screen.change_task.setVisible(focus and active)
         self.clock.immersive = active
         self.clock.update()
@@ -1163,7 +1159,7 @@ class MainWindowViewMixin:
         timer: dict[str, Any],
         active: bool,
     ) -> None:
-        self.tasks_screen.assignment.show_for_focus(active and timer.get("phase") == "focus")
+        self.tasks_screen.focus_active = active and timer.get("phase") == "focus"
         self.timer_screen.render_task_selector(
             timer,
             active,

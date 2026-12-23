@@ -328,10 +328,6 @@ class ApplicationController:
                     self.tasks_screen.flush_pending_delete()
                 ),
                 task_delete_attended=self._task_delete_attended,
-                next_task_only=lambda: (
-                    hasattr(getattr(self, "timer_screen", None), "assignment")
-                    and self.timer_screen.assignment.next_only()
-                ),
             )
         )
 

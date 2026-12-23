@@ -12,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QComboBox, QMessageBox, QSystemTrayIcon
 
 from pomodorough.core import rebuild_optimistic, task_from_title
 from pomodorough.localization import Strings
@@ -470,24 +470,24 @@ class MainWindowDurationTests(unittest.TestCase):
             ready({"completions": list(batch.changes.values())})
             self.assertFalse(window.tasks_screen.completions.done)
 
-    def test_select_next_task_keeps_elapsed_time_until_explicit_switch(self) -> None:
+    def test_task_changes_apply_directly_to_active_focus(self) -> None:
         window = self.window
         window._add_task("Draft")
         current = window.settings["selectedTaskId"]
         window._start_board_task(current)
-        window.tasks_screen.assignment.combo.setCurrentIndex(1)
-        self.assertTrue(window.timer_screen.assignment.next_only())
+        for screen in (window.timer_screen, window.tasks_screen):
+            for combo in screen.findChildren(QComboBox):
+                self.assertEqual(combo.findText("Switch current session"), -1)
         window._add_task("Revise")
-        upcoming = window.settings["selectedTaskId"]
-        self.assertNotEqual(current, upcoming)
-        self.assertEqual(window.timer["taskId"], current)
-        self.assertEqual(window.task_combo.currentData(), upcoming)
-        self.assertFalse(any(row["type"] == "retarget" for row in window.pending))
-        window.timer_screen.assignment.combo.setCurrentIndex(0)
-        self.assertEqual(window.task_combo.currentData(), current)
-        window._focus_board_task(upcoming)
-        self.assertEqual(window.timer["taskId"], upcoming)
+        revised = window.settings["selectedTaskId"]
+        self.assertNotEqual(current, revised)
+        self.assertEqual(window.timer["taskId"], revised)
+        self.assertEqual(window.task_combo.currentData(), revised)
         self.assertEqual(sum(row["type"] == "retarget" for row in window.pending), 1)
+        window._focus_board_task(current)
+        self.assertEqual(window.timer["taskId"], current)
+        self.assertEqual(window.task_combo.currentData(), current)
+        self.assertEqual(sum(row["type"] == "retarget" for row in window.pending), 2)
 
     def test_continue_skips_done_tasks_and_respects_selection(self) -> None:
         window = self.window
