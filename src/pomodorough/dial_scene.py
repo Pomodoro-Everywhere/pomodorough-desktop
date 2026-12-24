@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QEasingCurve, QPointF, QRectF, Qt
 from PySide6.QtGui import (
     QColor,
     QLinearGradient,
@@ -32,6 +32,25 @@ _THEMES: dict[str, DialTheme] = {
 }
 _SQUARE = QRectF(0, 0, 100, 100)
 _DISC_CENTER = QPointF(50, 50)
+
+
+def blend_rgba(first: QColor, second: QColor, share: float) -> QColor:
+    """Mix two colours, alpha included; the share is clamped to 0..1."""
+    clamped = max(0.0, min(1.0, share))
+    return QColor.fromRgbF(
+        first.redF() + (second.redF() - first.redF()) * clamped,
+        first.greenF() + (second.greenF() - first.greenF()) * clamped,
+        first.blueF() + (second.blueF() - first.blueF()) * clamped,
+        first.alphaF() + (second.alphaF() - first.alphaF()) * clamped,
+    )
+
+
+def sky_easing() -> QEasingCurve:
+    """The spec's cubic-bezier sky easing."""
+    x1, y1, x2, y2 = spec.TRANSITION_EASING
+    curve = QEasingCurve(QEasingCurve.Type.BezierSpline)
+    curve.addCubicBezierSegment(QPointF(x1, y1), QPointF(x2, y2), QPointF(1, 1))
+    return curve
 
 
 def theme_for(phase_id: str) -> DialTheme:

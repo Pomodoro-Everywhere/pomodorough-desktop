@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from PySide6.QtCore import QEvent, QObject, Qt, Signal
+from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -656,13 +657,13 @@ class NetworkScreen(QFrame):
         self.network_details.setText(details)
 
     @staticmethod
-    def stylesheet() -> str:
+    def stylesheet(palette: QPalette | None = None) -> str:
         scale = _app_font_scale()
         sheet = """
         QFrame#networkPanel { background: palette(base); border: 2px solid @border; }
         QLabel#privacyNotice { color: palette(text); background: palette(alternate-base); border-left: 4px solid @signal; padding: 8px; font-family: @brand; font-size: 9px; }
         """
-        palette = QApplication.palette()
+        palette = palette or QApplication.palette()
         return (
             sheet.replace("@brand", BRAND_CSS)
             .replace("@signal", signal_accent(palette))

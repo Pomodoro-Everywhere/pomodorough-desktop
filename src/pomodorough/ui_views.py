@@ -8,7 +8,7 @@ from datetime import date
 from typing import Any
 
 from PySide6.QtCore import QEvent, QPropertyAnimation, QSize, Qt, QTimer
-from PySide6.QtGui import QAction, QIcon, QKeySequence, QMouseEvent, QShortcut
+from PySide6.QtGui import QAction, QIcon, QKeySequence, QMouseEvent, QPalette, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QAbstractButton,
@@ -37,6 +37,8 @@ from .floating_timer import FloatingTimer
 from .session_summary import credit_text, credited_focus
 from .settings_button import SettingsButton
 from .sync_attention_window import SyncAttentionWindowMixin
+from .break_night_window import BreakNightWindowMixin
+from .break_return_window import BreakReturnWindowMixin
 from .font_families import BRAND_CSS
 from .network_screen import PRIVACY_POLICY_URL as PRIVACY_POLICY_URL, NetworkScreen
 from .screen_navigation import ScreenNavigation as ScreenNavigation
@@ -108,9 +110,9 @@ class PageStack(QStackedWidget):
         return False
 
 
-def _railway_stylesheet() -> str:
+def _railway_stylesheet(palette: QPalette | None = None) -> str:
     """Use the system theme for large surfaces and keep selected tabs distinct."""
-    band, ink = band_colors(QApplication.palette())
+    band, ink = band_colors(palette or QApplication.palette())
     muted = STEEL if band == PLATFORM else MUTED
     ring = TICKET if band == PLATFORM else "@signal"
     return (
@@ -155,16 +157,20 @@ def _railway_stylesheet() -> str:
     )
 
 
-class MainWindowViewMixin(SyncAttentionWindowMixin):
+class MainWindowViewMixin(
+    SyncAttentionWindowMixin, BreakNightWindowMixin, BreakReturnWindowMixin
+):
     def _build_ui(self) -> None:
         root = QWidget()
         root.setObjectName("root")
         self.setCentralWidget(root)
         self.outer_layout = QVBoxLayout(root)
+        self._build_break_night()
         self._build_header()
         self._build_sync_attention()
         self._build_pages()
         self._connect_screen_signals()
+        self._build_break_return()
         self._build_shortcuts()
         self.notice.connect(self._show_notice)
         self._refresh_stylesheet()
@@ -1041,7 +1047,9 @@ class MainWindowViewMixin(SyncAttentionWindowMixin):
                 mutations_enabled=not self._history_resolution_active,
             )
             self._last_full_render_key = data_key
+        self._render_break_moment(state)
         self._render_completion_notification(state.source_timer, state.status)
+        self._follow_break_sky(state.source_timer)
 
     def _render_transition(self, state: TimerRenderState, tick_fast: bool) -> None:
         key = (state.source_timer.get("id"), state.status)
@@ -1366,7 +1374,7 @@ class MainWindowViewMixin(SyncAttentionWindowMixin):
         )
 
     def _refresh_stylesheet(self) -> None:
-        palette_key = QApplication.palette().cacheKey()
+        palette_key = (QApplication.palette().cacheKey(), self._night_key())
         font_scale = _app_font_scale()
         if palette_key == self._palette_key and font_scale == getattr(
             self, "_font_scale", None
@@ -1374,20 +1382,21 @@ class MainWindowViewMixin(SyncAttentionWindowMixin):
             return
         self._palette_key = palette_key
         self._font_scale = font_scale
-        self.setStyleSheet(
-            "\n".join(  # noqa: FLY002 - screen styles compose independently
-                (
-                    self._stylesheet(),
-                    TimerScreen.stylesheet(),
-                    TasksScreen.stylesheet(),
-                    ArrivalsScreen.stylesheet(),
-                    NetworkScreen.stylesheet(),
-                )
+        palette = self._window_palette()
+        sheet = "\n".join(  # noqa: FLY002 - screen styles compose independently
+            (
+                self._stylesheet(palette),
+                TimerScreen.stylesheet(palette),
+                TasksScreen.stylesheet(palette),
+                ArrivalsScreen.stylesheet(palette),
+                NetworkScreen.stylesheet(palette),
             )
         )
+        self.setStyleSheet(self._night_stylesheet(sheet))
 
     @staticmethod
-    def _stylesheet() -> str:
+    def _stylesheet(palette: QPalette | None = None) -> str:
+        palette = palette or QApplication.palette()
         scale = _app_font_scale()
         sheet = """
         QWidget#root { background: palette(window); color: palette(window-text); font-family: @brand; font-size: 12px; }
@@ -1409,6 +1418,8 @@ class MainWindowViewMixin(SyncAttentionWindowMixin):
         QToolButton#settingsButton { font-size: 24px; }
         QLabel#microLabel { color: palette(text); font-family: @brand; font-size: 9px; letter-spacing: 1px; }
         QLabel#currentTask { color: palette(window-text); font-weight: 700; }
+        QLabel#breakSuggestion { color: palette(window-text); font-family: @brand; font-size: 24px; font-weight: 700; }
+        QLabel#backToItTitle { color: palette(text); font-family: @brand; font-size: 14px; font-weight: 900; }
         QLabel#taskSubtitle { color: palette(text); font-family: @brand; font-size: 9px; letter-spacing: 1px; }
         QComboBox, QLineEdit, QPlainTextEdit { min-height: 29px; background: palette(base); color: palette(text); border: 2px solid @border; border-radius: 8px; padding: 2px 6px; placeholder-text-color: @placeholder; }
         QComboBox:focus, QLineEdit:focus, QPlainTextEdit:focus, QSpinBox:focus { border: 3px solid @signal; }
@@ -1417,8 +1428,7 @@ class MainWindowViewMixin(SyncAttentionWindowMixin):
         QCheckBox::indicator:disabled { border-color: palette(dark); }
         QCheckBox::indicator:checked:disabled { background: palette(dark); }
         QStatusBar { background: palette(window); color: palette(window-text); }
-        """ + _railway_stylesheet()
-        palette = QApplication.palette()
+        """ + _railway_stylesheet(palette)
         sheet = (
             sheet.replace("@brand", BRAND_CSS)
             .replace("font-size: 12px", f"font-size: {9.0 * scale:.1f}pt").replace("font-size: 24px", f"font-size: {18.0 * scale:.1f}pt")

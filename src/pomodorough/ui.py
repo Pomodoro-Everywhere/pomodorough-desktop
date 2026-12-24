@@ -126,7 +126,7 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
         self._auto_finish_in_progress = False
         self._auto_break_not_before = 0.0
         self._tray_progress_state: tuple[bool, int] | None = None
-        self._palette_key: int | None = None
+        self._palette_key: tuple[int, tuple[str, str, int] | None] | None = None
         self._shown_once = False
         self._pending_palette_refresh = False
         self._pending_font_refresh = False

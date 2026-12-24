@@ -13,6 +13,7 @@ from wcwidth import SequenceTextWrapper, iter_graphemes, wcwidth, wcswidth
 
 from .arrival_minutes_wording import arrival_minutes
 from .arrival_time_wording import arrival_ended_at
+from .break_moment import asks_back_to_it, break_suggestion, in_break
 from .core import BREAK_PHASES
 from .localization import Strings
 from .sentry_monitoring import (
@@ -110,9 +111,11 @@ def build_lines(
     message: str = "",
     *,
     strings: Strings | None = None,
+    return_task: str | None = None,
 ) -> list[str]:
     strings = strings or Strings()
     lines = _timer_lines(state, width, strings)
+    lines.extend(_break_lines(state, strings, return_task))
     lines.extend(_sync_attention_lines(state, strings))
     if message:
         lines.extend(("", message))
@@ -145,6 +148,33 @@ def _timer_lines(
     if display["taskTitle"] and display.get("phase") not in BREAK_PHASES:
         lines.insert(5, strings.text("terminal.task_upper", task=display["taskTitle"]))
     return lines
+
+
+def _break_lines(
+    state: dict[str, Any], strings: Strings, return_task: str | None
+) -> list[str]:
+    """DESIGN §5: one suggestion during a break, the question after it.
+
+    The terminal has no task picker, so the question offers Continue and
+    Stop for now; the task changes from the desktop window or the CLI.
+    """
+    if in_break(state) and state.get("timerId"):
+        key = break_suggestion(state["timerId"])
+        return ["", strings.text(f"break.suggestion.{key}")]
+    if not asks_back_to_it(state):
+        return []
+    keys = strings.text(
+        "tui.keys_back_task" if return_task else "tui.keys_back",
+        task=return_task or "",
+    )
+    return ["", strings.text("break.back_title"), keys]
+
+
+def _return_task_title(timer: LocalTimer) -> str | None:
+    """The selected task that space would start focus on after a break."""
+    task_id = timer.settings.get("selectedTaskId")
+    task = timer.known_tasks.get(task_id) if isinstance(task_id, str) else None
+    return task.get("title") if task else None
 
 
 def _sync_attention_lines(state: dict[str, Any], strings: Strings) -> list[str]:
@@ -190,7 +220,7 @@ def handle_key(timer: LocalTimer, key: int) -> bool:
     if key in (ord("q"), ord("Q")):
         return False
     if key == ord(" "):
-        timer.primary()
+        _primary_or_back_to_focus(timer)
     elif key in (ord("f"), ord("F")):
         timer.issue("finish")
     elif key in (ord("x"), ord("X")):
@@ -210,6 +240,13 @@ def handle_key(timer: LocalTimer, key: int) -> bool:
     return True
 
 
+def _primary_or_back_to_focus(timer: LocalTimer) -> None:
+    """After a break, space answers "Back to it?" with focus, never a break."""
+    if asks_back_to_it(timer.current_timer()) and timer.selected_phase != "focus":
+        timer.select_phase("focus")
+    timer.primary()
+
+
 def _draw(
     screen: Any, timer: LocalTimer, message: str, strings: Strings | None = None
 ) -> None:
@@ -223,7 +260,9 @@ def _draw(
             0, 0, strings.text("tui.too_small"), max(1, width - 1)
         )
     else:
-        ordered = _screen_lines(state, retained, height, width, message, strings)
+        ordered = _screen_lines(
+            state, retained, height, width, message, strings, _return_task_title(timer)
+        )
         for row, line in enumerate(ordered):
             attribute = curses.A_BOLD if row in (0, 3, 4) else curses.A_NORMAL
             # Rows already fit display cells; curses limits characters, including combining marks.
@@ -234,6 +273,7 @@ def _draw(
 def _screen_lines(
     state: dict[str, Any], history: list[dict[str, Any]],
     height: int, width: int, message: str, strings: Strings,
+    return_task: str | None = None,
 ) -> list[str]:
     primary = strings.text("tui.keys_primary")
     secondary = strings.text("tui.keys_secondary")
@@ -243,6 +283,7 @@ def _screen_lines(
         line for line in _timer_lines(state, width, strings)
         if line not in ("", *legend)
     ]
+    core += [line for line in _break_lines(state, strings, return_task) if line]
     core_wrapped = [row for line in core for row in _wrap_line(line, width)]
     # Keep one row per timer field, but a long task cannot consume feedback space.
     reserved = _reserved_lines(message, max(0, height - len(core)), width, strings)

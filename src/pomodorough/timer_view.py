@@ -7,7 +7,6 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from PySide6.QtCore import (
-    QEasingCurve,
     QEvent,
     QPointF,
     QRectF,
@@ -33,24 +32,6 @@ from .dial_celebration import paint_earned_dot
 from .localization import Strings
 from .railway_palette import signal_accent
 from .timer_readout_face import LEAST_SCALE, ReadoutFace, ReadoutState
-
-
-def _blend_rgba(first: QColor, second: QColor, share: float) -> QColor:
-    clamped = max(0.0, min(1.0, share))
-    return QColor.fromRgbF(
-        first.redF() + (second.redF() - first.redF()) * clamped,
-        first.greenF() + (second.greenF() - first.greenF()) * clamped,
-        first.blueF() + (second.blueF() - first.blueF()) * clamped,
-        first.alphaF() + (second.alphaF() - first.alphaF()) * clamped,
-    )
-
-
-def _sky_easing() -> QEasingCurve:
-    """The spec's cubic-bezier sky easing."""
-    x1, y1, x2, y2 = spec.TRANSITION_EASING
-    curve = QEasingCurve(QEasingCurve.Type.BezierSpline)
-    curve.addCubicBezierSegment(QPointF(x1, y1), QPointF(x2, y2), QPointF(1, 1))
-    return curve
 
 
 @dataclass(frozen=True)
@@ -233,7 +214,7 @@ class _ClockRenderer:
         # Deepen dark ink toward black and light ink toward white at twilight. The square
         # root deepens early: the crossfading land under the dots is mid-toned by a quarter.
         target = QColor("black") if self.daylight_ink else QColor("white")
-        return _blend_rgba(QColor(color), target, math.sqrt(self.twilight))
+        return scene.blend_rgba(QColor(color), target, math.sqrt(self.twilight))
 
     def _paint_dots(self) -> None:
         radius = self.geometry.radius
@@ -497,7 +478,7 @@ class ClockWidget(QWidget):
         self._sky_fade.setDuration(round(spec.TRANSITION_SECONDS * 1000))
         self._sky_fade.setStartValue(0.0)
         self._sky_fade.setEndValue(1.0)
-        self._sky_fade.setEasingCurve(_sky_easing())
+        self._sky_fade.setEasingCurve(scene.sky_easing())
         self._sky_fade.valueChanged.connect(lambda _: self.update())
         self.progress = 0.0
         self.tick_count = 25

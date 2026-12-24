@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QSettings, Qt, QTimer, Signal
-from PySide6.QtGui import QKeyEvent
+from PySide6.QtGui import QKeyEvent, QPalette
 from PySide6.QtWidgets import (
     QAbstractItemDelegate,
     QAbstractItemView,
@@ -1264,7 +1264,7 @@ class TasksScreen(QFrame):
         return self.strings.text("duration.minutes", minutes=remaining)
 
     @staticmethod
-    def stylesheet() -> str:
+    def stylesheet(palette: QPalette | None = None) -> str:
         # DSK-04: focus recolors the table border without changing its width,
         # so focusing the table never reflows the rows.
         return """
@@ -1283,6 +1283,6 @@ class TasksScreen(QFrame):
         QHeaderView::section { background: palette(button); color: palette(button-text); border: 1px solid palette(button); padding: 6px; font-weight: 800; }
         """.replace("@platform_deep", PLATFORM_DEEP).replace("@platform", PLATFORM).replace(
             "@porcelain", PORCELAIN
-        ).replace("@ticket", TICKET).replace("@signal", signal_accent(QApplication.palette())).replace(
-            "@border", control_border(QApplication.palette())
+        ).replace("@ticket", TICKET).replace("@signal", signal_accent((palette or QApplication.palette()))).replace(
+            "@border", control_border((palette or QApplication.palette()))
         )
