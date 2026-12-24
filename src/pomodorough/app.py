@@ -47,8 +47,7 @@ def _report_second_instance() -> int:
     return SECOND_INSTANCE_EXIT_CODE
 
 
-def main() -> int:
-    init_sentry_from_environment()
+def _application() -> tuple[QApplication, QIcon]:
     app = QApplication(sys.argv)
     app.setApplicationName("Pomodorough")
     app.setApplicationDisplayName("Pomodorough")
@@ -58,6 +57,12 @@ def main() -> int:
     icon = QIcon(str(resource_path("icon.svg")))
     app.setWindowIcon(icon)
     app.setQuitOnLastWindowClosed(True)
+    return app, icon
+
+
+def main() -> int:
+    init_sentry_from_environment()
+    app, icon = _application()
 
     instance_lock = _instance_lock()
     if not instance_lock.tryLock(0):
