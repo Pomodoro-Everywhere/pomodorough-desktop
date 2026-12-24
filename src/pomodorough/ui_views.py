@@ -39,6 +39,7 @@ from .settings_button import SettingsButton
 from .sync_attention_window import SyncAttentionWindowMixin
 from .break_night_window import BreakNightWindowMixin
 from .break_return_window import BreakReturnWindowMixin
+from .device_role_window import DeviceRoleWindowMixin
 from .font_families import BRAND_CSS
 from .network_screen import PRIVACY_POLICY_URL as PRIVACY_POLICY_URL, NetworkScreen
 from .screen_navigation import ScreenNavigation as ScreenNavigation
@@ -158,7 +159,8 @@ def _railway_stylesheet(palette: QPalette | None = None) -> str:
 
 
 class MainWindowViewMixin(
-    SyncAttentionWindowMixin, BreakNightWindowMixin, BreakReturnWindowMixin
+    SyncAttentionWindowMixin, BreakNightWindowMixin, BreakReturnWindowMixin,
+    DeviceRoleWindowMixin,
 ):
     def _build_ui(self) -> None:
         root = QWidget()
@@ -171,6 +173,7 @@ class MainWindowViewMixin(
         self._build_pages()
         self._connect_screen_signals()
         self._build_break_return()
+        self._build_device_role()
         self._build_shortcuts()
         self.notice.connect(self._show_notice)
         self._refresh_stylesheet()
@@ -451,6 +454,13 @@ class MainWindowViewMixin(
 
     def eventFilter(self, watched, event):
         if (
+            event.type() == QEvent.Type.MouseButtonPress
+            and isinstance(event, QMouseEvent)
+            and event.button() == Qt.MouseButton.LeftButton
+            and self._device_role == "dial"
+        ):
+            self._show_clock_controls()
+        elif (
             event.type() == QEvent.Type.MouseButtonPress
             and isinstance(event, QMouseEvent)
             and event.button() == Qt.MouseButton.LeftButton
@@ -966,7 +976,7 @@ class MainWindowViewMixin(
                 self.known_tasks.get(task_id, {}).get("title", "") if task_id else "",
             )
         label = self.timer_screen.active_task_context
-        if self._immersive and title:
+        if (self._immersive or self._device_role == "dial") and title:
             label.setText(label.fontMetrics().elidedText(
                 title, Qt.TextElideMode.ElideRight, self.clock.width()
             ))
@@ -1050,6 +1060,7 @@ class MainWindowViewMixin(
         self._render_break_moment(state)
         self._render_completion_notification(state.source_timer, state.status)
         self._follow_break_sky(state.source_timer)
+        self._render_device_role(state)
 
     def _render_transition(self, state: TimerRenderState, tick_fast: bool) -> None:
         key = (state.source_timer.get("id"), state.status)
@@ -1420,6 +1431,7 @@ class MainWindowViewMixin(
         QLabel#currentTask { color: palette(window-text); font-weight: 700; }
         QLabel#breakSuggestion { color: palette(window-text); font-family: @brand; font-size: 24px; font-weight: 700; }
         QLabel#backToItTitle { color: palette(text); font-family: @brand; font-size: 14px; font-weight: 900; }
+        *[deviceRole="remote"] QPushButton, *[deviceRole="remote"] QComboBox { font-size: 20px; min-height: 48px; }
         QLabel#taskSubtitle { color: palette(text); font-family: @brand; font-size: 9px; letter-spacing: 1px; }
         QComboBox, QLineEdit, QPlainTextEdit { min-height: 29px; background: palette(base); color: palette(text); border: 2px solid @border; border-radius: 8px; padding: 2px 6px; placeholder-text-color: @placeholder; }
         QComboBox:focus, QLineEdit:focus, QPlainTextEdit:focus, QSpinBox:focus { border: 3px solid @signal; }

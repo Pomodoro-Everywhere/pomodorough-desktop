@@ -80,6 +80,8 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
         self._connect_cloud()
         self._connect_iroh()
         self._render()
+        # A clock or a remote rearranges the built window; it sends nothing.
+        self._apply_device_role(self.desktop_settings.role)
         self._replay_pending_task_delete()
         self._start_background_timers()
 
@@ -430,6 +432,7 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
         self._closed = True
         self.ambience.close()
         self.desktop_settings.release()
+        self._screen_awake.release()
         self._mini.close()
         self.tick_timer.stop()
         self.sync_timer.stop()
