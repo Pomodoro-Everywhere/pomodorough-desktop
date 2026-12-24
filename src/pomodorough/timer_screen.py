@@ -151,6 +151,14 @@ class TimerScreen(QWidget):
         self.readout_layout.addWidget(self.clock, 1)
         self.break_suggestion = BreakSuggestion(self.strings)
         self.readout_layout.addWidget(self.break_suggestion)
+        # DESIGN 6: the clock role shows the task name under the dial.
+        self.clock_task = QLabel()
+        self.clock_task.setObjectName("clockTask")
+        self.clock_task.setTextFormat(Qt.TextFormat.PlainText)
+        self.clock_task.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.clock_task.setWordWrap(True)
+        self.clock_task.hide()
+        self.readout_layout.addWidget(self.clock_task)
         self.left_layout.addLayout(self.readout_layout, 1)
         self.controls_panel = QWidget()
         self.controls_layout = QBoxLayout(

@@ -6,6 +6,7 @@ from typing import Any
 
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import QApplication
 
 from .device_role import CLOCK_CONTROLS_MS, DEFAULT_ROLE
 from .screen_awake import ScreenAwake
@@ -49,12 +50,18 @@ class DeviceRoleWindowMixin:
         self.role_back_button.setVisible(role == "remote")
         self._leave_clock.setEnabled(role == "dial")
         screen.clock.setVisible(role != "remote")
-        screen.controls_scroll.setVisible(role != "dial")
+        screen.controls_panel.setVisible(role != "dial")
+        if role == "dial" and QApplication.focusWidget() is not None:
+            QApplication.focusWidget().clearFocus()
+        # The remote stacks its controls in one column; see
+        # _apply_responsive_layout.
+        self._landscape = None
         self._clock_controls_timer.stop()
         self.setProperty("deviceRole", role)
         self._palette_key = None
         self._refresh_stylesheet()
         self._place_role_window(previous, role)
+        self._apply_responsive_layout()
         self._render()
 
     def _place_role_window(self: Any, previous: str, role: str) -> None:
@@ -63,7 +70,9 @@ class DeviceRoleWindowMixin:
             state |= Qt.WindowState.WindowFullScreen
         self.setWindowState(state)
         if role == "remote":
-            self.resize(self.minimumSizeHint())
+            # Measure after the large-control style has reached the layout.
+            self.centralWidget().layout().activate()
+            self.resize(self.sizeHint())
         elif role == DEFAULT_ROLE and previous != DEFAULT_ROLE and self._full_geometry:
             self.restoreGeometry(self._full_geometry)
 
@@ -71,20 +80,20 @@ class DeviceRoleWindowMixin:
         """A tap on the clock shows its controls and the way back for a while."""
         if self._device_role != "dial":
             return
-        self.timer_screen.controls_scroll.show()
+        self.timer_screen.controls_panel.show()
         self.role_back_button.show()
         self._clock_controls_timer.start()
 
     def _hide_clock_controls(self: Any) -> None:
         if self._device_role != "dial":
             return
-        self.timer_screen.controls_scroll.hide()
+        self.timer_screen.controls_panel.hide()
         self.role_back_button.hide()
 
     def _render_device_role(self: Any, state: Any) -> None:
         clock = self._device_role == "dial"
-        if clock and not self._clock_controls_timer.isActive():
-            self.timer_screen.end_hint.hide()
+        task = self.timer_screen.clock_task
+        task.setVisible(clock and bool(task.text()))
         if clock and state.active:
             self._screen_awake.hold()
         else:

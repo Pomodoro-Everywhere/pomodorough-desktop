@@ -90,12 +90,31 @@ def test_a_clock_fills_the_screen_with_the_dial_and_the_task_name(
         screen = window.timer_screen
         assert window.windowState() & Qt.WindowState.WindowFullScreen
         assert window._header_band.isHidden()
-        assert screen.controls_scroll.isHidden()
-        assert screen.end_hint.isHidden()
+        assert screen.controls_panel.isHidden()
         assert window.role_back_button.isHidden()
         assert not screen.clock.isHidden()
-        assert not screen.active_task_context.isHidden()
-        assert screen.active_task_context.toolTip() == "Write the report"
+        assert not screen.clock_task.isHidden()
+        assert screen.clock_task.text() == "Write the report"
+        assert screen.readout_layout.indexOf(screen.clock_task) > (
+            screen.readout_layout.indexOf(screen.clock)
+        )
+        assert screen.active_task_context.isHidden()
+        _choose(window, "full")
+        assert screen.clock_task.isHidden()
+        assert not screen.controls_panel.isHidden()
+
+
+def test_the_readout_keeps_the_text_under_the_dial_in_both_forms(
+    app: QApplication, tmp_path: Path
+) -> None:
+    del app
+    with _role_window(tmp_path) as (window, _wake):
+        screen = window.timer_screen
+        for compact in (True, False):
+            screen.dial_form._arrange(compact)
+            clock = screen.readout_layout.indexOf(screen.clock)
+            assert screen.readout_layout.indexOf(screen.break_suggestion) == clock + 1
+            assert screen.readout_layout.indexOf(screen.clock_task) == clock + 2
 
 
 def test_a_tap_shows_the_clock_controls_for_five_seconds(
@@ -108,12 +127,12 @@ def test_a_tap_shows_the_clock_controls_for_five_seconds(
         QTest.mouseClick(window.timer_screen.clock, Qt.MouseButton.LeftButton)
         timer = window._clock_controls_timer
         assert timer.isActive() and timer.interval() == CLOCK_CONTROLS_MS == 5_000
-        assert not window.timer_screen.controls_scroll.isHidden()
+        assert not window.timer_screen.controls_panel.isHidden()
         assert not window.role_back_button.isHidden()
         assert window._immersive
         timer.stop()
         timer.timeout.emit()
-        assert window.timer_screen.controls_scroll.isHidden()
+        assert window.timer_screen.controls_panel.isHidden()
         assert window.role_back_button.isHidden()
 
 
@@ -127,7 +146,7 @@ def test_escape_leaves_the_clock_for_the_whole_app(app: QApplication, tmp_path: 
         assert window._device_role == "full"
         assert _stored_role(window) == "full"
         assert not window._header_band.isHidden()
-        assert not window.timer_screen.controls_scroll.isHidden()
+        assert not window.timer_screen.controls_panel.isHidden()
         assert not window.windowState() & Qt.WindowState.WindowFullScreen
         assert not window._leave_clock.isEnabled()
 
@@ -144,6 +163,7 @@ def test_a_remote_shows_large_controls_without_the_dial(
         assert window._header_band.isHidden()
         assert not screen.controls_scroll.isHidden()
         assert not screen.task_selector_panel.isHidden()
+        assert not screen._landscape
         assert not window.role_back_button.isHidden()
         assert window.property("deviceRole") == "remote"
         assert '*[deviceRole="remote"] QPushButton' in window.styleSheet()

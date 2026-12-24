@@ -733,7 +733,8 @@ class MainWindowViewMixin(
             focus_targets[index].setFocus(Qt.FocusReason.ShortcutFocusReason)
 
     def _apply_responsive_layout(self) -> None:
-        landscape = self.width() > self.height()
+        # DESIGN 6: the remote has no dial beside its controls.
+        landscape = self.width() > self.height() and self._device_role != "remote"
         compact = self.width() < 780 or self.height() < 540
         if landscape == self._landscape and compact == self._compact:
             return
@@ -975,8 +976,10 @@ class MainWindowViewMixin(
                 (task["title"] for task in self.tasks if task["id"] == task_id),
                 self.known_tasks.get(task_id, {}).get("title", "") if task_id else "",
             )
+        self.timer_screen.clock_task.setText(title)
         label = self.timer_screen.active_task_context
-        if (self._immersive or self._device_role == "dial") and title:
+        # DESIGN 6: the clock shows the name under its dial instead.
+        if self._immersive and title and self._device_role != "dial":
             label.setText(label.fontMetrics().elidedText(
                 title, Qt.TextElideMode.ElideRight, self.clock.width()
             ))
@@ -1429,9 +1432,10 @@ class MainWindowViewMixin(
         QToolButton#settingsButton { font-size: 24px; }
         QLabel#microLabel { color: palette(text); font-family: @brand; font-size: 9px; letter-spacing: 1px; }
         QLabel#currentTask { color: palette(window-text); font-weight: 700; }
+        QLabel#clockTask { color: palette(window-text); font-family: @brand; font-size: 24px; font-weight: 700; }
         QLabel#breakSuggestion { color: palette(window-text); font-family: @brand; font-size: 24px; font-weight: 700; }
         QLabel#backToItTitle { color: palette(text); font-family: @brand; font-size: 14px; font-weight: 900; }
-        *[deviceRole="remote"] QPushButton, *[deviceRole="remote"] QComboBox { font-size: 20px; min-height: 48px; }
+        *[deviceRole="remote"] QPushButton, *[deviceRole="remote"] QComboBox, *[deviceRole="remote"] QPushButton#primaryButton { font-size: 20px; min-height: 48px; }
         QLabel#taskSubtitle { color: palette(text); font-family: @brand; font-size: 9px; letter-spacing: 1px; }
         QComboBox, QLineEdit, QPlainTextEdit { min-height: 29px; background: palette(base); color: palette(text); border: 2px solid @border; border-radius: 8px; padding: 2px 6px; placeholder-text-color: @placeholder; }
         QComboBox:focus, QLineEdit:focus, QPlainTextEdit:focus, QSpinBox:focus { border: 3px solid @signal; }
