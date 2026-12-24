@@ -1406,7 +1406,11 @@ class MainWindowViewMixin(
                 NetworkScreen.stylesheet(palette),
             )
         )
-        self.setStyleSheet(self._night_stylesheet(sheet))
+        # Dialogs, menus and message boxes of the window inherit its sheet but
+        # keep the day palette, so the night sheet stays on the central widget.
+        self.setStyleSheet(sheet)
+        night = self._night_stylesheet(sheet)
+        self.centralWidget().setStyleSheet("" if night == sheet else night)
 
     @staticmethod
     def _stylesheet(palette: QPalette | None = None) -> str:

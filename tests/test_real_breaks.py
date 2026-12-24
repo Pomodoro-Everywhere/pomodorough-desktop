@@ -148,7 +148,7 @@ def test_a_break_turns_the_window_to_night_and_focus_brings_day(
         _start(window, "short_break", None, 60_000)
         _land_night(window)
         assert window.palette().color(_Role.Window) == QColor(spec.SHORT_BREAK.page)
-        assert QColor(spec.SHORT_BREAK.page).name() in window.styleSheet()
+        assert QColor(spec.SHORT_BREAK.page).name() in window.centralWidget().styleSheet()
         _start(window, "focus", None, 1_000)
         _land_night(window)
         assert window.palette().color(_Role.Window) == day

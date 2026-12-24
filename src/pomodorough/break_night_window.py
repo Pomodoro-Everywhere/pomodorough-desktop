@@ -57,7 +57,11 @@ class BreakNightWindowMixin:
         day = QApplication.palette()
         night = night_palette(day, self._night_theme, self._night_share())
         bars = night_bars(day, self._night_theme, self._night_share())
-        return resolve_palette_references(sheet, night) + "\n" + bars
+        # Dialogs of a screen inherit the night text, so they take the night
+        # window colour too; their own palette stays day.
+        window = night.color(QPalette.ColorRole.Window).name()
+        dialogs = f"QDialog {{ background: {window}; }}\n"
+        return resolve_palette_references(sheet, night) + "\n" + bars + dialogs
 
     def _follow_break_sky(self, source_timer: dict[str, Any]) -> None:
         target = None if high_contrast_requested() else night_theme(source_timer)
