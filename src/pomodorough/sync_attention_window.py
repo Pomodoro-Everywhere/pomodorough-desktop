@@ -53,8 +53,6 @@ class SyncAttentionWindowMixin:
             ),
             change_refused=bool(self._refused_change_reasons),
             storage_failed=journal.blocked or self._sync_storage_failed,
-            # Desktop receives no "too old" answer from the server yet.
-            version_too_old=False,
             queued_since_ms=self._sync_queue_clock.observe(
                 getattr(self, "_waiting", 0), now_ms
             ),

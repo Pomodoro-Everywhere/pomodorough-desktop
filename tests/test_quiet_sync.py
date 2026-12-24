@@ -1,4 +1,4 @@
-"""Quiet sync (DESIGN 4): healthy sync says nothing; six cases ask the user."""
+"""Quiet sync (DESIGN 4): healthy sync says nothing; five cases ask the user."""
 
 from __future__ import annotations
 
@@ -69,7 +69,6 @@ def test_cases_come_one_at_a_time_highest_first() -> None:
         choice_needed=True,
         change_refused=True,
         storage_failed=True,
-        version_too_old=True,
         queued_since_ms=0,
         now_ms=WAIT_LIMIT_MS + 1,
     )
@@ -79,7 +78,6 @@ def test_cases_come_one_at_a_time_highest_first() -> None:
         "choice_needed",
         "change_refused",
         "storage_failed",
-        "version_too_old",
     ]
     signals = every
     for field in fields:

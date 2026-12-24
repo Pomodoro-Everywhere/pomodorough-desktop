@@ -401,8 +401,6 @@
   "sync.attention.change_refused_action": "OK",
   "sync.attention.storage_failed": "Pomodorough could not save on this device. Recent changes may be lost.",
   "sync.attention.storage_failed_action": "Show sync",
-  "sync.attention.version_too_old": "This version is too old for the server. Update Pomodorough to keep syncing.",
-  "sync.attention.version_too_old_action": "Show sync",
   "sync.attention.waiting_too_long": "Changes have waited more than a day to sync.",
   "sync.attention.waiting_too_long_action": "Sync now",
   "sync.attention_dot": "Sync needs your attention",

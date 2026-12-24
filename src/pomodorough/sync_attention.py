@@ -2,7 +2,7 @@
 
 A healthy app says nothing about sync: synced, syncing, waiting to retry and
 offline with queued changes all stay quiet outside the Sync screen. Only the
-six cases below interrupt, one at a time, highest first.
+five cases below interrupt, one at a time, highest first.
 """
 
 from __future__ import annotations
@@ -20,7 +20,6 @@ class SyncAttention(Enum):
     CHOICE_NEEDED = "choice_needed"
     CHANGE_REFUSED = "change_refused"
     STORAGE_FAILED = "storage_failed"
-    VERSION_TOO_OLD = "version_too_old"
     WAITING_TOO_LONG = "waiting_too_long"
 
 
@@ -30,7 +29,6 @@ class SyncSignals:
     choice_needed: bool = False
     change_refused: bool = False
     storage_failed: bool = False
-    version_too_old: bool = False
     queued_since_ms: int | None = None
     now_ms: int = 0
 
@@ -45,7 +43,6 @@ def choose_attention(signals: SyncSignals) -> SyncAttention | None:
         (SyncAttention.CHOICE_NEEDED, signals.choice_needed),
         (SyncAttention.CHANGE_REFUSED, signals.change_refused),
         (SyncAttention.STORAGE_FAILED, signals.storage_failed),
-        (SyncAttention.VERSION_TOO_OLD, signals.version_too_old),
         (SyncAttention.WAITING_TOO_LONG, waited),
     )
     return next((case for case, on in active if on), None)

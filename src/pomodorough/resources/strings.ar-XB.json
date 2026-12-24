@@ -328,8 +328,6 @@
   "sync.attention.sign_in_expired_action": "⟦‼ Sïgn ïn ‼⟧",
   "sync.attention.storage_failed": "⟦‼ Pømødørøügh cøüld nøt såvë øn thïs dëvïcë. Rëcënt chångës måy bë løst. ‼⟧",
   "sync.attention.storage_failed_action": "⟦‼ Shøw sync ‼⟧",
-  "sync.attention.version_too_old": "⟦‼ Thïs vërsïøn ïs tøø øld før thë sërvër. Üpdåtë Pømødørøügh tø këëp syncïng. ‼⟧",
-  "sync.attention.version_too_old_action": "⟦‼ Shøw sync ‼⟧",
   "sync.attention.waiting_too_long": "⟦‼ Chångës håvë wåïtëd mørë thån å dåy tø sync. ‼⟧",
   "sync.attention.waiting_too_long_action": "⟦‼ Sync nøw ‼⟧",
   "sync.attention_dot": "⟦‼ Sync nëëds yøür åttëntïøn ‼⟧",

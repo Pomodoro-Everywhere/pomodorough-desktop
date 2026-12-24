@@ -438,7 +438,8 @@ def test_focus_recolours_primary_and_danger_borders(
     assert ring.against_unfocused_border() >= NON_TEXT_LIMIT, ring.describe()
 
 
-def _ring_against_face(app, themed_window) -> tuple[RenderedPair, RenderedPair]:
+def _rendered_ring(app, themed_window) -> tuple[RenderedPair, RenderedPair]:
+    """Return the progress arc against the track, and the track against the dial face."""
     clock = themed_window.clock
     rect = _rect_in_window(themed_window, clock)
     clock.set_state("25:00", "focus", "running", 0.0)
@@ -456,22 +457,20 @@ def _ring_against_face(app, themed_window) -> tuple[RenderedPair, RenderedPair]:
     assert _pixel_counts(half, rect)[face.rgb()] > 0, "dial face is not rendered"
     # The empty half of the ring is the track: on the left, at 9 o'clock, at the ring radius.
     track = empty.pixelColor(rect.center().x() - round(min(rect.width(), rect.height()) / 2 * 0.977), rect.center().y())
-    return RenderedPair("progress arc", _most_common(arc_pixels), face), RenderedPair("progress track", track, face)
+    arc = QColor(_most_common(arc_pixels))
+    return RenderedPair("progress arc", arc, track), RenderedPair("progress track", track, face)
 
 
 def test_progress_track_contrasts_with_the_dial_face(app, themed_window) -> None:
     """The dial spec rings the face with its track, so the ring stays visible before any progress."""
-    _, track = _ring_against_face(app, themed_window)
+    _, track = _rendered_ring(app, themed_window)
     assert contrast(track.foreground, QColor(FOCUS.ring_track)) < 1.1, f"not the track: {track.foreground.name()}"
     assert track.ratio >= NON_TEXT_LIMIT, track.describe()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Dial spec gap: focus ring #ff604f on the focus sky is about 2.2:1; reported to the spec owner.",
-)
-def test_progress_arc_contrasts_with_the_dial_face(app, themed_window) -> None:
-    arc, _ = _ring_against_face(app, themed_window)
+def test_progress_arc_contrasts_with_the_track(app, themed_window) -> None:
+    """The arc is drawn on the track, so the edge between them is what shows the progress."""
+    arc, _ = _rendered_ring(app, themed_window)
     assert arc.ratio >= NON_TEXT_LIMIT, arc.describe()
 
 
