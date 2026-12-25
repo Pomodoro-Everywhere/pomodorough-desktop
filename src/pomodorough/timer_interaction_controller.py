@@ -420,6 +420,7 @@ class TimerInteractionController:
             context.settings.get("selectedTaskId"),
             now_ms=context.projection_now_ms if automatic else None,
             automatic=automatic,
+            use_server_clock=True,
         )
         return not automatic or command is not None
 

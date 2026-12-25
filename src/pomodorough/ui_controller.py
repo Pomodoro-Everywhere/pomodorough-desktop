@@ -386,8 +386,10 @@ class ApplicationController:
         journal.local_only = not getattr(snapshot, "supports_completions", False)
         if journal.local_only:
             self._completion_error = ""
+            self._synced_completion_key = None
             self._render_save_status()
             return
+        revision = int(snapshot.get("revision", 0))
 
         def current() -> bool:
             return (not self._closed and journal is self.tasks_screen.completions
@@ -395,6 +397,7 @@ class ApplicationController:
 
         def failed(error: Exception) -> None:
             if current():
+                self._synced_completion_key = None
                 self._completion_error = self.strings.text("sync.completion_retry")
                 self._render_network()
 
@@ -407,6 +410,7 @@ class ApplicationController:
                 failed(error)
                 return
             self._completion_error = ""
+            self._synced_completion_key = (batch.incarnation, revision)
             self.tasks_screen.refresh_completions()
             self._render()
             if more:
@@ -417,9 +421,18 @@ class ApplicationController:
         except (OSError, ValueError) as error:
             failed(error)
             return
-        if batch:
-            self.tasks_screen.refresh_completions()
-            self.cloud.exchange_completions(batch, ready, failed)
+        if not batch or self._completions_up_to_date(batch, revision):
+            return
+        self.tasks_screen.refresh_completions()
+        self.cloud.exchange_completions(batch, ready, failed)
+
+    def _completions_up_to_date(self, batch: Any, revision: int) -> bool:
+        synced = getattr(self, "_synced_completion_key", None)
+        return (
+            not batch.changes
+            and not self._completion_error
+            and synced == (batch.incarnation, revision)
+        )
 
     def _build_replication_controller(self) -> ReplicationController:
         return ReplicationController(
