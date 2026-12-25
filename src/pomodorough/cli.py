@@ -19,7 +19,7 @@ from .sentry_monitoring import (
 )
 from .shared_core import SharedCoreError
 from .storage import Store
-from .terminal import InvalidAction, LocalTimer, normalize_phase
+from .terminal import PHASE_ALIASES, InvalidAction, LocalTimer, normalize_phase
 
 JSON_ERROR_VERSION = 1
 STORAGE_ERRORS = (OSError, sqlite3.Error, SharedCoreError)
@@ -59,7 +59,7 @@ def build_parser(strings: Strings | None = None) -> argparse.ArgumentParser:
     _add_json_argument(status, strings)
 
     start = commands.add_parser("start", help=strings.text("cli.start_help"))
-    start.add_argument("phase", nargs="?", type=phase_argument, help=strings.text("cli.phase_help"))
+    start.add_argument("target", nargs="*", help=strings.text("cli.phase_help"))
     start.add_argument("-m", "--minutes", type=int, help=strings.text("cli.minutes_help"))
     start.add_argument("--flow", action="store_true", help=strings.text("cli.flow_help"))
     _add_json_argument(start, strings)
@@ -211,15 +211,27 @@ def _state_after_command(
         or state["status"] != previous.get("status")
     )
     if args.command == "start" and not auto_transitioned:
-        timer.issue(
-            "start",
-            phase=args.phase,
-            minutes=args.minutes,
-            open_ended=bool(getattr(args, "flow", False)),
-        )
+        _run_cli_start(args, timer)
     elif args.command != "status" and not auto_transitioned:
         timer.issue(getattr(args, "timer_action", args.command))
     return timer.state(auto_finish=True)
+
+
+def _run_cli_start(args: argparse.Namespace, timer: LocalTimer) -> None:
+    targets = list(getattr(args, "target", []) or [])
+    flow = bool(getattr(args, "flow", False))
+    if not targets:
+        timer.issue("start", phase=None, minutes=args.minutes, open_ended=flow)
+        return
+    if len(targets) == 1 and targets[0].lower() in PHASE_ALIASES:
+        timer.issue(
+            "start",
+            phase=normalize_phase(targets[0]),
+            minutes=args.minutes,
+            open_ended=flow,
+        )
+        return
+    timer.typed_start(" ".join(targets), minutes=args.minutes, flow=flow)
 
 
 def _parse_arguments(

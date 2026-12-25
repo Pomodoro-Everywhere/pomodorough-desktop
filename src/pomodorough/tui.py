@@ -253,7 +253,10 @@ def _primary_or_back_to_focus(timer: LocalTimer) -> None:
 
 
 def _draw(
-    screen: Any, timer: LocalTimer, message: str, strings: Strings | None = None
+    screen: Any,
+    timer: LocalTimer,
+    message: str,
+    strings: Strings | None = None,
 ) -> None:
     strings = _timer_strings(timer, strings)
     height, width = screen.getmaxyx()
@@ -273,6 +276,15 @@ def _draw(
             # Rows already fit display cells; curses limits characters, including combining marks.
             screen.addnstr(row, 0, line, max(width - 1, len(line)), attribute)
     screen.refresh()
+
+
+def _prompt_message(
+    prompt: str | None, preview: str, message: str, strings: Strings
+) -> str:
+    if prompt is None:
+        return message
+    line = f"{strings.text('tui.prompt_label')}{prompt}"
+    return f"{line}  [{preview}]" if preview else line
 
 
 def _screen_lines(
@@ -341,22 +353,52 @@ def _draw_failure(screen: Any, error: Exception, strings: Strings) -> None:
         pass
 
 
+def _handle_prompt_key(
+    timer: LocalTimer, prompt: str, key: int
+) -> tuple[str | None, str]:
+    if key == 27:
+        return None, ""
+    if key in (10, 13, curses.KEY_ENTER):
+        if prompt.strip():
+            timer.typed_start(prompt)
+        return None, ""
+    if key in (curses.KEY_BACKSPACE, 127, 8):
+        return prompt[:-1], ""
+    if 32 <= key <= 126:
+        return prompt + chr(key), ""
+    return prompt, ""
+
+
+def _prompt_preview(timer: LocalTimer, prompt: str | None) -> str:
+    if not prompt or not prompt.strip():
+        return ""
+    try:
+        _result, preview = timer.parse_typed_start(prompt)
+    except NOTICE_ERRORS:
+        return ""
+    return preview
+
+
 def _run(screen: Any, timer: LocalTimer, strings: Strings | None = None) -> None:
     strings = _timer_strings(timer, strings)
     try:
         curses.curs_set(0)
     except curses.error:
-        # Cosmetic only: terminals without cursor-visibility control run
-        # fine with a visible cursor, so stay silent.
         pass
     screen.timeout(round(INPUT_INTERVAL_SECONDS * 1000))
     message = ""
+    prompt: str | None = None
     next_capture_at = float("-inf")
     while True:
         started_at = time.monotonic()
         failed = False
         try:
-            _draw(screen, timer, message)
+            shown = (
+                _prompt_message(prompt, _prompt_preview(timer, prompt), message, strings)
+                if prompt is not None
+                else message
+            )
+            _draw(screen, timer, shown)
         except NOTICE_ERRORS + (curses.error,) as error:
             failed = True
             next_capture_at = _report_loop_failure(error, next_capture_at)
@@ -365,15 +407,18 @@ def _run(screen: Any, timer: LocalTimer, strings: Strings | None = None) -> None
         if key != -1:
             message = ""
             try:
-                if not handle_key(timer, key):
+                if prompt is not None:
+                    prompt, message = _handle_prompt_key(timer, prompt, key)
+                elif key in (ord("/"), 11):
+                    prompt = ""
+                elif not handle_key(timer, key):
                     return
             except NOTICE_ERRORS as error:
                 failed = True
+                prompt = None
                 next_capture_at = _report_loop_failure(error, next_capture_at)
                 message = str(error)
         if failed:
-            # getch may return immediately for queued keys. Bound retries
-            # without double-waiting after its timeout or delaying quit.
             time.sleep(max(0.0, INPUT_INTERVAL_SECONDS - (time.monotonic() - started_at)))
 
 

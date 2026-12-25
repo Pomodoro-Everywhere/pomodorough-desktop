@@ -75,6 +75,7 @@ from .tasks_page import TasksPage
 from .tasks_screen import TasksScreen
 from .timer_dock import TimerDock
 from .timer_screen import TimerRenderState, TimerScreen
+from .typed_start_window import TypedStartWindowMixin
 from .wrapping_push_button import WrappingPushButton
 
 _BASE_APP_PT = 9.0
@@ -161,7 +162,7 @@ def _railway_stylesheet(palette: QPalette | None = None) -> str:
 
 class MainWindowViewMixin(
     SyncAttentionWindowMixin, BreakNightWindowMixin, BreakReturnWindowMixin,
-    DeviceRoleWindowMixin,
+    DeviceRoleWindowMixin, TypedStartWindowMixin,
 ):
     def _build_ui(self) -> None:
         root = QWidget()
@@ -173,6 +174,7 @@ class MainWindowViewMixin(
         self._build_sync_attention()
         self._build_pages()
         self._connect_screen_signals()
+        self._build_typed_start()
         self._build_break_return()
         self._build_device_role()
         self._build_shortcuts()
@@ -1077,6 +1079,8 @@ class MainWindowViewMixin(
             mutations_enabled=not self._history_resolution_active,
         )
         self._last_full_render_key = data_key
+        if hasattr(self, "typed_start_field") and self.typed_start_field.text():
+            self.typed_start_field.refresh_preview()
 
     def _render_transition(self, state: TimerRenderState, tick_fast: bool) -> None:
         key = (state.source_timer.get("id"), state.status)

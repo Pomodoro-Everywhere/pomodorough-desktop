@@ -1184,6 +1184,88 @@ def _validated_projection(
     )
 
 
+@dataclass(frozen=True)
+class StartParseResult:
+    """Validated result from SharedCore ``start.parse.v1``."""
+
+    action: str
+    reason: str | None
+    phase: str | None
+    planned_duration_ms: int | None
+    open_ended: bool
+    task: dict[str, Any] | None
+    position: str | None
+    matches: list[str]
+
+
+_START_PARSE_KEYS: Final = frozenset(
+    {
+        "schemaVersion",
+        "action",
+        "reason",
+        "phase",
+        "plannedDurationMs",
+        "openEnded",
+        "task",
+        "position",
+        "matches",
+    }
+)
+_START_PARSE_ACTIONS: Final = frozenset(
+    {
+        "startFocus",
+        "startBreak",
+        "plan",
+        "pause",
+        "resume",
+        "finish",
+        "cancel",
+        "skip",
+        "none",
+    }
+)
+
+
+def start_parse_v1(
+    core: SharedCoreDispatcher,
+    *,
+    text: str,
+    tasks: list[dict[str, Any]],
+    selected_task_id: str | None,
+    next_break_phase: str,
+    timer_status: str,
+) -> StartParseResult:
+    raw = core.dispatch(
+        "start.parse.v1",
+        {
+            "text": text,
+            "tasks": tasks,
+            "selectedTaskId": selected_task_id,
+            "nextBreakPhase": next_break_phase,
+            "timerStatus": timer_status,
+        },
+    )
+    parsed = _exact_object(raw, _START_PARSE_KEYS, label="start.parse.v1")
+    if parsed["schemaVersion"] != 1 or parsed["action"] not in _START_PARSE_ACTIONS:
+        raise SharedCoreABIError("start.parse.v1 output is invalid")
+    if not isinstance(parsed["openEnded"], bool) or not isinstance(parsed["matches"], list):
+        raise SharedCoreABIError("start.parse.v1 output is invalid")
+    return StartParseResult(
+        action=parsed["action"],
+        reason=parsed["reason"] if isinstance(parsed["reason"], str) else None,
+        phase=parsed["phase"] if isinstance(parsed["phase"], str) else None,
+        planned_duration_ms=(
+            parsed["plannedDurationMs"]
+            if type(parsed["plannedDurationMs"]) is int
+            else None
+        ),
+        open_ended=parsed["openEnded"],
+        task=dict(parsed["task"]) if isinstance(parsed["task"], dict) else None,
+        position=parsed["position"] if isinstance(parsed["position"], str) else None,
+        matches=[str(item) for item in parsed["matches"]],
+    )
+
+
 def timer_break_length_v1(
     core: SharedCoreDispatcher,
     break_phase: str,
@@ -1247,8 +1329,10 @@ __all__ = [
     "SharedCoreError",
     "SharedCoreLoadError",
     "SharedCoreOperationError",
+    "StartParseResult",
     "TimerCompletionPlanV1",
     "apply_projection_v2",
     "plan_timer_completion_v1",
+    "start_parse_v1",
     "timer_break_length_v1",
 ]
