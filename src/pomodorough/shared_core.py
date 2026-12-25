@@ -14,8 +14,8 @@ from typing import Any, Final, Protocol, Self
 
 from wasmtime import Config, Engine, Func, Instance, Memory, Module, Store, WasmtimeError
 
-CORE_COMMIT: Final = "756b476ee02d0514c36ccdd9a891f036467b88b8"
-CORE_SHA256: Final = "4335c5002e2371e6ce7ccd459dc64382240a95157cf69a08fbe7bf9aa55cdf2a"
+CORE_COMMIT: Final = "ad6badba563d6780bf9226c2d2d3131185000e6b"
+CORE_SHA256: Final = "b748f96fd0c8c8b30f9494321776bff95ec11315b939678c9791ede95f82829e"
 WASM_RESOURCE: Final = "pomodorough_core.wasm"
 
 _MAX_OPERATION_BYTES: Final = 256
@@ -720,14 +720,22 @@ _TIMER_REQUIRED_KEYS: Final = frozenset(
     }
 )
 _TIMER_ALLOWED_KEYS: Final = _TIMER_REQUIRED_KEYS | frozenset(
-    {"taskId", "startedByDeviceId", "lastIntent"}
+    {"taskId", "startedByDeviceId", "lastIntent", "startedAt", "openEnded"}
 )
 _INTENT_KEYS: Final = frozenset({"type", "commandId", "occurredAt"})
 _HISTORY_REQUIRED_KEYS: Final = frozenset(
     {"id", "timerId", "phase", "status", "plannedDurationMs"}
 )
 _HISTORY_ALLOWED_KEYS: Final = _HISTORY_REQUIRED_KEYS | frozenset(
-    {"taskId", "commandId", "completedAt", "endedAt", "elapsedMs"}
+    {
+        "taskId",
+        "commandId",
+        "completedAt",
+        "endedAt",
+        "elapsedMs",
+        "startedAt",
+        "openEnded",
+    }
 )
 _TASK_KEYS: Final = frozenset({"id", "title"})
 _OUTCOME_KEYS: Final = frozenset({"outcome", "reason"})
@@ -822,6 +830,14 @@ def _duration(value: object, label: str) -> int:
     return duration
 
 
+def _validated_open_ended(item: dict[str, Any], label: str) -> bool:
+    if "openEnded" not in item:
+        return False
+    if item["openEnded"] is not True or item.get("phase") != "focus":
+        raise _projection_error(f"{label}.openEnded is invalid")
+    return True
+
+
 def _validated_timer(value: object) -> dict[str, Any] | None:
     if value is None:
         return None
@@ -834,10 +850,14 @@ def _validated_timer(value: object) -> dict[str, Any] | None:
     if timer["status"] not in _TIMER_STATUSES:
         raise _projection_error("canonicalTimer.status is invalid")
     planned = _duration(timer["plannedDurationMs"], "canonicalTimer.plannedDurationMs")
+    open_ended = _validated_open_ended(timer, "canonicalTimer")
+    elapsed_limit = _MAX_DURATION_MS if open_ended else planned
     elapsed = _integer(timer["elapsedAtAnchorMs"], "canonicalTimer.elapsedAtAnchorMs")
-    if not 0 <= elapsed <= planned:
+    if not 0 <= elapsed <= elapsed_limit:
         raise _projection_error("canonicalTimer.elapsedAtAnchorMs is invalid")
     _timestamp(timer["anchorAt"], "canonicalTimer.anchorAt")
+    if "startedAt" in timer:
+        _timestamp(timer["startedAt"], "canonicalTimer.startedAt")
     for key in ("taskId", "startedByDeviceId"):
         if key in timer:
             _nonempty_string(timer[key], f"canonicalTimer.{key}")
@@ -851,9 +871,9 @@ def _validated_timer(value: object) -> dict[str, Any] | None:
     return timer
 
 
-def _history_elapsed(value: object, planned: int, label: str) -> int:
+def _history_elapsed(value: object, limit: int, label: str) -> int:
     elapsed = _integer(value, label)
-    if not 0 <= elapsed <= planned:
+    if not 0 <= elapsed <= limit:
         raise _projection_error(f"{label} is outside the planned duration")
     return elapsed
 
@@ -861,16 +881,18 @@ def _history_elapsed(value: object, planned: int, label: str) -> int:
 def _validated_history_optional_fields(
     item: dict[str, Any], index: int, planned: int
 ) -> None:
+    open_ended = _validated_open_ended(item, f"history[{index}]")
+    elapsed_limit = _MAX_DURATION_MS if open_ended else planned
     if "elapsedMs" in item:
         elapsed = item["elapsedMs"]
-        if type(elapsed) is not int or not 0 <= elapsed <= planned:
-            _history_elapsed(elapsed, planned, f"history[{index}].elapsedMs")
+        if type(elapsed) is not int or not 0 <= elapsed <= elapsed_limit:
+            _history_elapsed(elapsed, elapsed_limit, f"history[{index}].elapsedMs")
     for key in ("taskId", "commandId"):
         if key in item:
             val = item[key]
             if type(val) is not str or not val:
                 _nonempty_string(val, f"history[{index}].{key}")
-    for key in ("completedAt", "endedAt"):
+    for key in ("startedAt", "completedAt", "endedAt"):
         if key in item:
             ts = item[key]
             if type(ts) is not str or not ts or _rfc3339_status(ts) is not None:
