@@ -38,10 +38,15 @@ from .device_role_window import DeviceRoleWindowMixin
 from .dial_spec import (
     BRAND_TICKET,
     BRAND_TRACK,
+    FOCUS,
+    LONG_BREAK,
+    SHORT_BREAK,
 )
 from .duration_presets import DurationPresets
 from .floating_timer import FloatingTimer
 from .font_families import BRAND_CSS
+from .landscape import build_spans, empty_landscape
+from .landscape_canvas import LandscapeCanvas
 from .mountains_screen import MountainsScreen
 from .network_screen import PRIVACY_POLICY_URL as PRIVACY_POLICY_URL, NetworkScreen
 from .railway_palette import (
@@ -71,7 +76,7 @@ from .sentry_monitoring import (
 )
 from .settings_button import SettingsButton
 from .settings_screen import SettingsScreen
-from .shared_core import SharedCoreError
+from .shared_core import LandscapeResult, SharedCoreError
 from .sync_attention_window import SyncAttentionWindowMixin
 from .sync_route import sync_route_active
 from .timer_dock import TimerDock
@@ -158,6 +163,12 @@ def _today_stylesheet() -> str:
         "QFrame#nowRule { color: @signal; background: @signal; max-height: 2px; }\n"
         "QFrame#todayTaskRow { background: transparent; border: none; border-radius: 11px; }\n"
         "QFrame#todayTaskRow[hot='true'] { background: palette(base); }\n"
+        "QPushButton#mountainsStripButton { background: transparent; border: none; padding: 0; min-height: 0; }\n"
+        "QPushButton#mountainsStripButton:focus { border: 2px solid @signal; border-radius: 10px; }\n"
+        "QFrame#mountainsDetailCard { background: palette(base); border: 1px solid @border; border-radius: 12px; }\n"
+        "QLabel#mountainsDetailTitle { font-weight: 700; color: palette(text); }\n"
+        f"QPushButton#mountainsRangeButton:checked {{ background: {BRAND_TICKET}; color: {BRAND_TRACK}; border-color: {BRAND_TRACK}; }}\n"
+        "QListWidget#mountainsPeakList { background: palette(base); color: palette(text); border: 1px solid @border; border-radius: 10px; padding: 4px; }\n"
         f"QPushButton#rowStartButton {{ background: {BRAND_TICKET}; color: {BRAND_TRACK}; border: none; border-radius: 14px; padding: 4px 11px; font-weight: 600; }}\n"
         "QPushButton#rowActionButton { background: transparent; border: none; border-radius: 14px; padding: 4px 8px; font-weight: 600; }\n"
         "QPushButton#rowActionButton:hover { background: palette(alternate-base); }\n"
@@ -315,7 +326,13 @@ class MainWindowViewMixin(
     def _build_pages(self) -> None:
         self.page_stack = PageStack()
         self.today_screen = TodayScreen(self.strings)
-        self.mountains_screen = MountainsScreen(self.strings)
+        self.today_landscape_strip = LandscapeCanvas(
+            self.strings, strip=True, parent=self.today_screen
+        )
+        self.today_screen.set_mountains_strip_widget(self.today_landscape_strip)
+        self.mountains_screen = MountainsScreen(
+            self.strings, landscape_provider=self.store.history_landscape
+        )
         self.network_screen = NetworkScreen(self.strings, self.replication_mode)
         self.settings_screen = SettingsScreen(
             self.strings, self.settings, self.network_screen
@@ -797,7 +814,8 @@ class MainWindowViewMixin(
             now_ms=state.now_ms,
             dimmed=in_break(state.source_timer),
         )
-        self.mountains_screen.render(self.history, self.known_tasks)
+        self._render_today_landscape(state)
+        self.mountains_screen.render(self.history, self.known_tasks, now_ms=state.now_ms)
         self.settings_screen.set_mutations_enabled(not self._history_resolution_active)
         self.settings_screen.pattern_scope.setText(
             self.strings.text("pattern.next_scope") if state.active else ""
@@ -808,6 +826,27 @@ class MainWindowViewMixin(
             self.typed_start_field.setEnabled(not self._history_resolution_active)
             if self.typed_start_field.text():
                 self.typed_start_field.refresh_preview()
+
+    def _render_today_landscape(self, state: TimerRenderState) -> None:
+        phase = state.source_timer.get("phase") if in_break(state.source_timer) else "focus"
+        theme = (
+            LONG_BREAK
+            if phase == "long_break"
+            else SHORT_BREAK if phase == "short_break" else FOCUS
+        )
+        self.today_landscape_strip.set_theme(theme)
+        self.mountains_screen.set_theme(theme)
+        spans = build_spans("day", date.today())
+        try:
+            result = self.store.history_landscape(
+                [span.to_core() for span in spans], self.history
+            )
+            landscape = (
+                result if isinstance(result, LandscapeResult) else empty_landscape(spans)
+            )
+        except (OSError, sqlite3.Error, SharedCoreError, ValueError):
+            landscape = empty_landscape(spans)
+        self.today_landscape_strip.set_landscape(landscape, now_ms=state.now_ms)
 
     def _render_active_context(self, state: TimerRenderState) -> None:
         title = ""

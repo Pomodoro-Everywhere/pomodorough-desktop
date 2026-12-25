@@ -128,4 +128,6 @@ def night_bars(day: QPalette, theme: DialTheme, share: float) -> str:
         f"QFrame#todayTaskRow[hot='true'] {{ background: {band}; }}\n"
         f"QWidget#typedStartField {{ background: {band}; }}\n"
         f"QLineEdit#typedStartInput {{ color: {ink}; }}\n"
+        f"QLabel#mountainsDetailTitle {{ color: {words}; }}\n"
+        f"QFrame#mountainsDetailCard, QListWidget#mountainsPeakList {{ background: {band}; color: {words}; border-color: {edge}; }}\n"
     )

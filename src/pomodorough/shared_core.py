@@ -1356,6 +1356,81 @@ def timer_break_length_v1(
     return duration
 
 
+@dataclass(frozen=True)
+class LandscapeResult:
+    """Validated result from SharedCore ``history.landscape.v1``."""
+
+    window_start: str
+    window_end: str
+    near: tuple[tuple[int, int], ...]
+    far: tuple[tuple[int, int], ...]
+    peaks: tuple[dict[str, Any], ...]
+
+
+_LANDSCAPE_KEYS: Final = frozenset(
+    {"schemaVersion", "window", "near", "far", "peaks"}
+)
+_LANDSCAPE_WINDOW_KEYS: Final = frozenset({"start", "end"})
+
+
+def _validated_landscape_points(
+    raw: object, label: str
+) -> tuple[tuple[int, int], ...]:
+    if not isinstance(raw, list):
+        raise SharedCoreABIError(f"{label} is invalid")
+    points: list[tuple[int, int]] = []
+    prev_x = -1
+    for item in raw:
+        if not isinstance(item, list) or len(item) != 2:
+            raise SharedCoreABIError(f"{label} point is invalid")
+        x, y = item[0], item[1]
+        if (
+            type(x) is not int
+            or type(y) is not int
+            or not 0 <= x <= 10_000
+            or not 0 <= y <= 10_000
+            or x < prev_x
+        ):
+            raise SharedCoreABIError(f"{label} point out of range")
+        prev_x = x
+        points.append((x, y))
+    return tuple(points)
+
+
+def history_landscape_v1(
+    core: SharedCoreDispatcher,
+    *,
+    spans: list[dict[str, str]],
+    history: list[dict[str, Any]],
+) -> LandscapeResult:
+    raw = core.dispatch(
+        "history.landscape.v1",
+        {"spans": spans, "history": history},
+    )
+    parsed = _exact_object(raw, _LANDSCAPE_KEYS, label="history.landscape.v1")
+    if parsed["schemaVersion"] != 1:
+        raise SharedCoreABIError("history.landscape.v1 schemaVersion is invalid")
+    window = _exact_object(
+        parsed["window"], _LANDSCAPE_WINDOW_KEYS, label="history.landscape.v1.window"
+    )
+    start = _timestamp(window["start"], "history.landscape.v1.window.start")
+    end = _timestamp(window["end"], "history.landscape.v1.window.end")
+    near = _validated_landscape_points(parsed["near"], "history.landscape.v1.near")
+    far = _validated_landscape_points(parsed["far"], "history.landscape.v1.far")
+    raw_peaks = parsed["peaks"]
+    if not isinstance(raw_peaks, list) or not all(
+        isinstance(peak, dict) for peak in raw_peaks
+    ):
+        raise SharedCoreABIError("history.landscape.v1 peaks is invalid")
+    return LandscapeResult(
+        window_start=start,
+        window_end=end,
+        near=near,
+        far=far,
+        peaks=tuple(deepcopy(peak) for peak in raw_peaks),
+    )
+
+
 def _read_packaged_wasm() -> bytes:
     resources = files("pomodorough").joinpath("resources")
     try:
@@ -1388,6 +1463,7 @@ __all__ = [
     "CORE_SHA256",
     "WASM_RESOURCE",
     "DayPlanResult",
+    "LandscapeResult",
     "ProjectionApplyV2",
     "ProjectionWinningOperationIds",
     "SharedCore",
@@ -1399,6 +1475,7 @@ __all__ = [
     "StartParseResult",
     "TimerCompletionPlanV1",
     "apply_projection_v2",
+    "history_landscape_v1",
     "plan_timer_completion_v1",
     "start_parse_v1",
     "task_plan_day_v1",

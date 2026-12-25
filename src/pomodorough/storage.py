@@ -30,11 +30,13 @@ from .pending_task_deletion import PENDING_TASK_DELETION_KEY
 from .secure_store import PlatformSecretStore, SecretMutationJournal
 from .shared_core import (
     DayPlanResult,
+    LandscapeResult,
     ProjectionApplyV2,
     SharedCore as SharedCore,
     SharedCoreDispatcher,
     SharedCoreOperationError,
     apply_projection_v2,
+    history_landscape_v1,
     timer_break_length_v1,
 )
 from .storage_canonical_reconciliation import core_history
@@ -3914,6 +3916,15 @@ class Store:
             ),
         )
         self._restore_workspace(current)
+
+    def history_landscape(
+        self,
+        spans: list[dict[str, str]],
+        history: list[dict[str, Any]],
+    ) -> LandscapeResult:
+        core = self._shared_core or _default_shared_core()
+        cleaned = core_history(history)
+        return history_landscape_v1(core, spans=spans, history=cleaned)
 
     def day_plan(
         self,
