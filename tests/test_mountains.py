@@ -339,6 +339,29 @@ class TodayStripIntegrationTests(unittest.TestCase):
                 window.close()
                 store.close()
 
+    def test_default_local_tz_tracks_dst_transitions_across_dates(self) -> None:
+        import os
+        import time
+        from pomodorough.landscape import _format_local_clock, build_spans
+
+        if not hasattr(time, "tzset"):
+            self.skipTest("tzset unavailable")
+        previous = os.environ.get("TZ")
+        os.environ["TZ"] = "America/New_York"
+        time.tzset()
+        try:
+            spring = build_spans("day", date(2026, 3, 8))
+            self.assertEqual((spring[0].start, spring[0].end), ("2026-03-08T05:00:00Z", "2026-03-09T04:00:00Z"))
+            fall = build_spans("day", date(2026, 11, 1))
+            self.assertEqual((fall[0].start, fall[0].end), ("2026-11-01T04:00:00Z", "2026-11-02T05:00:00Z"))
+            self.assertEqual(_format_local_clock("2026-07-01T14:00:00Z"), "10:00")
+        finally:
+            if previous is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = previous
+            time.tzset()
+
 
 if __name__ == "__main__":
     unittest.main()

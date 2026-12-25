@@ -158,6 +158,31 @@ class TypedStartCliAndTuiTests(unittest.TestCase):
             finally:
                 store.close()
 
+    def test_cli_typed_plan_and_active_queue_persist_day_plans(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / "store.db")
+            try:
+                stdout = io.StringIO()
+                stderr = io.StringIO()
+                code = cli_main(("start", "+ milk", "--json"), store=store, stdout=stdout, stderr=stderr)
+                self.assertEqual((code, stderr.getvalue()), (0, ""))
+                plans = {p["taskId"]: p for p in store.stored_task_plans()}
+                self.assertEqual(len(plans), 1)
+                milk_id = next(iter(plans))
+                self.assertIsNotNone(plans[milk_id]["day"])
+                self.assertIn(milk_id, store.pending_task_plan_edits())
+
+                # Running timer queues typed focus first in Today without interrupting.
+                cli_main(("start", "25 writing", "--json"), store=store, stdout=io.StringIO(), stderr=io.StringIO())
+                cli_main(("start", "taxes", "--json"), store=store, stdout=io.StringIO(), stderr=io.StringIO())
+                tasks = LocalTimer(store).tasks
+                today_ids = [row["taskId"] for row in store.day_plan(tasks).today]
+                tasks_by_title = {t["title"]: t["id"] for t in tasks}
+                self.assertEqual(today_ids[0], tasks_by_title["taxes"])
+                self.assertIn(milk_id, today_ids)
+            finally:
+                store.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -553,12 +553,20 @@ class LocalTimer:
         task_id = self._prepare_typed_task(result.task, done_ids, on_reopen, now_ms)
         if action == "plan":
             if task_id is not None:
+                position = result.position if result.position in {"first", "last"} else "last"
                 if on_plan is not None:
-                    on_plan(task_id, result.position or "last")
+                    on_plan(task_id, position)
                 else:
                     self._store_action(
-                        lambda: self.store.set_selected_task_id(
-                            task_id, now_ms=now_ms, next_only=True
+                        lambda: self.store.apply_day_plan_action(
+                            {
+                                "type": "plan",
+                                "taskId": task_id,
+                                "position": position,
+                                "anchorTaskId": None,
+                            },
+                            done_ids=done_ids,
+                            now_ms=now_ms,
                         )
                     )
             return

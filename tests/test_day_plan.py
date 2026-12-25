@@ -202,6 +202,34 @@ class DayPlanStorageAndSyncTests(unittest.TestCase):
             window._exchange_task_plans(with_header)
             window.cloud.exchange_task_plans.assert_not_called()
 
+    def test_keep_remote_and_workspace_switching_isolate_day_plans(self) -> None:
+        task = _upsert(self.store, "Taxes")
+        self.store.apply_day_plan_action(
+            {"type": "plan", "taskId": task["id"], "position": "first", "anchorTaskId": None},
+            tasks=[task],
+            today="2026-12-23",
+        )
+        self.assertEqual(self.store.pending_task_plan_count(), 1)
+        captured = self.store._workspace_storage.capture()
+        self.assertEqual(len(captured["tables"]["task_plans"]), 1)
+        self.assertEqual(len(captured["tables"]["pending_task_plan_edits"]), 1)
+
+        # keep_remote clears local offline plans and pending edits.
+        self.store._canonical_storage._clear_keep_remote_queues(
+            {"commands": [], "taskOperations": [], "durationOperations": []}
+        )
+        self.assertEqual(self.store.stored_task_plans(), [])
+        self.assertEqual(self.store.pending_task_plan_edits(), {})
+
+        # Restoring saved workspace restores centralized plans; without_account clears them.
+        self.store._workspace_storage.restore(captured)
+        self.assertEqual(len(self.store.stored_task_plans()), 1)
+        self.assertEqual(self.store.pending_task_plan_count(), 1)
+        cleared = self.store._workspace_storage.without_account(captured, preserve_domain=False)
+        self.assertEqual(cleared["tables"]["task_plans"], [])
+        self.assertEqual(cleared["tables"]["pending_task_plan_edits"], [])
+        self.assertEqual(cleared["metadata"]["taskPlansIncarnation"], "")
+
 
 if __name__ == "__main__":
     unittest.main()

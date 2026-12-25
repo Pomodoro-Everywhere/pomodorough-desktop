@@ -34,8 +34,12 @@ def local_tz() -> tzinfo:
     return datetime.now().astimezone().tzinfo or timezone.utc
 
 
-def _midnight_utc(day: date, tz: tzinfo) -> str:
-    local_dt = datetime(day.year, day.month, day.day, 0, 0, 0, tzinfo=tz)
+def _midnight_utc(day: date, tz: tzinfo | None) -> str:
+    local_dt = (
+        datetime(day.year, day.month, day.day, 0, 0, 0)
+        if tz is None
+        else datetime(day.year, day.month, day.day, 0, 0, 0, tzinfo=tz)
+    )
     return local_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
@@ -48,7 +52,7 @@ def _add_months(year: int, month: int, delta: int) -> tuple[int, int]:
     return divmod(total, 12)[0], divmod(total, 12)[1] + 1
 
 
-def _day_span(day: date, tz: tzinfo, *, drill: bool) -> LandscapeSpan:
+def _day_span(day: date, tz: tzinfo | None, *, drill: bool) -> LandscapeSpan:
     next_day = day + timedelta(days=1)
     return LandscapeSpan(
         start=_midnight_utc(day, tz),
@@ -61,7 +65,7 @@ def _day_span(day: date, tz: tzinfo, *, drill: bool) -> LandscapeSpan:
     )
 
 
-def _quarter_spans(anchor: date, tz: tzinfo) -> list[LandscapeSpan]:
+def _quarter_spans(anchor: date, tz: tzinfo | None) -> list[LandscapeSpan]:
     end_monday = _week_start(anchor)
     first_monday = end_monday - timedelta(weeks=12)
     spans: list[LandscapeSpan] = []
@@ -87,7 +91,7 @@ def _quarter_spans(anchor: date, tz: tzinfo) -> list[LandscapeSpan]:
     return spans
 
 
-def _year_spans(anchor: date, tz: tzinfo) -> list[LandscapeSpan]:
+def _year_spans(anchor: date, tz: tzinfo | None) -> list[LandscapeSpan]:
     spans: list[LandscapeSpan] = []
     for month in range(1, 13):
         first = date(anchor.year, month, 1)
@@ -111,20 +115,19 @@ def _year_spans(anchor: date, tz: tzinfo) -> list[LandscapeSpan]:
 def build_spans(
     mode: str, anchor: date, tz: tzinfo | None = None
 ) -> list[LandscapeSpan]:
-    zone = tz if tz is not None else local_tz()
     if mode == "day":
-        return [_day_span(anchor, zone, drill=False)]
+        return [_day_span(anchor, tz, drill=False)]
     if mode == "week":
         monday = _week_start(anchor)
-        return [_day_span(monday + timedelta(days=i), zone, drill=True) for i in range(7)]
+        return [_day_span(monday + timedelta(days=i), tz, drill=True) for i in range(7)]
     if mode == "month":
         days = calendar.monthrange(anchor.year, anchor.month)[1]
         first = date(anchor.year, anchor.month, 1)
-        return [_day_span(first + timedelta(days=i), zone, drill=True) for i in range(days)]
+        return [_day_span(first + timedelta(days=i), tz, drill=True) for i in range(days)]
     if mode == "quarter":
-        return _quarter_spans(anchor, zone)
+        return _quarter_spans(anchor, tz)
     if mode == "year":
-        return _year_spans(anchor, zone)
+        return _year_spans(anchor, tz)
     raise ValueError(f"Unsupported landscape mode: {mode}")
 
 
@@ -159,8 +162,8 @@ def range_heading(mode: str, spans: list[LandscapeSpan]) -> str:
 
 
 def empty_landscape(spans: list[LandscapeSpan]) -> LandscapeResult:
-    start = spans[0].start if spans else _midnight_utc(date.today(), local_tz())
-    end = spans[-1].end if spans else _midnight_utc(date.today() + timedelta(days=1), local_tz())
+    start = spans[0].start if spans else _midnight_utc(date.today(), None)
+    end = spans[-1].end if spans else _midnight_utc(date.today() + timedelta(days=1), None)
     return LandscapeResult(
         window_start=start,
         window_end=end,
@@ -182,8 +185,7 @@ def _format_local_clock(timestamp: str, tz: tzinfo | None = None) -> str:
     ms = parse_timestamp_ms(timestamp)
     if ms is None:
         return ""
-    zone = tz if tz is not None else local_tz()
-    dt = datetime.fromtimestamp(ms / 1000, tz=timezone.utc).astimezone(zone)
+    dt = datetime.fromtimestamp(ms / 1000, tz=timezone.utc).astimezone(tz)
     return dt.strftime("%H:%M")
 
 
