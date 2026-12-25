@@ -555,7 +555,9 @@ class TasksScreen(QFrame):
         table.setItemDelegate(TaskRowDelegate(table))
         table.setShowGrid(False)
         table.setWordWrap(False)
-        table.setAlternatingRowColors(True)
+        # Disabled: Qt's alternating-row paint mixes visual and logical indices
+        # when completed task rows are hidden, leaving visible rows blank.
+        table.setAlternatingRowColors(False)
         header = table.horizontalHeader()
         header.hide()
         for column in (1, 2):

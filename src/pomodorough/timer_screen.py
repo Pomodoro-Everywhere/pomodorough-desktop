@@ -1031,6 +1031,7 @@ class TimerScreen(QWidget):
         tasks: list[dict[str, Any]],
         known_tasks: dict[str, dict[str, Any]],
         mutations_enabled: bool,
+        completed_task_ids: set[str] | frozenset[str] = frozenset(),
     ) -> None:
         del selected_phase
         focus = active and timer.get("phase") == "focus"
@@ -1041,7 +1042,9 @@ class TimerScreen(QWidget):
             self.active_task_context.setText("")
         if not self.active_task_context.isHidden():
             self.active_task_context.setVisible(False)
-        choices = self._task_choices(tasks, known_tasks, selected_task_id)
+        choices = self._task_choices(
+            tasks, known_tasks, selected_task_id, completed_task_ids
+        )
         signature = self._selector_state(
             selected_task_id,
             choices,
@@ -1062,8 +1065,13 @@ class TimerScreen(QWidget):
         tasks: list[dict[str, Any]],
         known_tasks: dict[str, dict[str, Any]],
         selected_task_id: str | None,
+        completed_task_ids: set[str] | frozenset[str] = frozenset(),
     ) -> list[dict[str, Any]]:
-        choices = list(tasks)
+        done = {task_id.lower() for task_id in completed_task_ids}
+        choices = [
+            task for task in tasks
+            if task["id"] == selected_task_id or task["id"].lower() not in done
+        ]
         if selected_task_id and not any(
             task["id"] == selected_task_id for task in choices
         ):

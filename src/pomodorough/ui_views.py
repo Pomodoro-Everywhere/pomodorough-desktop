@@ -1160,6 +1160,9 @@ class MainWindowViewMixin:
         active: bool,
     ) -> None:
         self.tasks_screen.focus_active = active and timer.get("phase") == "focus"
+        completed_ids = getattr(
+            getattr(self.tasks_screen, "completions", None), "done", frozenset()
+        )
         self.timer_screen.render_task_selector(
             timer,
             active,
@@ -1168,6 +1171,7 @@ class MainWindowViewMixin:
             tasks=self.tasks,
             known_tasks=self.known_tasks,
             mutations_enabled=not self._history_resolution_active,
+            completed_task_ids=completed_ids,
         )
 
     def _render_history(self) -> None:
