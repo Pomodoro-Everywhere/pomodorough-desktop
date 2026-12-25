@@ -1226,6 +1226,72 @@ _START_PARSE_ACTIONS: Final = frozenset(
 )
 
 
+@dataclass(frozen=True)
+class DayPlanResult:
+    """Validated result from SharedCore ``task.planDay.v1``."""
+
+    today: list[dict[str, Any]]
+    later: list[dict[str, Any]]
+    plans: list[dict[str, Any]]
+    edits: list[dict[str, Any]]
+
+
+_DAY_PLAN_KEYS: Final = frozenset({"schemaVersion", "today", "later", "plans", "edits"})
+
+
+def task_plan_day_v1(
+    core: SharedCoreDispatcher,
+    *,
+    today: str,
+    tasks: list[dict[str, Any]],
+    plans: list[dict[str, Any]],
+    change: dict[str, Any] | None,
+) -> DayPlanResult:
+    raw = core.dispatch(
+        "task.planDay.v1",
+        {
+            "today": today,
+            "tasks": tasks,
+            "plans": plans,
+            "change": change,
+        },
+    )
+    parsed = _exact_object(raw, _DAY_PLAN_KEYS, label="task.planDay.v1")
+    if parsed["schemaVersion"] != 1:
+        raise SharedCoreABIError("task.planDay.v1 schemaVersion is invalid")
+    for field in ("today", "later", "plans", "edits"):
+        if not isinstance(parsed[field], list):
+            raise SharedCoreABIError(f"task.planDay.v1 {field} is invalid")
+    return DayPlanResult(
+        today=deepcopy(parsed["today"]),
+        later=deepcopy(parsed["later"]),
+        plans=deepcopy(parsed["plans"]),
+        edits=deepcopy(parsed["edits"]),
+    )
+
+
+def task_plans_v1(
+    core: SharedCoreDispatcher,
+    *,
+    task_ids: list[str],
+    plans: list[dict[str, Any]],
+    changes: list[dict[str, Any]],
+    now_ms: int,
+) -> list[dict[str, Any]]:
+    raw = core.dispatch(
+        "task.plans.v1",
+        {
+            "taskIds": task_ids,
+            "plans": plans,
+            "changes": changes,
+            "nowMs": now_ms,
+        },
+    )
+    if not isinstance(raw, list):
+        raise SharedCoreABIError("task.plans.v1 output is invalid")
+    return deepcopy(raw)
+
+
 def start_parse_v1(
     core: SharedCoreDispatcher,
     *,
@@ -1321,6 +1387,7 @@ __all__ = [
     "CORE_COMMIT",
     "CORE_SHA256",
     "WASM_RESOURCE",
+    "DayPlanResult",
     "ProjectionApplyV2",
     "ProjectionWinningOperationIds",
     "SharedCore",
@@ -1334,5 +1401,7 @@ __all__ = [
     "apply_projection_v2",
     "plan_timer_completion_v1",
     "start_parse_v1",
+    "task_plan_day_v1",
+    "task_plans_v1",
     "timer_break_length_v1",
 ]

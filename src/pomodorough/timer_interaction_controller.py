@@ -852,6 +852,14 @@ class TimerInteractionController:
             isinstance(task, dict) and task.get("id") == new_task["id"]
             for task in context.tasks
         )
+        if hasattr(store, "rename_task_with_day_plan"):
+            store.rename_task_with_day_plan(
+                old_task,
+                new_task,
+                target_exists=target_exists,
+                was_selected=was_selected,
+            )
+            return
         if target_exists:
             # Renaming onto an existing task merges into it; only the
             # selection moves.

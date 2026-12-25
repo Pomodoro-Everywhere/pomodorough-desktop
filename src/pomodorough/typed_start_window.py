@@ -137,10 +137,17 @@ class TypedStartWindowMixin:
         return task_id
 
     def _plan_typed_task(self: Any, task_id: str, position: str) -> None:
-        """Default plan hook; Day Plan (Step 4) overrides with task.planDay.v1."""
+        """Plan the task for today via Core's task.planDay.v1."""
         self.store.set_selected_task_id(task_id, next_only=True)
-        if hasattr(self, "tasks_screen") and hasattr(self.tasks_screen, "plan_task_local"):
-            self.tasks_screen.plan_task_local(task_id, position)
+        self.store.apply_day_plan_action(
+            {
+                "type": "plan",
+                "taskId": task_id,
+                "position": position if position in {"first", "last"} else "last",
+                "anchorTaskId": None,
+            },
+            done_ids=self._typed_start_done_ids(),
+        )
 
     def _start_typed_focus(
         self: Any, result: StartParseResult, task_id: str | None

@@ -32,6 +32,7 @@ class TimedDocument(dict[str, Any]):
         super().__init__(document)
         self.timing = timing
         self.supports_completions = getattr(document, "supports_completions", False)
+        self.supports_task_plans = getattr(document, "supports_task_plans", False)
 
 
 class TokenStorePort(Protocol):

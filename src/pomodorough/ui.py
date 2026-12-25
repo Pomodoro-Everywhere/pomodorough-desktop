@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from .controller_outcomes import ControllerOutcome, EmitFailure, EmitTaskFailure
+from .day_plan import adopt_legacy_board_plan
 from .failure_notice import describe_failure, is_storage_failure
 from .localization import Strings
 from .network import CloudService
@@ -77,6 +78,13 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
         self._load_state()
         self._activate_persisted_resolution()
         self._build_window()
+        if hasattr(self, "tasks_screen") and self.tasks:
+            adopt_legacy_board_plan(
+                self.store,
+                self.tasks_screen._preferences,
+                self.tasks,
+                self.tasks_screen.completions.done,
+            )
         self._connect_cloud()
         self._connect_iroh()
         self._render()

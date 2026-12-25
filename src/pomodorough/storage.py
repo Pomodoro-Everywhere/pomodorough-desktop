@@ -25,9 +25,11 @@ from .core import (
     project_auto_start_breaks,
     titled_task,
 )
+from .day_plan import DayPlanStorage, PlanBatch
 from .pending_task_deletion import PENDING_TASK_DELETION_KEY
 from .secure_store import PlatformSecretStore, SecretMutationJournal
 from .shared_core import (
+    DayPlanResult,
     ProjectionApplyV2,
     SharedCore as SharedCore,
     SharedCoreDispatcher,
@@ -150,6 +152,14 @@ CREATE TABLE IF NOT EXISTS projection_checkpoint (
     checkpoint_base TEXT NOT NULL,
     item_ids TEXT NOT NULL,
     items_sha256 TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS task_plans (
+    task_id TEXT PRIMARY KEY,
+    payload TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pending_task_plan_edits (
+    task_id TEXT PRIMARY KEY,
+    payload TEXT NOT NULL
 );
 """
 
@@ -319,6 +329,13 @@ class Store:
             self,
             self._workspace_storage,
             self._iroh_record_storage,
+        )
+        self._day_plans = DayPlanStorage(
+            self.connection,
+            self.get_meta,
+            self._set_meta,
+            lambda: self._shared_core,
+            self._immediate_transaction,
         )
 
     def _sync_dependencies(self) -> SyncStorageDependencies:
@@ -3871,10 +3888,136 @@ class Store:
         )
         self._restore_workspace(current)
 
+    def day_plan(
+        self,
+        tasks: list[dict[str, Any]],
+        done_ids: set[str] | frozenset[str] = frozenset(),
+        *,
+        today: str | None = None,
+    ) -> DayPlanResult:
+        return self._day_plans.day_plan(tasks, done_ids, today=today)
+
+    def apply_day_plan_action(
+        self,
+        action: dict[str, Any],
+        *,
+        tasks: list[dict[str, Any]] | None = None,
+        done_ids: set[str] | frozenset[str] = frozenset(),
+        today: str | None = None,
+        now_ms: int | None = None,
+        change_id: str | None = None,
+        before_plan: Any | None = None,
+    ) -> DayPlanResult:
+        def _tasks() -> list[dict[str, Any]]:
+            if tasks is not None and before_plan is None:
+                return tasks
+            effective = int(time.time() * 1000) if now_ms is None else now_ms
+            state = self.load(projection=True)
+            return self.projected_state(now_ms=effective, state=state).tasks
+
+        return self._day_plans.apply_action(
+            action,
+            tasks_provider=_tasks,
+            done_ids=done_ids,
+            today=today,
+            now_ms=now_ms,
+            change_id=change_id,
+            before_plan=before_plan,
+        )
+
+    def adopt_local_day_plan(
+        self,
+        planned_ids: list[str],
+        estimates: dict[str, int],
+        *,
+        tasks: list[dict[str, Any]],
+        done_ids: set[str] | frozenset[str] = frozenset(),
+        today: str | None = None,
+        now_ms: int | None = None,
+    ) -> DayPlanResult | None:
+        return self._day_plans.adopt_local_board(
+            planned_ids,
+            estimates,
+            tasks=tasks,
+            done_ids=done_ids,
+            today=today,
+            now_ms=now_ms,
+        )
+
+    def prepare_task_plan_batch(
+        self,
+        snapshot: dict[str, Any],
+        *,
+        local_task_ids: set[str] | frozenset[str] = frozenset(),
+    ) -> PlanBatch | None:
+        return self._day_plans.prepare_batch(snapshot, local_task_ids=local_task_ids)
+
+    def apply_task_plan_response(
+        self,
+        batch: PlanBatch,
+        response: dict[str, Any],
+        *,
+        now_ms: int | None = None,
+    ) -> bool:
+        return self._day_plans.apply_response(batch, response, now_ms=now_ms)
+
+    def pending_task_plan_count(self) -> int:
+        return self._day_plans.pending_count()
+
+    def stored_task_plans(self) -> list[dict[str, Any]]:
+        return self._day_plans.load_plans()
+
+    def pending_task_plan_edits(self) -> dict[str, dict[str, Any]]:
+        return self._day_plans.load_pending_edits()
+
+    def rename_task_with_day_plan(
+        self,
+        old_task: dict[str, str],
+        new_task: dict[str, str],
+        *,
+        target_exists: bool,
+        was_selected: bool,
+        done_ids: set[str] | frozenset[str] = frozenset(),
+        now_ms: int | None = None,
+    ) -> DayPlanResult:
+        stamp = int(time.time() * 1000) if now_ms is None else now_ms
+
+        def _do_task_ops() -> None:
+            if target_exists:
+                if was_selected:
+                    self._queue_selected_task_operation(
+                        new_task["id"],
+                        self._normalize_settings(self.get_meta("settings", {})),
+                        stamp,
+                        use_server_clock=now_ms is None,
+                    )
+                    self._queue_retarget_for_active_focus_locked(new_task["id"], stamp)
+            else:
+                normalized_new = self._normalized_task_identity(new_task)
+                self._queue_task_operation_locked(
+                    "upsert", normalized_new, stamp, now_ms is None,
+                    select_task=was_selected,
+                )
+            normalized_old = self._normalized_task_identity(old_task)
+            normalized_new = self._normalized_task_identity(new_task)
+            self._queue_task_operation_locked(
+                "rename", normalized_old, stamp, now_ms is None,
+                renamed_title=normalized_new["title"],
+            )
+            self._after_local_mutation_locked()
+
+        return self.apply_day_plan_action(
+            {"type": "rename", "taskId": old_task["id"], "newTaskId": new_task["id"]},
+            done_ids=done_ids,
+            now_ms=stamp,
+            before_plan=_do_task_ops,
+        )
+
     def _clear_account_queues(self) -> None:
         for table in ("pending_commands", "pending_task_operations",
                       "pending_duration_operations", "pending_auto_start_operations",
                       "pending_selected_task_operations", "pending_auto_breaks",
                       "pending_auto_break_starts", "pending_phase_advances"):
             self.connection.execute(f"DELETE FROM {table}")
+        self._day_plans.clear_all_locked()
         delete_projection_checkpoint(self.connection)

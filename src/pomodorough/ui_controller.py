@@ -367,7 +367,8 @@ class ApplicationController:
                 local_preview=lambda: dict(self.settings, tasks=self.tasks, history=self.history),
                 use_account_board=lambda: self.tasks_screen.clear_board_preferences(),
                 completion_count=lambda: (
-                    len(self.tasks_screen.completions.pending) if hasattr(self, "tasks_screen") else 0
+                    (len(self.tasks_screen.completions.pending) if hasattr(self, "tasks_screen") else 0)
+                    + self.store.pending_task_plan_count()
                 ),
             )
         )
@@ -393,6 +394,7 @@ class ApplicationController:
         if (self._closed or self._history_resolution_active or not self.user
                 or self.replication_mode != "centralized"):
             return
+        self._exchange_task_plans(snapshot)
         journal = self.tasks_screen.completions
         journal.local_only = not getattr(snapshot, "supports_completions", False)
         if journal.local_only:
@@ -431,6 +433,51 @@ class ApplicationController:
         if batch:
             self.tasks_screen.refresh_completions()
             self.cloud.exchange_completions(batch, ready, failed)
+
+    def _exchange_task_plans(self, snapshot: dict[str, Any]) -> None:
+        if (
+            self._closed
+            or self._history_resolution_active
+            or not self.user
+            or self.replication_mode != "centralized"
+        ):
+            return
+        if not getattr(snapshot, "supports_task_plans", False):
+            return
+
+        def current() -> bool:
+            return (
+                not self._closed
+                and self.replication_mode == "centralized"
+                and not self._history_resolution_active
+            )
+
+        def failed(_error: Exception) -> None:
+            if current():
+                self._render_network()
+
+        def ready(response: dict[str, Any]) -> None:
+            if not current():
+                return
+            try:
+                more = self.store.apply_task_plan_response(batch, response)
+            except (OSError, sqlite3.Error, SharedCoreError, ValueError) as error:
+                failed(error)
+                return
+            self._render()
+            if more:
+                self._sync()
+
+        try:
+            local_ids = {str(task["id"]) for task in self.tasks if task.get("id")}
+            batch = self.store.prepare_task_plan_batch(
+                snapshot, local_task_ids=local_ids
+            )
+        except (OSError, sqlite3.Error, SharedCoreError, ValueError) as error:
+            failed(error)
+            return
+        if batch and hasattr(self.cloud, "exchange_task_plans"):
+            self.cloud.exchange_task_plans(batch, ready, failed)
 
     def _build_replication_controller(self) -> ReplicationController:
         return ReplicationController(
