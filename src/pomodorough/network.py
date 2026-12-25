@@ -1960,8 +1960,8 @@ class CloudService(QObject):
         for revision in self._revisions.read(reply):
             self.revision_available.emit(revision)
 
-    def _schedule_revision_reconnect(self) -> None:
-        self._revisions.schedule_reconnect()
+    def _schedule_revision_reconnect(self, retry_after_ms: int | None = None) -> None:
+        self._revisions.schedule_reconnect(retry_after_ms)
 
     def _revision_stream_finished(self, reply: QNetworkReply) -> None:
         finished = self._revisions.finish(reply)
@@ -1975,7 +1975,7 @@ class CloudService(QObject):
             self._state.access_token = None
             self.authorization_stale.emit()
             return
-        self._schedule_revision_reconnect()
+        self._schedule_revision_reconnect(finished.retry_after_ms)
 
     def stop_revision_stream(self) -> None:
         self._revisions.stop()

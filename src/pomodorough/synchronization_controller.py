@@ -57,12 +57,14 @@ class SynchronizationController:
         self._ports = ports
         self.sync_request: dict[str, Any] | None = None
         self.sync_waiting = False
+        self.hinted_revision: int | None = None
 
     def _context(self) -> SynchronizationContext:
         return self._ports.context()
 
     def clear_request(self) -> None:
         self.sync_request = None
+        self.hinted_revision = None
 
     def sync(self) -> ControllerOutcome[None]:
         context = self._context()
@@ -157,8 +159,16 @@ class SynchronizationController:
         return done()
 
     def remote_revision_available(self, revision: int) -> ControllerOutcome[None]:
-        if revision > self._context().revision:
-            self._ports.synchronize()
+        context = self._context()
+        if revision <= context.revision:
+            return done()
+        if context.cloud.busy or self.sync_request is not None:
+            self.hinted_revision = (
+                revision if self.hinted_revision is None
+                else max(self.hinted_revision, revision)
+            )
+            return done()
+        self._ports.synchronize()
         return done()
 
     def apply_sync(self, response: dict[str, Any]) -> ControllerOutcome[None]:
@@ -211,8 +221,10 @@ class SynchronizationController:
             return self._sendable_fallback(context, notices, error)
         except (ValueError, KeyError) as error:
             return self._sendable_fallback(context, notices, error)
+        hinted = self.hinted_revision
+        self.hinted_revision = None
         effects: list[Any] = [SetAccountState(not has_pending)]
-        if has_pending:
+        if has_pending or (hinted is not None and hinted > context.revision):
             effects.append(Synchronize())
         if notices:
             effects.append(self._conflict_notice(context, notices))

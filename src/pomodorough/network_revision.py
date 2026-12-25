@@ -99,6 +99,7 @@ class RevisionFinish:
     was_active: bool
     status: Any = None
     revisions: tuple[int, ...] = ()
+    retry_after_ms: int | None = None
 
 
 class RevisionStream:
@@ -173,16 +174,28 @@ class RevisionStream:
             return RevisionFinish(False)
         revisions = self.read(reply)
         status = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
+        retry_after_ms = self._parse_retry_after_ms(reply)
         self.state.reply = None
         reply.deleteLater()
-        return RevisionFinish(True, status, revisions)
+        return RevisionFinish(True, status, revisions, retry_after_ms)
 
-    def schedule_reconnect(self) -> None:
+    @staticmethod
+    def _parse_retry_after_ms(reply: QNetworkReply) -> int | None:
+        raw = bytes(reply.rawHeader("Retry-After")).decode("ascii", "ignore").strip()
+        if not raw.isdigit():
+            return None
+        seconds = max(1, min(300, int(raw)))
+        return seconds * 1_000
+
+    def schedule_reconnect(self, retry_after_ms: int | None = None) -> None:
         exponent = min(self.state.reconnect_attempt, 5)
         base_ms = min(20_000, 1_000 * (2**exponent))
         jitter_ms = self.randbelow(min(10_000, base_ms // 2) + 1)
         self.state.reconnect_attempt += 1
-        self.reconnect_timer.start(min(30_000, base_ms + jitter_ms))
+        delay_ms = min(30_000, base_ms + jitter_ms)
+        if retry_after_ms is not None:
+            delay_ms = max(delay_ms, retry_after_ms)
+        self.reconnect_timer.start(delay_ms)
 
     def stop(self) -> None:
         self.reconnect_timer.stop()

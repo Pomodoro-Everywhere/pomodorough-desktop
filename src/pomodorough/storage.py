@@ -2240,14 +2240,16 @@ class Store:
         self, command_type: str, timer: dict[str, Any] | None, selected_phase: str,
         durations_ms: dict[str, int], selected_task_id: str | None = None,
         now_ms: int | None = None, generate_auto_break: bool = False,
-        automatic: bool = False,
+        automatic: bool = False, use_server_clock: bool | None = None,
     ) -> dict[str, Any] | None:
-        use_server_clock = now_ms is None
+        resolved_server_clock = (
+            now_ms is None if use_server_clock is None else use_server_clock
+        )
         physical_ms = now_ms if now_ms is not None else int(time.time() * 1000)
         with self._immediate_transaction():
             return self._queue_command_transaction(
                 command_type, timer, selected_phase, durations_ms, selected_task_id,
-                physical_ms, generate_auto_break, automatic, use_server_clock)
+                physical_ms, generate_auto_break, automatic, resolved_server_clock)
 
     def _queue_command_transaction(
         self,
