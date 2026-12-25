@@ -415,7 +415,9 @@ class MainWindowViewMixin(
         self._connect_preferences()
 
         self._mini.primary.clicked.connect(lambda: self._primary_action())
-        self._mini.finish.clicked.connect(lambda: self._issue("finish"))
+        self._mini.finish.clicked.connect(
+            lambda: self._issue(self.timer_screen._secondary_command)
+        )
         action = QAction(self.strings.text("timer.floating"), self)
         action.setShortcut(QKeySequence("Ctrl+Shift+M"))
         action.triggered.connect(self._toggle_floating_timer)
@@ -1000,8 +1002,11 @@ class MainWindowViewMixin(
 
     def _render_personalization(self, state: TimerRenderState) -> None:
         self.ambience.set_running(
-            self.desktop_settings.rain and state.status == "running" and state.remaining > 0
-            and state.display_timer.get("phase") == "focus" and not self._sound_active
+            self.desktop_settings.rain
+            and state.status == "running"
+            and (state.remaining > 0 or state.in_flow)
+            and state.display_timer.get("phase") == "focus"
+            and not self._sound_active
         )
 
     def _sync_timer_settings(self, state: TimerRenderState) -> None:
@@ -1039,7 +1044,7 @@ class MainWindowViewMixin(
         self._render_network()
         if not tick_fast:
             self._render_task_selector(state.display_timer, state.active)
-        self._update_tray_progress(state.elapsed / state.planned, state.active)
+        self._update_tray_progress(state.display_progress, state.active)
         self.timer_screen.render_controls(
             state,
             selected_phase=self._selected_phase(),
@@ -1050,21 +1055,28 @@ class MainWindowViewMixin(
         self._render_focus_controls(state)
         self._render_transition(state, tick_fast)
         labels = self.timer_screen.status_labels()
-        self._render_tray(state.status, state.remaining, labels)
+        self._render_tray(
+            state.status, state.remaining, labels,
+            time_text=state.display_time_text, in_flow=state.in_flow,
+        )
         if not tick_fast:
-            self._render_history()
-            self._offer_previous_task(state.active)
-            self.tasks_screen.render(
-                self.tasks,
-                self.history,
-                selected_task_id=self.timer_screen.task_combo.currentData(),
-                mutations_enabled=not self._history_resolution_active,
-            )
-            self._last_full_render_key = data_key
+            self._render_secondary_views(state, data_key)
         self._render_break_moment(state)
+        self._render_flow_reached_alert(state)
         self._render_completion_notification(state.source_timer, state.status)
         self._follow_break_sky(state.source_timer)
         self._render_device_role(state)
+
+    def _render_secondary_views(self, state: TimerRenderState, data_key: Any) -> None:
+        self._render_history()
+        self._offer_previous_task(state.active)
+        self.tasks_screen.render(
+            self.tasks,
+            self.history,
+            selected_task_id=self.timer_screen.task_combo.currentData(),
+            mutations_enabled=not self._history_resolution_active,
+        )
+        self._last_full_render_key = data_key
 
     def _render_transition(self, state: TimerRenderState, tick_fast: bool) -> None:
         key = (state.source_timer.get("id"), state.status)
@@ -1096,13 +1108,38 @@ class MainWindowViewMixin(
     def _render_timer_state(self) -> TimerRenderState:
         source_timer = self._current_timer()
         now_ms = self._guarded_timer_now_ms(source_timer)
+        selected_phase = self._selected_phase()
+        preview_phase = self._preview_completed_phase(source_timer, now_ms)
+        display_phase = preview_phase or selected_phase
+        break_duration_ms = self._preview_break_duration_ms(
+            source_timer.get("status", "idle"), display_phase
+        )
         return self.timer_screen.presentation(
             source_timer,
-            selected_phase=self._selected_phase(),
+            selected_phase=selected_phase,
             settings=self.settings,
             now_ms=now_ms,
-            preview_phase=self._preview_completed_phase(source_timer, now_ms),
+            preview_phase=preview_phase,
+            break_duration_ms=break_duration_ms,
         )
+
+    def _preview_break_duration_ms(
+        self, status: str, display_phase: str
+    ) -> int | None:
+        if status not in {"idle", "completed"} or display_phase not in {
+            "short_break",
+            "long_break",
+        }:
+            return None
+        durations_ms = self.settings.get("durationsMs")
+        if not isinstance(durations_ms, dict):
+            return None
+        try:
+            return self.store.break_length_ms(
+                display_phase, durations_ms, self.history
+            )
+        except (OSError, sqlite3.Error, SharedCoreError, ValueError):
+            return None
 
     def _guarded_timer_now_ms(self, source_timer: dict[str, Any]) -> int:
         try:
@@ -1331,41 +1368,53 @@ class MainWindowViewMixin(
         status: str,
         remaining: int,
         status_labels: dict[str, str],
+        *,
+        time_text: str | None = None,
+        in_flow: bool = False,
     ) -> None:
         if not self.tray:
             return
-        remaining_text = format_remaining(remaining)
-        status_label = status_labels.get(status, status)
+        remaining_text = time_text if time_text is not None else format_remaining(remaining)
+        status_label = self.strings.text("phase.flow") if in_flow else status_labels.get(status, status)
         selected_phase = self._selected_phase()
         primary_enabled = self.primary_button.isEnabled()
-        signature = (
-            remaining_text,
-            status_label,
-            status,
-            selected_phase,
-            primary_enabled,
-        )
+        signature = (remaining_text, status_label, status, in_flow, selected_phase, primary_enabled)
         if signature == getattr(self, "_tray_render_signature", None):
             return
         self._tray_render_signature = signature
         self.tray.setToolTip(
-            self.strings.text(
-                "tray.tooltip",
-                remaining=remaining_text,
-                status=status_label,
-            )
+            self.strings.text("tray.tooltip", remaining=remaining_text, status=status_label)
         )
-        self.tray_primary.setText(
-            self.strings.text("tray.primary.pause")
-            if status == "running"
-            else self.strings.text("tray.primary.resume")
-            if status == "paused"
-            else self.strings.text(
-                "tray.primary.start",
-                phase=self.strings.text(f"phase.{selected_phase}").lower(),
-            )
-        )
+        self.tray_primary.setText(self._tray_primary_label(status, selected_phase, in_flow))
         self.tray_primary.setEnabled(primary_enabled)
+
+    def _tray_primary_label(self, status: str, selected_phase: str, in_flow: bool) -> str:
+        if in_flow and status in ("running", "paused"):
+            return self.strings.text("status.finish")
+        if status == "running":
+            return self.strings.text("tray.primary.pause")
+        if status == "paused":
+            return self.strings.text("tray.primary.resume")
+        return self.strings.text(
+            "tray.primary.start",
+            phase=self.strings.text(f"phase.{selected_phase}").lower(),
+        )
+
+    def _render_flow_reached_alert(self, state: TimerRenderState) -> None:
+        timer_id = state.source_timer.get("id")
+        if not state.in_flow or state.status != "running" or not timer_id:
+            return
+        if timer_id == getattr(self, "_flow_alerted_timer_id", None):
+            return
+        self._flow_alerted_timer_id = timer_id
+        self.completion_sound.play()
+        if self.tray and not self._is_window_foreground():
+            self.tray.showMessage(
+                self.strings.text("flow.reached_title"),
+                self.strings.text("flow.reached_message"),
+                self.app_icon,
+                5000,
+            )
 
     def _render_completion_notification(
         self,

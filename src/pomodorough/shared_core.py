@@ -1184,6 +1184,30 @@ def _validated_projection(
     )
 
 
+def timer_break_length_v1(
+    core: SharedCoreDispatcher,
+    break_phase: str,
+    durations_ms: dict[str, int],
+    history: list[dict[str, Any]],
+) -> int:
+    raw = core.dispatch(
+        "timer.breakLength.v1",
+        {
+            "breakPhase": break_phase,
+            "durationsMs": durations_ms,
+            "history": history,
+        },
+    )
+    if not isinstance(raw, dict) or set(raw) != {"schemaVersion", "durationMs"}:
+        raise SharedCoreABIError("timer.breakLength.v1 output is invalid")
+    if raw["schemaVersion"] != 1:
+        raise SharedCoreABIError("timer.breakLength.v1 schemaVersion is invalid")
+    duration = raw["durationMs"]
+    if type(duration) is not int or not _MIN_DURATION_MS <= duration <= _MAX_DURATION_MS:
+        raise SharedCoreABIError("timer.breakLength.v1 durationMs is invalid")
+    return duration
+
+
 def _read_packaged_wasm() -> bytes:
     resources = files("pomodorough").joinpath("resources")
     try:
@@ -1226,4 +1250,5 @@ __all__ = [
     "TimerCompletionPlanV1",
     "apply_projection_v2",
     "plan_timer_completion_v1",
+    "timer_break_length_v1",
 ]

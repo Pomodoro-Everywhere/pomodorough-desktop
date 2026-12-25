@@ -29,6 +29,7 @@ _THEMES: dict[str, DialTheme] = {
     "focus": spec.FOCUS,
     "short_break": spec.SHORT_BREAK,
     "long_break": spec.LONG_BREAK,
+    "dusk": spec.DUSK,
 }
 _SQUARE = QRectF(0, 0, 100, 100)
 _DISC_CENTER = QPointF(50, 50)

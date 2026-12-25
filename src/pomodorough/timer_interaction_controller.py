@@ -26,8 +26,10 @@ from .core import (
     ACTIVE_STATUSES,
     PHASES,
     TERMINAL_STATUSES,
+    elapsed_limit_ms,
     elapsed_ms,
     empty_timer,
+    in_flow_overtime,
     task_from_title,
 )
 from .pending_task_deletion import (
@@ -91,6 +93,7 @@ class TimerInteractionPorts:
     # with the window in view; False while hiding, quitting or replaying.
     # Doubles without a window show every failure, so they default to True.
     task_delete_attended: Callable[[], bool] = lambda: True
+    flow_enabled: Callable[[], bool] = lambda: False
 
 
 class TimerInteractionController:
@@ -279,7 +282,7 @@ class TimerInteractionController:
         except ValueError:
             return context, timer
         note_clock_recovery()
-        if elapsed_ms(timer, now_ms) >= int(timer["plannedDurationMs"]):
+        if elapsed_ms(timer, now_ms) >= elapsed_limit_ms(timer):
             self._ports.apply_outcome(done(LoadState()))
             context = self._context()
             timer = self._current_timer_value(context)
@@ -310,37 +313,54 @@ class TimerInteractionController:
         self._ports.issue_command("finish", True)
         return done()
 
+    def _timer_in_flow(
+        self, context: TimerInteractionContext, timer: dict[str, Any]
+    ) -> bool:
+        try:
+            now_ms = context.store.effective_timer_now_ms(timer)
+        except (OSError, sqlite3.Error, SharedCoreError, ValueError):
+            now_ms = context.projection_now_ms
+        return in_flow_overtime(timer, elapsed_ms(timer, now_ms))
+
     def primary_action(self) -> ControllerOutcome[None]:
         selected_task_usable = self._complete_pending_task_delete()
         context = self._context()
-        status = self._current_timer_value(context).get("status")
+        timer = self._current_timer_value(context)
+        status = timer.get("status")
         if not selected_task_usable and status not in ACTIVE_STATUSES:
             return done()
-        if status == "running":
-            self._ports.issue_command("pause", None)
-        elif status == "paused":
-            self._ports.issue_command("resume", None)
-        elif status == "idle":
-            self._ports.issue_command("start", None)
-        elif status in TERMINAL_STATUSES:
-            context = self._claim_unfinished_completion(context)
-            if self._ports.mutation_blocked():
-                return done()
-            try:
-                context.store.queue_restart(
-                    context.timer,
-                    self._selected_phase_value(context),
-                    context.settings["durationsMs"],
-                    context.settings.get("selectedTaskId"),
-                )
-            except (OSError, sqlite3.Error, SharedCoreError) as error:
-                # D41: infra failure reports to Sentry, still notice-only.
-                capture_exception(error)
-                return done(EmitFailure(error, self.primary_action))
-            except ValueError as error:
-                return done(EmitFailure(error))
-            return done(LoadState(), Render(), Synchronize())
+        if status in ACTIVE_STATUSES and self._timer_in_flow(context, timer):
+            self._ports.issue_command("finish", None)
+            return done()
+        if status in ("running", "paused", "idle"):
+            command = {"running": "pause", "paused": "resume", "idle": "start"}[status]
+            self._ports.issue_command(command, None)
+            return done()
+        if status in TERMINAL_STATUSES:
+            return self._restart_terminal_timer(context)
         return done()
+
+    def _restart_terminal_timer(
+        self, context: TimerInteractionContext
+    ) -> ControllerOutcome[None]:
+        context = self._claim_unfinished_completion(context)
+        if self._ports.mutation_blocked():
+            return done()
+        try:
+            context.store.queue_restart(
+                context.timer,
+                self._selected_phase_value(context),
+                context.settings["durationsMs"],
+                context.settings.get("selectedTaskId"),
+                open_ended=self._ports.flow_enabled(),
+            )
+        except (OSError, sqlite3.Error, SharedCoreError) as error:
+            # D41: infra failure reports to Sentry, still notice-only.
+            capture_exception(error)
+            return done(EmitFailure(error, self.primary_action))
+        except ValueError as error:
+            return done(EmitFailure(error))
+        return done(LoadState(), Render(), Synchronize())
 
     def _claim_unfinished_completion(
         self, context: TimerInteractionContext
@@ -420,6 +440,7 @@ class TimerInteractionController:
             context.settings.get("selectedTaskId"),
             now_ms=context.projection_now_ms if automatic else None,
             automatic=automatic,
+            open_ended=command_type == "start" and self._ports.flow_enabled(),
         )
         return not automatic or command is not None
 

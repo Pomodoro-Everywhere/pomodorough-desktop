@@ -14,8 +14,8 @@ from .core import task_from_title
 from .storage import MAX_SAFE_INTEGER, Store
 from .uuid7 import uuid7_parts
 
-PROTOCOL_VERSION = 1
-ALPN = b"me.egigoka.pomodorough/sync/1"
+PROTOCOL_VERSION = 2
+ALPN = b"me.egigoka.pomodorough/sync/2"
 INVITE_PREFIX = "pomodorough1."
 MAX_FRAME_BODY = 16 * 1024 * 1024
 MAX_OPERATION_BODY = 64 * 1024
@@ -42,6 +42,10 @@ _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$")
 
 
 class IrohProtocolError(ValueError):
+    pass
+
+
+class UnsupportedInviteVersionError(IrohProtocolError):
     pass
 
 
@@ -201,6 +205,11 @@ def parse_invite(
     if not isinstance(document, dict) or not required <= set(document) or not set(document) <= required | {"roomName"}:
         raise IrohProtocolError("Invite has missing or unknown fields.")
     if isinstance(document["v"], bool) or document["v"] != PROTOCOL_VERSION:
+        if not isinstance(document["v"], bool) and document["v"] == 1:
+            raise UnsupportedInviteVersionError(
+                "This invite came from an older version of Pomodorough. "
+                "Update the other device and create a new invite."
+            )
         raise IrohProtocolError("Invite protocol version is unsupported.")
     room_id = document["roomId"]
     ticket = document["endpointTicket"]
@@ -346,6 +355,12 @@ def _valid_peer_timer(operation: dict[str, Any]) -> None:
         or operation.get("phase") != "focus"
     ):
         raise IrohProtocolError("Timer operation is invalid.")
+    if "openEnded" in operation and (
+        operation["openEnded"] is not True
+        or command_type != "start"
+        or operation.get("phase") != "focus"
+    ):
+        raise IrohProtocolError("Timer operation is invalid.")
     _valid_peer_clock(operation)
 
 
@@ -364,8 +379,12 @@ def _validate_genesis_timer(timer: Any) -> None:
             "elapsedAtAnchorMs",
             "anchorAt",
         },
-        {"taskId", "lastIntent", "startedByDeviceId"},
+        {"taskId", "lastIntent", "startedByDeviceId", "startedAt", "openEnded"},
     )
+    if "startedAt" in timer and timer["startedAt"] is None:
+        raise IrohProtocolError("Genesis canonical timer is invalid.")
+    if "openEnded" in timer and timer["openEnded"] is not True:
+        raise IrohProtocolError("Genesis canonical timer is invalid.")
     if not valid_identifier(timer["id"]):
         raise IrohProtocolError("Genesis timer identity is invalid.")
     for key in ("taskId", "startedByDeviceId"):
@@ -392,19 +411,17 @@ def _validate_genesis_intent(intent: Any) -> None:
 def _validate_genesis_history(history: Any) -> None:
     if not isinstance(history, list) or any(not Store._valid_history_item(item) for item in history):
         raise IrohProtocolError("Genesis history is invalid.")
+    optional = {
+        "commandId", "taskId", "completedAt", "endedAt", "elapsedMs", "startedAt", "openEnded",
+    }
     for item in history:
-        _exact_keys(
-            item,
-            {"id", "timerId", "phase", "status", "plannedDurationMs"},
-            {"commandId", "taskId", "completedAt", "endedAt", "elapsedMs"},
-        )
+        _exact_keys(item, {"id", "timerId", "phase", "status", "plannedDurationMs"}, optional)
         for key in ("id", "timerId", "commandId", "taskId"):
             if item.get(key) is not None and not valid_identifier(item[key]):
                 raise IrohProtocolError("Genesis history identity is invalid.")
-        if any(
-            key in item and item[key] is None
-            for key in ("commandId", "taskId", "completedAt", "endedAt", "elapsedMs")
-        ):
+        if any(key in item and item[key] is None for key in optional):
+            raise IrohProtocolError("Genesis history is not canonical.")
+        if "openEnded" in item and item["openEnded"] is not True:
             raise IrohProtocolError("Genesis history is not canonical.")
     if len({item["id"] for item in history}) != len(history):
         raise IrohProtocolError("Genesis history contains duplicate IDs.")
@@ -479,7 +496,7 @@ def _validate_timer_operation(operation: dict[str, Any]) -> None:
             "hlcCounter",
             "observedElapsedMs",
         },
-        {"taskId"},
+        {"taskId", "openEnded"},
     )
     if not valid_identifier(operation.get("timerId")) or (
         operation.get("taskId") is not None

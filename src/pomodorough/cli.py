@@ -59,12 +59,9 @@ def build_parser(strings: Strings | None = None) -> argparse.ArgumentParser:
     _add_json_argument(status, strings)
 
     start = commands.add_parser("start", help=strings.text("cli.start_help"))
-    start.add_argument(
-        "phase", nargs="?", type=phase_argument, help=strings.text("cli.phase_help")
-    )
-    start.add_argument(
-        "-m", "--minutes", type=int, help=strings.text("cli.minutes_help")
-    )
+    start.add_argument("phase", nargs="?", type=phase_argument, help=strings.text("cli.phase_help"))
+    start.add_argument("-m", "--minutes", type=int, help=strings.text("cli.minutes_help"))
+    start.add_argument("--flow", action="store_true", help=strings.text("cli.flow_help"))
     _add_json_argument(start, strings)
 
     for action in ("pause", "resume", "finish", "cancel"):
@@ -104,10 +101,15 @@ def _add_json_argument(command: argparse.ArgumentParser, strings: Strings) -> No
 
 def _print_state(state: dict[str, Any], stream: TextIO, strings: Strings) -> None:
     display = state.get("display", state)
+    phase_text = (
+        strings.text("phase.flow")
+        if display.get("inFlow")
+        else strings.text(f"phase.{display['phase']}")
+    )
     print(
         strings.text(
             "cli.state",
-            phase=strings.text(f"phase.{display['phase']}"),
+            phase=phase_text,
             status=strings.text(f"status.{state['status']}"),
             remaining=display["remaining"],
         ),
@@ -209,7 +211,12 @@ def _state_after_command(
         or state["status"] != previous.get("status")
     )
     if args.command == "start" and not auto_transitioned:
-        timer.issue("start", phase=args.phase, minutes=args.minutes)
+        timer.issue(
+            "start",
+            phase=args.phase,
+            minutes=args.minutes,
+            open_ended=bool(getattr(args, "flow", False)),
+        )
     elif args.command != "status" and not auto_transitioned:
         timer.issue(getattr(args, "timer_action", args.command))
     return timer.state(auto_finish=True)

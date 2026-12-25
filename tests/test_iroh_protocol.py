@@ -79,14 +79,14 @@ class IrohProtocolTests(unittest.TestCase):
         room_id = room_id_for_secret(secret)
         cases = [
             {
-                "v": 1,
+                "v": 2,
                 "roomId": room_id,
                 "endpointTicket": "endpoint-ticket",
                 "roomSecret": b64url_encode(secret),
                 "unknown": True,
             },
             {
-                "v": 1,
+                "v": 2,
                 "roomId": room_id_for_secret(bytes(reversed(range(32)))),
                 "endpointTicket": "endpoint-ticket",
                 "roomSecret": b64url_encode(secret),
@@ -107,7 +107,7 @@ class IrohProtocolTests(unittest.TestCase):
                     parse_invite(invite, ticket_parser=lambda _ticket: "endpoint-id")
 
         duplicate = (
-            '{"v":1,"v":1,"roomId":"'
+            '{"v":2,"v":2,"roomId":"'
             + room_id
             + '","endpointTicket":"endpoint-ticket","roomSecret":"'
             + b64url_encode(secret)

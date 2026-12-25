@@ -25,11 +25,15 @@ from .ui_motion import reveal
 from . import __version__, task_picker_row, timer_settings_placement
 from .core import (
     ACTIVE_STATUSES,
+    BREAK_PHASES,
     PHASES,
     TERMINAL_STATUSES,
     completed_focus_count_for_day,
     elapsed_ms,
+    flow_lap_progress,
+    format_flow_overtime,
     format_remaining,
+    in_flow_overtime,
     long_break_progress,
     timer_for_display,
 )
@@ -113,6 +117,28 @@ class TimerRenderState:
     def active(self) -> bool:
         return self.status in ACTIVE_STATUSES
 
+    @property
+    def in_flow(self) -> bool:
+        return in_flow_overtime(self.display_timer, self.elapsed)
+
+    @property
+    def display_time_text(self) -> str:
+        if self.in_flow:
+            return format_flow_overtime(self.elapsed - self.planned)
+        return format_remaining(self.remaining)
+
+    @property
+    def display_progress(self) -> float:
+        if self.in_flow:
+            return flow_lap_progress(self.elapsed, self.planned)
+        return self.elapsed / self.planned
+
+    @property
+    def display_phase_id(self) -> str:
+        if self.in_flow:
+            return "dusk"
+        return str(self.display_timer["phase"])
+
 
 class TimerScreen(QWidget):
     primary_action_requested = Signal()
@@ -131,6 +157,7 @@ class TimerScreen(QWidget):
         self._status_labels_cache = self.status_labels_for(strings)
         self._task_selector_signature: tuple[Any, ...] | None = None
         self._controls_signature: tuple[Any, ...] | None = None
+        self._secondary_command = "finish"
         self._observed_focus: str | None = None
         self.content_layout = QHBoxLayout(self)
         self.content_layout.setContentsMargins(0, 0, 0, 0)
@@ -253,7 +280,7 @@ class TimerScreen(QWidget):
         self.primary_button.clicked.connect(self.primary_action_requested)
         self.finish_button = WrappingPushButton(self.strings.text("status.finish"))
         self.finish_button.clicked.connect(
-            lambda: self.command_requested.emit("finish")
+            lambda: self.command_requested.emit(self._secondary_command)
         )
         self.cancel_button = WrappingPushButton(self.strings.text("status.cancel"))
         self.cancel_button.setObjectName("dangerButton")
@@ -847,6 +874,7 @@ class TimerScreen(QWidget):
         settings: dict[str, Any],
         now_ms: int,
         preview_phase: str | None = None,
+        break_duration_ms: int | None = None,
     ) -> TimerRenderState:
         status = source_timer.get("status", "idle")
         display_phase = (
@@ -855,11 +883,19 @@ class TimerScreen(QWidget):
         if display_phase not in PHASES:
             display_phase = "focus"
         durations_ms = _coerced_durations_ms(settings)
+        if (
+            break_duration_ms is not None
+            and display_phase in BREAK_PHASES
+            and status in {"idle", "completed"}
+        ):
+            durations_ms = {**durations_ms, display_phase: break_duration_ms}
         timer = timer_for_display(
             source_timer,
             display_phase,
             durations_ms,
         )
+        if status == "idle" and display_phase in BREAK_PHASES and break_duration_ms is not None:
+            timer = {**timer, "plannedDurationMs": break_duration_ms}
         try:
             elapsed = elapsed_ms(timer, now_ms)
         except (TypeError, ValueError):
@@ -907,7 +943,11 @@ class TimerScreen(QWidget):
         focus_count: int | None = None,
     ) -> None:
         labels = self.status_labels()
-        phase_label = self.strings.text(f"phase.{state.display_timer['phase']}")
+        phase_label = (
+            self.strings.text("phase.flow")
+            if state.in_flow
+            else self.strings.text(f"phase.{state.display_timer['phase']}")
+        )
         completed = (
             completed_focus_count_for_day(history)
             if focus_count is None
@@ -916,13 +956,13 @@ class TimerScreen(QWidget):
         progress = long_break_progress(completed)
         changed = self.clock.dots != progress
         self.clock.set_state(
-            format_remaining(state.remaining),
+            state.display_time_text,
             phase_label,
             labels.get(state.status, state.status),
-            state.elapsed / state.planned,
+            state.display_progress,
             ceiling_minutes(state.display_timer.get("plannedDurationMs", state.planned)),
             dots=progress,
-            phase_id=state.display_timer["phase"],
+            phase_id=state.display_phase_id,
             ended=state.status in TERMINAL_STATUSES,
         )
         if changed and self._observed_focus and any(
@@ -951,6 +991,7 @@ class TimerScreen(QWidget):
             state.status,
             state.display_timer["phase"],
             state.active,
+            state.in_flow,
             selected_phase,
             mutations_enabled,
             sound_active,
@@ -965,18 +1006,20 @@ class TimerScreen(QWidget):
         reveal(self.controls_column)
         reveal(self.right_panel)
         self.primary_button.setText(
-            primary_label(self.strings, state.status, selected_phase)
+            primary_label(self.strings, state.status, selected_phase, in_flow=state.in_flow)
         )
         self.primary_button.setEnabled(
-            mutations_enabled
-            and state.status in {"idle"} | ACTIVE_STATUSES | TERMINAL_STATUSES
+            mutations_enabled and state.status in {"idle"} | ACTIVE_STATUSES | TERMINAL_STATUSES
         )
         self._render_secondary_actions(
-            state,
-            mutations_enabled=mutations_enabled,
-            sound_active=sound_active,
+            state, mutations_enabled=mutations_enabled, sound_active=sound_active,
             skip_destination=skip_destination,
         )
+        self._render_pattern_controls(state.active, selected_phase, mutations_enabled)
+
+    def _render_pattern_controls(
+        self, active: bool, selected_phase: str, mutations_enabled: bool
+    ) -> None:
         for spin in self.duration_spins.values():
             spin.setEnabled(mutations_enabled)
         for phase, button in self.phase_buttons.items():
@@ -984,9 +1027,7 @@ class TimerScreen(QWidget):
             button.setEnabled(mutations_enabled)
         self.preset_button.setEnabled(mutations_enabled)
         self.auto_breaks.setEnabled(mutations_enabled)
-        self.pattern_scope.setText(
-            self.strings.text("pattern.next_scope") if state.active else ""
-        )
+        self.pattern_scope.setText(self.strings.text("pattern.next_scope") if active else "")
 
     def _render_secondary_actions(
         self,
@@ -997,7 +1038,20 @@ class TimerScreen(QWidget):
         skip_destination: str | None,
     ) -> None:
         # Idle boards offer a skip; active timers offer finish and cancel.
-        # Inapplicable buttons hide instead of greying out.
+        # In flow overtime, Finish moves to the primary button and Pause/Resume
+        # takes the secondary slot.
+        if state.in_flow and state.active:
+            self._secondary_command = "pause" if state.status == "running" else "resume"
+            self.finish_button.setText(
+                self.strings.text(
+                    "status.primary.pause"
+                    if state.status == "running"
+                    else "status.primary.resume"
+                )
+            )
+        else:
+            self._secondary_command = "finish"
+            self.finish_button.setText(self.strings.text("status.finish"))
         self.finish_button.setVisible(state.active)
         self.cancel_button.setVisible(state.active)
         self.finish_button.setEnabled(mutations_enabled and state.active)

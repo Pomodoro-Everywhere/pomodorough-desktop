@@ -332,6 +332,13 @@ class ApplicationController:
                     self.tasks_screen.flush_pending_delete()
                 ),
                 task_delete_attended=self._task_delete_attended,
+                flow_enabled=lambda: bool(
+                    getattr(
+                        getattr(self, "desktop_settings", None),
+                        "keep_counting_after_zero",
+                        False,
+                    )
+                ),
             )
         )
 

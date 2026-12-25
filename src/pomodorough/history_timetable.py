@@ -57,12 +57,27 @@ class Session:
         title = tasks.get(task_id, {}).get("title", fallback)
         phase = self.row.get("phase")
         phase_key = f"phase.{phase}"
-        observed = parse_timestamp_ms(self.row.get("startedAt")) == self.start
-        start = _local_time(self.start) if observed else "≈ " + _local_time(self.start)
+        phase_text = strings.text(phase_key if phase_key in strings.messages else "phase.timer")
+        status_text = strings.text(arrival_minutes(self.row).status_key)
+        observed = (
+            self.row.get("startEstimated") is not True
+            and parse_timestamp_ms(self.row.get("startedAt")) == self.start
+        )
+        if not observed:
+            return strings.text(
+                "history.block_ended",
+                task=title,
+                end=_local_time(self.end),
+                phase=phase_text,
+                status=status_text,
+            )
         return strings.text(
-            "history.block", task=title, start=start, end=_local_time(self.end),
-            phase=strings.text(phase_key if phase_key in strings.messages else "phase.timer"),
-            status=strings.text(arrival_minutes(self.row).status_key),
+            "history.block",
+            task=title,
+            start=_local_time(self.start),
+            end=_local_time(self.end),
+            phase=phase_text,
+            status=status_text,
         )
 
 

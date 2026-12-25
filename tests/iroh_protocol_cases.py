@@ -19,7 +19,7 @@ TIMESTAMP = utc_timestamp(TIMESTAMP_MS)
 
 def envelope(kind: str, **fields: Any) -> dict[str, Any]:
     return {
-        "protocolVersion": 1,
+        "protocolVersion": 2,
         "roomId": ROOM_ID,
         "requestId": REQUEST_ID,
         "kind": kind,

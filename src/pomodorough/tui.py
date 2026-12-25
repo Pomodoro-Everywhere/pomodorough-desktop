@@ -131,10 +131,15 @@ def _timer_lines(
     bar_width = max(10, min(48, width - 12))
     filled = round(display["progress"] * bar_width)
     progress = "#" * filled + "-" * (bar_width - filled)
+    phase_label = (
+        strings.text("phase.flow")
+        if display.get("inFlow")
+        else strings.text(f"phase.{display.get('phase', 'focus')}")
+    )
     lines = [
         strings.text("brand.name"),
         "",
-        strings.text(f"phase.{display.get('phase', 'focus')}").upper(),
+        phase_label.upper(),
         display["remaining"],
         strings.messages.get(
             f"status.rail.{state['status']}", str(state["status"]).upper()

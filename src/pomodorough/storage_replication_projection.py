@@ -136,9 +136,14 @@ class ReplicatedStateProjection:
         for item in history:
             cleaned = deepcopy(item)
             cleaned.pop("pending", None)
-            for key in ("commandId", "taskId", "completedAt", "endedAt", "elapsedMs"):
+            cleaned.pop("startEstimated", None)
+            for key in (
+                "commandId", "taskId", "completedAt", "endedAt", "elapsedMs", "startedAt",
+            ):
                 if cleaned.get(key) is None:
                     cleaned.pop(key, None)
+            if cleaned.get("openEnded") is not True:
+                cleaned.pop("openEnded", None)
             clean_history.append(cleaned)
         clean_history.sort(key=ReplicatedStateProjection._history_order)
         return clean_history
@@ -149,9 +154,11 @@ class ReplicatedStateProjection:
     ) -> dict[str, Any] | None:
         clean_timer = deepcopy(timer)
         if clean_timer is not None:
-            for key in ("taskId", "startedByDeviceId", "lastIntent"):
+            for key in ("taskId", "startedByDeviceId", "lastIntent", "startedAt"):
                 if clean_timer.get(key) is None:
                     clean_timer.pop(key, None)
+            if clean_timer.get("openEnded") is not True:
+                clean_timer.pop("openEnded", None)
             intent = clean_timer.get("lastIntent")
             if isinstance(intent, dict):
                 intent.pop("deviceId", None)

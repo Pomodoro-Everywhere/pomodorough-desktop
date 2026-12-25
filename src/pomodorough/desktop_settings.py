@@ -57,6 +57,8 @@ class DesktopSettings(QDialog):
         layout.addWidget(scope)
         self.ambient = WrappingCheckBox(self.strings.text("desktop.rain"))
         layout.addWidget(self.ambient)
+        self.flow_after_zero = WrappingCheckBox(self.strings.text("desktop.flow_after_zero"))
+        layout.addWidget(self.flow_after_zero)
         self.role_choice = ElidingComboBox()
         self.role_choice.setAccessibleName(self.strings.text("role.title"))
         for role in ROLES:
@@ -78,6 +80,8 @@ class DesktopSettings(QDialog):
     def _load(self) -> None:
         self.rain = self.prefs.value("rain", False, type=bool)
         self.ambient.setChecked(self.rain)
+        self.keep_counting_after_zero = self.prefs.value("flowAfterZero", False, type=bool)
+        self.flow_after_zero.setChecked(self.keep_counting_after_zero)
         self.auto_show = self.prefs.value("automatic", False, type=bool)
         self.automatic.setChecked(self.auto_show)
         self.role = device_role(self.prefs.value("deviceRole", DEFAULT_ROLE, type=str))
@@ -127,6 +131,7 @@ class DesktopSettings(QDialog):
             for name, combo in self.choices.items():
                 self.prefs.setValue(name, combo.currentIndex())
         self.prefs.setValue("rain", self.ambient.isChecked())
+        self.prefs.setValue("flowAfterZero", self.flow_after_zero.isChecked())
         role = device_role(self.role_choice.currentData())
         self.prefs.setValue("deviceRole", role)
         self.prefs.sync()
@@ -134,6 +139,7 @@ class DesktopSettings(QDialog):
             self.status.setText(self.strings.text("desktop.save_failed"))
             return
         self.rain = self.ambient.isChecked()
+        self.keep_counting_after_zero = self.flow_after_zero.isChecked()
         self.accept()
         self._adopt_role(role)
 

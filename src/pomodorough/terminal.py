@@ -12,7 +12,11 @@ from .core import (
     TERMINAL_STATUSES,
     elapsed_ms,
     empty_timer,
+    flow_lap_progress,
+    format_flow_overtime,
     format_remaining,
+    in_flow_overtime,
+    is_open_ended,
     timer_for_display,
 )
 from .localization import Strings
@@ -116,11 +120,22 @@ class LocalTimer:
         )
         timer = self.current_timer()
         status = timer.get("status", "idle")
+        display_phase = self._display_phase(timer, status, projection_now_ms)
+        display_durations = dict(self.settings["durationsMs"])
+        if display_phase in BREAK_PHASES and status in {"idle", "completed"}:
+            display_durations[display_phase] = self.store.break_length_ms(
+                display_phase, display_durations, self.history
+            )
         display_timer = timer_for_display(
             timer,
-            self._display_phase(timer, status, projection_now_ms),
-            self.settings["durationsMs"],
+            display_phase,
+            display_durations,
         )
+        if status == "idle" and display_phase in BREAK_PHASES:
+            display_timer = {
+                **display_timer,
+                "plannedDurationMs": display_durations[display_phase],
+            }
         canonical_elapsed = elapsed_ms(timer, projection_now_ms)
         if status == "cancelled":
             canonical_elapsed = 0
@@ -235,20 +250,31 @@ class LocalTimer:
             else planned
         )
         remaining = max(0, planned - elapsed)
+        in_flow = in_flow_overtime(timer, elapsed)
         task_id = self._resolved_timer_task_id(timer)
         task = self.known_tasks.get(task_id) if isinstance(task_id, str) else None
         if timer.get("phase") in BREAK_PHASES:
             task_id, task = None, None
         return {
             "phase": timer["phase"],
-            "phaseLabel": PHASES[timer["phase"]]["label"],
+            "phaseLabel": "Flow" if in_flow else PHASES[timer["phase"]]["label"],
+            "openEnded": is_open_ended(timer),
+            "inFlow": in_flow,
             "taskId": task_id,
             "taskTitle": task.get("title") if task else None,
             "plannedDurationMs": planned,
             "elapsedMs": elapsed,
             "remainingMs": remaining,
-            "remaining": format_remaining(remaining),
-            "progress": min(1.0, elapsed / planned),
+            "remaining": (
+                format_flow_overtime(elapsed - planned)
+                if in_flow
+                else format_remaining(remaining)
+            ),
+            "progress": (
+                flow_lap_progress(elapsed, planned)
+                if in_flow
+                else min(1.0, elapsed / planned)
+            ),
         }
 
     @staticmethod
@@ -319,6 +345,9 @@ class LocalTimer:
         minutes: int | None = None,
         now_ms: int | None = None,
         automatic: bool = False,
+        *,
+        open_ended: bool = False,
+        planned_duration_ms: int | None = None,
     ) -> dict[str, Any] | None:
         self.reload(now_ms=now_ms)
         timer = self.current_timer()
@@ -331,6 +360,8 @@ class LocalTimer:
             durations_ms,
             now_ms,
             automatic,
+            open_ended=open_ended,
+            planned_duration_ms=planned_duration_ms,
         )
         self.reload(now_ms=now_ms)
         return command
@@ -390,6 +421,9 @@ class LocalTimer:
         durations_ms: dict[str, Any],
         now_ms: int | None,
         automatic: bool,
+        *,
+        open_ended: bool = False,
+        planned_duration_ms: int | None = None,
     ) -> dict[str, Any] | None:
         if command_type == "cancel":
             commands = self._store_action(
@@ -413,6 +447,8 @@ class LocalTimer:
                     now_ms=now_ms,
                     generate_auto_break=command_type == "finish",
                     automatic=automatic,
+                    open_ended=open_ended,
+                    planned_duration_ms=planned_duration_ms,
                 )
             )
         return command

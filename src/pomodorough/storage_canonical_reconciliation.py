@@ -603,7 +603,7 @@ class SharedCoreReconciliationAdapter:
         required = _CORE_QUEUE_OPERATION_FIELDS[domain]
         allowed = set(required)
         if domain == "commands":
-            allowed.add("taskId")
+            allowed.update({"taskId", "openEnded"})
         # Core 0.47 omits the empty title on delete task operations;
         # older bundles still send title "" (normalized away below).
         missing = required - set(value)

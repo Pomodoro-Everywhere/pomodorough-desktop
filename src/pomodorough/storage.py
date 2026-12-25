@@ -16,7 +16,9 @@ from platformdirs import user_data_path
 
 from .core import (
     ACTIVE_STATUSES,
+    BREAK_PHASES,
     PHASES,
+    elapsed_limit_ms,
     elapsed_ms,
     TASK_OPERATION_TYPES,
     parse_timestamp_ms,
@@ -31,7 +33,9 @@ from .shared_core import (
     SharedCoreDispatcher,
     SharedCoreOperationError,
     apply_projection_v2,
+    timer_break_length_v1,
 )
+from .storage_canonical_reconciliation import core_history
 from .storage_projection_checkpoint import (
     ProjectionCheckpointDependencies,
     ProjectionCheckpointStorage,
@@ -1263,6 +1267,7 @@ class Store:
             timer.get("anchorAt"),
             timer.get("elapsedAtAnchorMs"),
             timer.get("taskId"),
+            timer.get("openEnded") is True,
             intent.get("commandId") if isinstance(intent, dict) else None,
         )
 
@@ -1276,6 +1281,7 @@ class Store:
             timer.get("plannedDurationMs"),
             timer.get("elapsedAtAnchorMs"),
             timer.get("taskId"),
+            timer.get("openEnded") is True,
             intent.get("commandId") if isinstance(intent, dict) else None,
         )
 
@@ -1310,7 +1316,7 @@ class Store:
             }
             self._timer_time_anchor = timer_anchor
         projected_elapsed_ms = min(
-            int(timer["plannedDurationMs"]),
+            elapsed_limit_ms(timer),
             timer_anchor["elapsedMs"] + monotonic_ms - timer_anchor["monotonicMs"],
         )
         anchor_ms = parse_timestamp_ms(timer.get("anchorAt"))
@@ -1851,7 +1857,7 @@ class Store:
             command.get("deviceSequence"), "Pending timer command sequence", minimum=1
         )
         try:
-            planned_ms = self._duration_ms(
+            self._duration_ms(
                 command.get("plannedDurationMs"),
                 maximum=CANONICAL_DURATION_MAX_MS,
             )
@@ -1862,11 +1868,17 @@ class Store:
         command_type = command.get("type")
         if command_type == "retarget":
             self._validate_retarget_command(
-                command, row, sequence, planned_ms, observed_ms, task_id)
+                command, row, sequence, CANONICAL_DURATION_MAX_MS, observed_ms, task_id)
             self._operation_clock(command)
             return
+        invalid_open_ended = "openEnded" in command and (
+            command["openEnded"] is not True
+            or command_type != "start"
+            or command.get("phase") != "focus"
+        )
         if (
-            not self._valid_identity(command.get("id"))
+            invalid_open_ended
+            or not self._valid_identity(command.get("id"))
             or command["id"] != row["id"]
             or sequence != row["device_sequence"]
             or not self._valid_identity(command.get("timerId"))
@@ -1874,7 +1886,7 @@ class Store:
             or command.get("phase") not in PHASES
             or isinstance(observed_ms, bool)
             or not isinstance(observed_ms, int)
-            or not 0 <= observed_ms <= planned_ms
+            or not 0 <= observed_ms <= CANONICAL_DURATION_MAX_MS
             or command_type == "start"
             and observed_ms != 0
             or not isinstance(task_id, (str, type(None)))
@@ -1892,7 +1904,8 @@ class Store:
     ) -> None:
         """Retarget requires explicit task attribution, including null."""
         if (
-            not self._valid_identity(command.get("id"))
+            "openEnded" in command
+            or not self._valid_identity(command.get("id"))
             or command["id"] != row["id"]
             or sequence != row["device_sequence"]
             or not self._valid_identity(command.get("timerId"))
@@ -2234,20 +2247,44 @@ class Store:
             observed = round(elapsed_ms(timer, now_ms))
         except (TypeError, ValueError, KeyError):
             observed = 0
-        return max(0, min(int(observed), planned_ms))
+        limit = elapsed_limit_ms(timer) or planned_ms
+        return max(0, min(int(observed), limit))
+
+    def break_length_ms(
+        self,
+        break_phase: str,
+        durations_ms: dict[str, int],
+        history: list[dict[str, Any]] | None = None,
+        *,
+        now_ms: int | None = None,
+    ) -> int:
+        if break_phase not in BREAK_PHASES:
+            return self._duration_ms(durations_ms[break_phase])
+        rows = history
+        if rows is None:
+            effective_ms = int(time.time() * 1000) if now_ms is None else now_ms
+            state = self.load(projection=True)
+            rows = self.projected_state(now_ms=effective_ms, state=state).history
+        core = self._shared_core or _default_shared_core()
+        try:
+            return timer_break_length_v1(core, break_phase, durations_ms, core_history(rows))
+        except SharedCoreOperationError as error:
+            raise ValueError(str(error)) from error
 
     def queue_command(
         self, command_type: str, timer: dict[str, Any] | None, selected_phase: str,
         durations_ms: dict[str, int], selected_task_id: str | None = None,
         now_ms: int | None = None, generate_auto_break: bool = False,
-        automatic: bool = False,
+        automatic: bool = False, *, open_ended: bool = False,
+        planned_duration_ms: int | None = None,
     ) -> dict[str, Any] | None:
         use_server_clock = now_ms is None
         physical_ms = now_ms if now_ms is not None else int(time.time() * 1000)
         with self._immediate_transaction():
             return self._queue_command_transaction(
                 command_type, timer, selected_phase, durations_ms, selected_task_id,
-                physical_ms, generate_auto_break, automatic, use_server_clock)
+                physical_ms, generate_auto_break, automatic, use_server_clock,
+                open_ended=open_ended, planned_duration_ms=planned_duration_ms)
 
     def _queue_command_transaction(
         self,
@@ -2260,6 +2297,9 @@ class Store:
         generate_auto_break: bool = False,
         automatic: bool = False,
         use_server_clock: bool = False,
+        *,
+        open_ended: bool = False,
+        planned_duration_ms: int | None = None,
     ) -> dict[str, Any] | None:
         context = self._prepare_command_queue(
             command_type,
@@ -2279,6 +2319,8 @@ class Store:
             durations_ms,
             now_ms,
             use_server_clock,
+            open_ended=open_ended,
+            planned_duration_ms=planned_duration_ms,
         )
         self._refresh_timer_after_queue(context.effective_now_ms, use_server_clock)
         return command
@@ -2320,7 +2362,8 @@ class Store:
     def _queue_prepared_timer_command(
         self, command_type: str, context: _CommandQueueContext,
         selected_phase: str, durations_ms: dict[str, int], now_ms: int,
-        use_server_clock: bool,
+        use_server_clock: bool, *, open_ended: bool = False,
+        planned_duration_ms: int | None = None,
     ) -> dict[str, Any]:
         count = 2 if context.generates_break else 1
         trusted_ms, sequences, clocks = self._reserve_generation(
@@ -2336,6 +2379,7 @@ class Store:
             context.selected_task_id, now_ms,
             timer_now_ms=context.effective_now_ms, trusted_ms=trusted_ms,
             sequence=sequences[0], clock=clocks[0], command_id=command_ids[0],
+            open_ended=open_ended, planned_duration_ms=planned_duration_ms,
         )
         if context.generates_break:
             self._queue_generated_auto_break(
@@ -2369,6 +2413,9 @@ class Store:
         durations_ms: dict[str, int],
         selected_task_id: str | None = None,
         now_ms: int | None = None,
+        *,
+        open_ended: bool = False,
+        planned_duration_ms: int | None = None,
     ) -> list[dict[str, Any]]:
         use_server_clock = now_ms is None
         now_ms = now_ms if now_ms is not None else int(time.time() * 1000)
@@ -2394,7 +2441,8 @@ class Store:
             cleared, started = self._queue_reserved_pair(
                 ("clear", current_timer), ("start", None), selected_phase,
                 durations_ms, selected_task_id, now_ms, effective_now_ms, trusted_ms,
-                sequences, clocks, command_ids)
+                sequences, clocks, command_ids,
+                open_ended=open_ended, planned_duration_ms=planned_duration_ms)
             self._after_local_mutation_locked()
         return [cleared, started]
 
@@ -2502,12 +2550,16 @@ class Store:
                              second: tuple[str, dict[str, Any] | None], phase: str,
                              durations: dict[str, int], task_id: str | None, now_ms: int,
                              timer_now_ms: int, trusted_ms: int, sequences: list[int],
-                             clocks: list[tuple[int, int]], ids: list[str]
+                             clocks: list[tuple[int, int]], ids: list[str], *,
+                             open_ended: bool = False,
+                             planned_duration_ms: int | None = None,
                              ) -> tuple[dict[str, Any], dict[str, Any]]:
         commands = [self._queue_command(
             kind, timer, phase, durations, task_id, now_ms, timer_now_ms=timer_now_ms,
             trusted_ms=trusted_ms, sequence=sequences[index], clock=clocks[index],
-            command_id=ids[index])
+            command_id=ids[index],
+            open_ended=open_ended if kind == "start" else False,
+            planned_duration_ms=planned_duration_ms if kind == "start" else None)
             for index, (kind, timer) in enumerate((first, second))]
         return commands[0], commands[1]
 
@@ -2517,12 +2569,14 @@ class Store:
         depends_on_command_id: str | None = None, *, timer_now_ms: int | None = None,
         trusted_ms: int | None = None, sequence: int | None = None,
         clock: tuple[int, int] | None = None, command_id: str | None = None,
+        open_ended: bool = False, planned_duration_ms: int | None = None,
     ) -> dict[str, Any]:
         generation = self._command_generation(
             now_ms, timer_now_ms, trusted_ms, sequence, clock, command_id)
         return self._persist_timer_command(
             command_type, timer, selected_phase, durations_ms, selected_task_id,
-            now_ms, depends_on_command_id, *generation)
+            now_ms, depends_on_command_id, *generation,
+            open_ended=open_ended, planned_duration_ms=planned_duration_ms)
 
     def _persist_timer_command(
         self,
@@ -2535,11 +2589,13 @@ class Store:
         depends_on_command_id: str | None,
         timer_now_ms: int, trusted_ms: int, sequence: int,
         clock: tuple[int, int], command_id: str,
+        *, open_ended: bool = False, planned_duration_ms: int | None = None,
     ) -> dict[str, Any]:
         command, depends_on_command_id = self._prepare_timer_command(
             command_type, timer, selected_phase, durations_ms, selected_task_id,
             timer_now_ms, trusted_ms, sequence, clock, command_id,
             depends_on_command_id,
+            open_ended=open_ended, planned_duration_ms=planned_duration_ms,
         )
         projection_settings = self._normalize_settings(self.get_meta("settings", {}))
         self._project_timer_command(command, projection_settings)
@@ -2562,12 +2618,28 @@ class Store:
         )
         return command
 
+    def _start_duration_ms(
+        self,
+        phase: str,
+        durations_ms: dict[str, int],
+        planned_duration_ms: int | None,
+        timer_now_ms: int,
+    ) -> int:
+        if planned_duration_ms is not None:
+            return self._duration_ms(
+                planned_duration_ms, maximum=CANONICAL_DURATION_MAX_MS
+            )
+        if phase in BREAK_PHASES:
+            return self.break_length_ms(phase, durations_ms, now_ms=timer_now_ms)
+        return self._duration_ms(durations_ms[phase])
+
     def _prepare_timer_command(
         self, command_type: str, timer: dict[str, Any] | None,
         selected_phase: str, durations_ms: dict[str, int],
         selected_task_id: str | None, timer_now_ms: int, trusted_ms: int,
         sequence: int, clock: tuple[int, int], command_id: str,
-        dependency: str | None,
+        dependency: str | None, *, open_ended: bool = False,
+        planned_duration_ms: int | None = None,
     ) -> tuple[dict[str, Any], str | None]:
         if command_type not in COMMAND_TYPES or command_type == "retarget":
             raise ValueError("Unsupported timer command.")
@@ -2576,7 +2648,9 @@ class Store:
         if starting:
             phase = selected_phase if selected_phase in PHASES else "focus"
             timer_id = str(uuid.uuid4())
-            planned_ms = self._duration_ms(durations_ms[phase])
+            planned_ms = self._start_duration_ms(
+                phase, durations_ms, planned_duration_ms, timer_now_ms
+            )
             observed_ms = 0
         else:
             if not timer or not timer.get("id"):
@@ -2585,16 +2659,8 @@ class Store:
             timer_id = str(timer["id"])
             planned_ms = int(timer["plannedDurationMs"])
             observed_ms = round(elapsed_ms(timer, timer_now_ms))
-            if dependency is None:
-                for row in self.connection.execute(
-                    "SELECT depends_on_command_id, payload FROM pending_commands "
-                    "WHERE depends_on_command_id IS NOT NULL"
-                ):
-                    pending_command = json.loads(row["payload"])
-                    if pending_command.get("timerId") == timer_id:
-                        dependency = str(row["depends_on_command_id"])
-                        break
-        command = {
+            dependency = self._pending_timer_dependency(timer_id, dependency)
+        command: dict[str, Any] = {
             "id": command_id,
             "deviceSequence": sequence,
             "timerId": timer_id,
@@ -2608,7 +2674,22 @@ class Store:
         }
         if starting and phase == "focus" and selected_task_id:
             command["taskId"] = selected_task_id
+        if starting and phase == "focus" and open_ended:
+            command["openEnded"] = True
         return command, dependency
+
+    def _pending_timer_dependency(
+        self, timer_id: str, dependency: str | None
+    ) -> str | None:
+        if dependency is not None:
+            return dependency
+        for row in self.connection.execute(
+            "SELECT depends_on_command_id, payload FROM pending_commands "
+            "WHERE depends_on_command_id IS NOT NULL"
+        ):
+            if json.loads(row["payload"]).get("timerId") == timer_id:
+                return str(row["depends_on_command_id"])
+        return None
 
     def _apply_timer_command_side_effects(
         self, command: dict[str, Any], timer: dict[str, Any] | None

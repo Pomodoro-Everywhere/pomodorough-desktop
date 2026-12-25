@@ -254,6 +254,8 @@ class _ClockRenderer:
         departing: bool = False,
         twilight: float = 0.0,
     ) -> None:
+        if self.phase_id == "dusk":
+            return
         if progress is None:
             progress = self._effective_progress()
         position = progress * 2 - 1
