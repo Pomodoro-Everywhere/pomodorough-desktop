@@ -430,7 +430,7 @@ class ApplicationController:
         synced = getattr(self, "_synced_completion_key", None)
         return (
             not batch.changes
-            and not self._completion_error
+            and not getattr(self, "_completion_error", "")
             and synced == (batch.incarnation, revision)
         )
 

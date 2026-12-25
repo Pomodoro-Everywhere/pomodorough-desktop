@@ -128,6 +128,22 @@ class DesktopSyncHardeningTests(unittest.TestCase):
         reply.rawHeader.return_value = b""
         self.assertIsNone(RevisionStream._parse_retry_after_ms(reply))
 
+    def test_completions_up_to_date_handles_unset_completion_error(self) -> None:
+        from types import SimpleNamespace
+        from pomodorough.ui_controller import ApplicationController
+
+        class ColdWindow(ApplicationController):
+            def __init__(self) -> None:
+                pass
+
+        window = ColdWindow()
+        batch = SimpleNamespace(changes=[], incarnation="inc-1")
+        self.assertFalse(window._completions_up_to_date(batch, revision=5))
+        window._synced_completion_key = ("inc-1", 5)
+        self.assertTrue(window._completions_up_to_date(batch, revision=5))
+        window._completion_error = "Retry"
+        self.assertFalse(window._completions_up_to_date(batch, revision=5))
+
 
 if __name__ == "__main__":
     unittest.main()
