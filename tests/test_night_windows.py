@@ -95,15 +95,16 @@ def _break_running(window: MainWindow) -> None:
 
 
 def _back_to_it(window: MainWindow) -> None:
-    window._focus_board_task(_task(window, "Write the report"))
+    window.store.set_selected_task_id(_task(window, "Write the report"))
+    window._load_state()
     _end_break(window)
     _land_night(window)
-    assert not window.timer_screen.back_to_it.isHidden()
+    assert not window.today_screen.back_to_it.isHidden()
 
 
 def _answered(window: MainWindow) -> None:
     _back_to_it(window)
-    window.timer_screen.back_to_it.continue_button.click()
+    window.today_screen.back_to_it.continue_button.click()
     _land_night(window)
     assert window._night_key() is None
 
@@ -127,8 +128,7 @@ def _message_box(window: MainWindow) -> QWidget:
 DIALOGS: dict[str, Callable[[MainWindow], QWidget]] = {
     "device settings": lambda window: window.desktop_settings,
     "floating timer": lambda window: window._mini,
-    "timer task dialog": lambda window: window.timer_screen.task_dialog,
-    "history timetable": lambda window: window.arrivals_screen.timetable,
+    "typed start dialog": lambda window: window.typed_start_dialog,
     "message box": _message_box,
 }
 
@@ -157,7 +157,7 @@ def test_menus_keep_four_and_a_half_to_one(app: QApplication, tmp_path, state: s
         # The tray menu is a QMenu of the window; the task menu is one of a page.
         window_menu = QMenu(window)
         window_menu.addAction("Show Pomodorough")
-        page_menu = QMenu(window.timer_screen)
+        page_menu = QMenu(window.today_screen)
         page_menu.addAction("Rename")
         for menu in (window.navigation.destination_menu, window_menu, page_menu):
             menu.popup(QPoint(0, 0))
@@ -168,19 +168,21 @@ def test_menus_keep_four_and_a_half_to_one(app: QApplication, tmp_path, state: s
 
 
 @pytest.mark.parametrize("state", STATES)
-def test_task_picker_popup_keeps_four_and_a_half_to_one(
+def test_typed_start_matches_keep_four_and_a_half_to_one(
     app: QApplication, tmp_path, state: str
 ) -> None:
     del app
     with _window(tmp_path) as window:
         _task(window, "Read the notes")
+        _task(window, "Read the mail")
         STATES[state](window)
-        picker = window.timer_screen.task_combo
-        picker.showPopup()
+        dialog = window.typed_start_dialog
+        dialog.field.set_text("Read")
+        dialog.show()
         try:
-            assert _unreadable_list(picker.view()) == []
+            assert _unreadable_list(dialog.field.matches_list) == []
         finally:
-            picker.hidePopup()
+            dialog.hide()
 
 
 @pytest.mark.parametrize("state", STATES)
@@ -189,7 +191,7 @@ def test_tooltips_keep_four_and_a_half_to_one(app: QApplication, tmp_path, state
     with _window(tmp_path) as window:
         STATES[state](window)
         window.show()
-        button = window.timer_screen.primary_button
+        button = window.today_screen.primary_button
         QToolTip.showText(button.mapToGlobal(QPoint(0, 0)), "Start focus", button)
         tips = [w for w in QApplication.topLevelWidgets()
                 if w.inherits("QTipLabel") and w.isVisible()]

@@ -170,7 +170,7 @@ class D71SpaceShortcutTests(unittest.TestCase):
         self.window.primary_button.setFocus()
         QApplication.processEvents()
         self.assertTrue(self.window._focused_widget_consumes_space())
-        self.window.task_input.setFocus()
+        self.window.typed_start_field.input.setFocus()
         QApplication.processEvents()
         self.assertTrue(self.window._focused_widget_consumes_space())
         self.window.room_name_input.setFocus()
@@ -178,7 +178,7 @@ class D71SpaceShortcutTests(unittest.TestCase):
         self.assertTrue(self.window._focused_widget_consumes_space())
 
     def test_space_shortcut_skips_when_consumed(self) -> None:
-        self.window.task_input.setFocus()
+        self.window.typed_start_field.input.setFocus()
         QApplication.processEvents()
         with patch.object(self.window, "_primary_action") as primary:
             self.window._shortcut_primary_action()
@@ -200,10 +200,10 @@ class D71SpaceShortcutTests(unittest.TestCase):
             primary.assert_called_once()
 
     def test_space_keyclick_respects_focus(self) -> None:
-        self.window.task_input.setFocus()
+        self.window.typed_start_field.input.setFocus()
         QApplication.processEvents()
         with patch.object(self.window, "_primary_action") as primary:
-            QTest.keyClick(self.window.task_input, Qt.Key.Key_Space)
+            QTest.keyClick(self.window.typed_start_field.input, Qt.Key.Key_Space)
             QApplication.processEvents()
             # Focused line edit consumes Space; global shortcut must skip.
             primary.assert_not_called()
@@ -248,7 +248,7 @@ class D75CtrlDigitTests(unittest.TestCase):
         self.temporary.cleanup()
 
     def test_text_input_detection(self) -> None:
-        self.window.task_input.setFocus()
+        self.window.typed_start_field.input.setFocus()
         QApplication.processEvents()
         self.assertTrue(self.window._focused_widget_is_text_input())
         self.window.invite_input.setFocus()
@@ -259,12 +259,12 @@ class D75CtrlDigitTests(unittest.TestCase):
         self.assertFalse(self.window._focused_widget_is_text_input())
 
     def test_ctrl_digit_skipped_in_text_input(self) -> None:
-        self.window.task_input.setFocus()
+        self.window.typed_start_field.input.setFocus()
         QApplication.processEvents()
         emitted: list[int] = []
         self.window.navigation.screen_requested.connect(emitted.append)
         try:
-            self.window._shortcut_show_screen(2)
+            self.window._shortcut_show_screen(1)
             self.assertEqual(emitted, [])
         finally:
             self.window.navigation.screen_requested.disconnect(emitted.append)
@@ -273,19 +273,19 @@ class D75CtrlDigitTests(unittest.TestCase):
         emitted.clear()
         self.window.navigation.screen_requested.connect(emitted.append)
         try:
-            self.window._shortcut_show_screen(2)
-            self.assertEqual(emitted, [2])
+            self.window._shortcut_show_screen(1)
+            self.assertEqual(emitted, [1])
         finally:
             self.window.navigation.screen_requested.disconnect(emitted.append)
 
     def test_ctrl_digit_keyclick_in_input_skips_nav(self) -> None:
-        self.window.task_input.setFocus()
+        self.window.typed_start_field.input.setFocus()
         QApplication.processEvents()
         emitted: list[int] = []
         self.window.navigation.screen_requested.connect(emitted.append)
         try:
             QTest.keyClick(
-                self.window.task_input,
+                self.window.typed_start_field.input,
                 Qt.Key.Key_2,
                 Qt.KeyboardModifier.ControlModifier,
             )
@@ -325,11 +325,10 @@ class D72NetworkFocusTests(unittest.TestCase):
         self.store.close()
         self.temporary.cleanup()
 
-    def test_all_four_screens_set_focus(self) -> None:
+    def test_all_screens_set_focus(self) -> None:
         expected = [
             self.window.primary_button,
-            self.window.task_input,
-            self.window.history_list,
+            self.window.mountains_screen,
             self.window.replication_mode_combo,
         ]
         for index, target in enumerate(expected):
@@ -456,58 +455,25 @@ class D76SettingsClippingTests(unittest.TestCase):
     def test_settings_scroll_wraps_panel(self) -> None:
         from PySide6.QtWidgets import QScrollArea
 
-        scroll = self.window.settings_scroll
+        scroll = self.window.settings_screen
         self.assertIsInstance(scroll, QScrollArea)
         self.assertTrue(scroll.widgetResizable())
-        self.assertIs(scroll.widget(), self.window.right_panel)
-        self.assertFalse(scroll.isVisible())
-        self.window.timer_screen.set_settings_visible(True)
-        QApplication.processEvents()
-        self.assertTrue(scroll.isVisible())
-        self.assertTrue(self.window.right_panel.isVisible())
-
-    def test_settings_visible_bumps_min_width(self) -> None:
-        base = 600
+        self.assertEqual(self.window.page_stack.currentIndex(), 0)
         self.window._settings_toggled(True)
         QApplication.processEvents()
-        hint = self.window._settings_content_width_hint()
-        available = self.window._available_screen_width()
-        expected_visible = self.window._settings_minimum_width(True)
-        if available > 0:
-            self.assertEqual(expected_visible, min(max(base, hint), available))
-        else:
-            self.assertEqual(expected_visible, max(base, hint))
-        self.assertEqual(self.window.minimumWidth(), expected_visible)
-        self.assertGreaterEqual(self.window.minimumWidth(), base)
-        if available > 0:
-            self.assertLessEqual(self.window.minimumWidth(), available)
-        self.assertTrue(self.window.settings_scroll.isVisible())
+        self.assertEqual(self.window.page_stack.currentIndex(), 2)
+        self.assertTrue(scroll.isVisible())
         self.window._settings_toggled(False)
         QApplication.processEvents()
-        self.assertEqual(self.window.minimumWidth(), base)
-        self.assertEqual(self.window._settings_minimum_width(False), base)
-        self.assertFalse(self.window.settings_scroll.isVisible())
-
-    def test_settings_minimum_width_caps_to_available_geometry(self) -> None:
-        with patch.object(self.window, "_settings_content_width_hint", return_value=2000):
-            with patch.object(self.window, "_available_screen_width", return_value=700):
-                self.assertEqual(self.window._settings_minimum_width(True), 700)
-            with patch.object(self.window, "_available_screen_width", return_value=0):
-                self.assertEqual(self.window._settings_minimum_width(True), 2000)
-        self.assertEqual(self.window._settings_minimum_width(False), 600)
+        self.assertEqual(self.window.page_stack.currentIndex(), 0)
 
     def test_settings_content_does_not_clip(self) -> None:
-        self.window.timer_screen.set_settings_visible(True)
+        self.window._settings_toggled(True)
         QApplication.processEvents()
-        scroll = self.window.settings_scroll
-        panel_hint = self.window.right_panel.sizeHint()
+        scroll = self.window.settings_screen
+        panel_hint = scroll.widget().sizeHint()
         scroll_hint = scroll.viewport().size()
-        # Scrollable wrapper means short heights scroll instead of
-        # clipping panel contents out of the layout.
         self.assertTrue(scroll.widgetResizable())
-        self.assertGreaterEqual(
-            scroll.minimumWidth(), self.window.right_panel.minimumWidth()
-        )
         self.assertGreater(panel_hint.height(), 0)
         self.assertGreater(scroll_hint.width(), 0)
 

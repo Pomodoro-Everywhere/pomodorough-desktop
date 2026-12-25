@@ -676,6 +676,38 @@ class LocalTimer:
             return "deleted", self.strings.text("task.deleted")
         return "unassigned", self.strings.text("task.unassigned")
 
+    def day_overview(
+        self,
+        *,
+        done_ids: set[str] | frozenset[str] = frozenset(),
+        now_ms: int | None = None,
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Today's day order for CLI/TUI: finished (oldest first), today, later."""
+        plan = self.store.day_plan(self.tasks, done_ids)
+        by_id = {str(t["id"]): str(t["title"]) for t in self.tasks if t.get("id")}
+        today_rows = [
+            {
+                "taskId": row["taskId"],
+                "title": by_id[row["taskId"]],
+                "estimate": row.get("estimate"),
+                "carried": bool(row.get("carried", False)),
+            }
+            for row in plan.today
+            if row["taskId"] in by_id
+        ]
+        later_rows = [
+            {
+                "taskId": row["taskId"],
+                "title": by_id[row["taskId"]],
+                "estimate": row.get("estimate"),
+                "day": row.get("day"),
+            }
+            for row in plan.later
+            if row["taskId"] in by_id
+        ]
+        finished = list(reversed(self.retained_history(20, now_ms=now_ms)))
+        return {"finished": finished, "today": today_rows, "later": later_rows}
+
     def retained_history(
         self, limit: int | None = None, *, now_ms: int | None = None
     ) -> list[dict[str, Any]]:

@@ -171,12 +171,16 @@ def test_mainwindow_1x_metrics_wrap_scroll(app, tmp_path):
             assert _window_overlaps(window, screen) == []
             assert not screen.replication_mode_combo.visibleRegion().isEmpty()
             _assert_focus_reaches(app, screen)
+            window.settings_screen.verticalScrollBar().setValue(
+                window.settings_screen.verticalScrollBar().maximum()
+            )
             screen._scroll.verticalScrollBar().setValue(
                 screen._scroll.verticalScrollBar().maximum()
             )
             _process(app)
             # Account & Privacy is the page's last row; details sit above it.
             assert not screen.delete_account_button.visibleRegion().isEmpty()
+            window.settings_screen.ensureWidgetVisible(screen.network_details)
             screen._scroll.ensureWidgetVisible(screen.network_details)
             _process(app)
             assert not screen.network_details.visibleRegion().isEmpty()
@@ -216,12 +220,16 @@ def test_mainwindow_2x_grows_and_scrolls(app, tmp_path):
             assert _window_overlaps(window, screen) == []
             assert screen._scroll.verticalScrollBar().maximum() > 0
             _assert_focus_reaches(app, screen)
+            window.settings_screen.verticalScrollBar().setValue(
+                window.settings_screen.verticalScrollBar().maximum()
+            )
             screen._scroll.verticalScrollBar().setValue(
                 screen._scroll.verticalScrollBar().maximum()
             )
             _process(app)
             # Account & Privacy is the page's last row; details sit above it.
             assert not screen.delete_account_button.visibleRegion().isEmpty()
+            window.settings_screen.ensureWidgetVisible(screen.network_details)
             screen._scroll.ensureWidgetVisible(screen.network_details)
             _process(app)
             assert not screen.network_details.visibleRegion().isEmpty()

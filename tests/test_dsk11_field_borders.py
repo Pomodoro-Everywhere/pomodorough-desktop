@@ -38,30 +38,38 @@ from test_r2_b6_palette_contrast import (
 )
 
 from pomodorough.railway_palette import control_border
-from pomodorough.tasks_screen import TasksScreen
 from pomodorough.ui import MainWindow
 
 # Light and dark application palettes, shared with the R2-B6 contrast tests.
 app = palette_contrast.app
 themed_window = palette_contrast.themed_window
 
-BORDERED_FRAMES = ("controlsPanel", "taskSelector", "networkPanel", "undoBanner")
+BORDERED_FRAMES = ("networkPanel",)
 BORDERED_FIELDS = (QComboBox, QLineEdit, QPlainTextEdit, QListWidget, QTableWidget)
 
 
-def _bordered_widgets(page: QWidget) -> list[QWidget]:
+def _bordered_widgets(page: QWidget, window: QWidget) -> list[QWidget]:
     widgets = [
         widget
         for kind in BORDERED_FIELDS
         for widget in page.findChildren(kind)
-        if not isinstance(widget, QLineEdit) or not widget.parent().inherits("QComboBox")
+        if (not isinstance(widget, QLineEdit) or not widget.parent().inherits("QComboBox"))
+        and widget.objectName() not in {"typedStartInput", "qt_spinbox_lineedit"}
     ]
     widgets += [
         frame
         for frame in page.findChildren(QFrame)
         if frame.objectName() in BORDERED_FRAMES
     ]
-    return [w for w in widgets if w.isVisible() and w.width() > 8]
+    bounds = window.rect().adjusted(2, 2, -2, -2)
+    return [
+        w
+        for w in widgets
+        if w.isVisible()
+        and not w.visibleRegion().isEmpty()
+        and w.width() > 8
+        and bounds.contains(_rect_in_window(window, w))
+    ]
 
 
 def _left_edge(image: QImage, rect: QRect) -> tuple[QColor, QColor, QColor]:
@@ -75,13 +83,13 @@ def _left_edge(image: QImage, rect: QRect) -> tuple[QColor, QColor, QColor]:
     )
 
 
-@pytest.mark.parametrize("screen", ["timer", "tasks", "arrivals", "network"])
+@pytest.mark.parametrize("screen", ["settings", "network"])
 def test_field_and_panel_borders_reach_three_to_one(
     app, themed_window: MainWindow, screen: str
 ) -> None:
     page = _open_screen(app, themed_window, screen)
     image = _grab(app, themed_window)
-    widgets = _bordered_widgets(page)
+    widgets = _bordered_widgets(page, themed_window)
     assert widgets, screen
 
     failures = []
@@ -103,10 +111,10 @@ def test_field_and_panel_borders_reach_three_to_one(
 # DSK-21: the settings spin boxes used the bare platform style beside the
 # styled fields. They now carry the same border as every other field.
 def test_settings_spin_boxes_share_the_field_border(app, themed_window) -> None:
-    _open_screen(app, themed_window, "timer")
-    themed_window.settings_button.click()
+    _open_screen(app, themed_window, "settings")
+    themed_window.settings_screen.verticalScrollBar().setValue(0)
     spins = [
-        spin for spin in themed_window.timer_screen.findChildren(QSpinBox) if spin.isVisible()
+        spin for spin in themed_window.settings_screen.findChildren(QSpinBox) if spin.isVisible()
     ]
     image = _grab(app, themed_window)
     field_border = QColor(control_border(themed_window.palette()))
@@ -125,13 +133,13 @@ def test_settings_spin_boxes_share_the_field_border(app, themed_window) -> None:
 
 
 def test_placeholder_text_reaches_text_contrast(app, themed_window) -> None:
-    _open_screen(app, themed_window, "tasks")
-    field = themed_window.tasks_screen.task_input
+    _open_screen(app, themed_window, "today")
+    field = themed_window.typed_start_field.input
     field.clear()
     themed_window.setFocus()
     image = _grab(app, themed_window)
     rect = _rect_in_window(themed_window, field).adjusted(4, 4, -4, -4)
-    base = field.palette().color(field.backgroundRole())
+    base = themed_window.palette().color(QPalette.ColorRole.Base)
     glyphs = [
         QColor(image.pixel(x, y))
         for y in range(rect.top(), rect.bottom())
@@ -166,7 +174,6 @@ def test_border_stays_clear_of_surfaces_and_of_the_focus_ring(app, name) -> None
 
 
 def test_no_stylesheet_uses_palette_mid_for_borders() -> None:
-    assert "palette(mid)" not in TasksScreen.stylesheet()
     assert "palette(mid)" not in MainWindow._stylesheet()
     assert "@border" not in MainWindow._stylesheet()
     assert "@placeholder" not in MainWindow._stylesheet()

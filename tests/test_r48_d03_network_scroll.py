@@ -172,6 +172,9 @@ def test_default_640x360_has_scroll_and_no_overlap(app, tmp_path):
         assert _content_overlaps(screen) == []
         assert _window_overlaps(window, screen) == []
         assert not screen.replication_mode_combo.visibleRegion().isEmpty()
+        window.settings_screen.verticalScrollBar().setValue(
+            window.settings_screen.verticalScrollBar().maximum()
+        )
         screen._scroll.verticalScrollBar().setValue(screen._scroll.verticalScrollBar().maximum())
         _process(app)
         assert not screen.network_details.visibleRegion().isEmpty()

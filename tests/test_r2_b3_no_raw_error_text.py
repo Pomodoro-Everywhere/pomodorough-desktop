@@ -34,7 +34,7 @@ from pomodorough.secure_store import (
 )
 from pomodorough.shared_core import SharedCoreLoadError, SharedCoreOperationError
 from test_d41_storage_failure_capture import ReplicationHarness
-from test_r52_d06_task_header_wrap import _process, _tasks_window
+from window_test_helpers import _process, _tasks_window
 from test_ui import MemorySecretStore
 
 SOURCE = Path(pomodorough.__file__).parent

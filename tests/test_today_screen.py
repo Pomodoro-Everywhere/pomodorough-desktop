@@ -1,0 +1,185 @@
+from __future__ import annotations
+
+import io
+import tempfile
+import unittest
+from pathlib import Path
+
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import QKeyEvent
+from PySide6.QtWidgets import QApplication
+
+from pomodorough.cli import main as cli_main
+from pomodorough.core import task_from_title
+from pomodorough.screen_navigation import DESTINATIONS, resolve_route
+from pomodorough.storage import Store
+from pomodorough.tui import build_lines
+from test_real_breaks import _window
+
+
+def _app() -> QApplication:
+    return QApplication.instance() or QApplication([])
+
+
+def _upsert(store: Store, title: str) -> dict[str, str]:
+    task = task_from_title(title)
+    store.queue_task_operation("upsert", task)
+    return task
+
+
+class TodayScreenTests(unittest.TestCase):
+    def test_navigation_has_today_mountains_and_settings_and_maps_legacy_routes(self) -> None:
+        self.assertEqual(DESTINATIONS, ("today", "mountains"))
+        self.assertEqual(resolve_route("timer"), (0, False))
+        self.assertEqual(resolve_route("tasks"), (0, False))
+        self.assertEqual(resolve_route("history"), (1, False))
+        self.assertEqual(resolve_route("arrivals"), (1, False))
+        self.assertEqual(resolve_route("network"), (2, True))
+        self.assertEqual(resolve_route(3), (2, True))
+
+    def test_first_planned_task_is_visible_above_the_fold_at_390x844(self) -> None:
+        app = _app()
+        with tempfile.TemporaryDirectory() as tmp:
+            with _window(Path(tmp)) as window:
+                taxes = _upsert(window.store, "Taxes 2026")
+                landlord = _upsert(window.store, "Reply to landlord")
+                window._load_state()
+                window.store.apply_day_plan_action(
+                    {"type": "plan", "taskId": taxes["id"], "position": "first", "anchorTaskId": None},
+                    tasks=window.tasks,
+                )
+                window.store.apply_day_plan_action(
+                    {"type": "plan", "taskId": landlord["id"], "position": "last", "anchorTaskId": None},
+                    tasks=window.tasks,
+                )
+                window.resize(390, 844)
+                window.show()
+                window._render()
+                app.processEvents()
+
+                first_row = window.today_screen.first_today_row()
+                assert first_row is not None
+                top_left = first_row.mapTo(window, QPoint(0, 0))
+                row_bottom = top_left.y() + first_row.height()
+                self.assertGreater(first_row.height(), 0)
+                self.assertLessEqual(
+                    row_bottom,
+                    844,
+                    f"First planned task bottom ({row_bottom}) exceeded 844px fold",
+                )
+                # Dial is also visible on screen.
+                dial_top = window.clock.mapTo(window, QPoint(0, 0)).y()
+                self.assertGreaterEqual(dial_top, 0)
+                self.assertLess(dial_top + window.clock.height(), top_left.y())
+
+    def test_row_rest_vs_focus_actions_and_keyboard_reorder(self) -> None:
+        app = _app()
+        with tempfile.TemporaryDirectory() as tmp:
+            with _window(Path(tmp)) as window:
+                a = _upsert(window.store, "First task")
+                b = _upsert(window.store, "Second task")
+                window._load_state()
+                window.store.apply_day_plan_action(
+                    {"type": "plan", "taskId": a["id"], "position": "first", "anchorTaskId": None},
+                    tasks=window.tasks,
+                )
+                window.store.apply_day_plan_action(
+                    {"type": "plan", "taskId": b["id"], "position": "last", "anchorTaskId": None},
+                    tasks=window.tasks,
+                )
+                window.store.apply_day_plan_action(
+                    {"type": "estimate", "taskId": a["id"], "estimate": 3},
+                    tasks=window.tasks,
+                )
+                window.resize(1080, 760)
+                window.show()
+                window._render()
+                app.processEvents()
+
+                row_a = window.today_screen.row_for_task(a["id"])
+                assert row_a is not None
+                # At rest: actions hidden, marks visible
+                self.assertFalse(row_a.start_button.isVisible())
+                self.assertFalse(row_a.plan_button.isVisible())
+                self.assertTrue(row_a.marks.isVisible())
+
+                # Selection reveals actions and hides marks
+                row_a.set_selected(True)
+                self.assertTrue(row_a.start_button.isVisible())
+                self.assertTrue(row_a.plan_button.isVisible())
+                self.assertTrue(row_a.done_button.isVisible())
+                self.assertTrue(row_a.more_button.isVisible())
+                self.assertFalse(row_a.marks.isVisible())
+
+                # Keyboard Alt+Down moves First task below Second task via Core
+                row_a.keyPressEvent(
+                    QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Down, Qt.KeyboardModifier.AltModifier)
+                )
+                plan = window.store.day_plan(window.tasks)
+                self.assertEqual([r["taskId"] for r in plan.today], [b["id"], a["id"]])
+
+                # Keyboard T moves it to Later
+                row_a_after = window.today_screen.row_for_task(a["id"])
+                assert row_a_after is not None
+                row_a_after.keyPressEvent(
+                    QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_T, Qt.KeyboardModifier.NoModifier)
+                )
+                plan_after = window.store.day_plan(window.tasks)
+                self.assertEqual([r["taskId"] for r in plan_after.today], [b["id"]])
+                self.assertEqual([r["taskId"] for r in plan_after.later], [a["id"]])
+
+    def test_cli_and_tui_order_is_finished_now_today_later(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / "store.db")
+            try:
+                planned = _upsert(store, "Taxes")
+                later = _upsert(store, "Fix bike")
+                tasks = [planned, later]
+                store.apply_day_plan_action(
+                    {"type": "plan", "taskId": planned["id"], "position": "first", "anchorTaskId": None},
+                    tasks=tasks,
+                )
+                stdout = io.StringIO()
+                stderr = io.StringIO()
+                code = cli_main(("status",), store=store, stdout=stdout, stderr=stderr)
+                self.assertEqual((code, stderr.getvalue()), (0, ""))
+                text = stdout.getvalue()
+                idx_now = text.index("Focus")
+                idx_today = text.index("Today")
+                idx_later = text.index("Later")
+                self.assertLess(idx_now, idx_today)
+                self.assertLess(idx_today, idx_later)
+
+                tui_lines = "\n".join(
+                    build_lines(
+                        {
+                            "phase": "focus",
+                            "status": "idle",
+                            "remaining": "25:00",
+                            "progress": 0.0,
+                            "taskTitle": "",
+                            "historyResolutionPending": False,
+                        },
+                        [
+                            {
+                                "phase": "focus",
+                                "status": "completed",
+                                "taskTitle": "Inbox",
+                                "plannedDurationMs": 1_500_000,
+                                "elapsedMs": 1_500_000,
+                            }
+                        ],
+                        80,
+                        today_tasks=[{"title": "Taxes"}],
+                        later_tasks=[{"title": "Fix bike"}],
+                    )
+                )
+                self.assertLess(tui_lines.index("Inbox"), tui_lines.index("25:00"))
+                self.assertLess(tui_lines.index("25:00"), tui_lines.index("Taxes"))
+                self.assertLess(tui_lines.index("Taxes"), tui_lines.index("Fix bike"))
+            finally:
+                store.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

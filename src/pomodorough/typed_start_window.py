@@ -25,12 +25,10 @@ class TypedStartWindowMixin:
 
     def _build_typed_start(self: Any) -> None:
         self.typed_start_field = TypedStartField(
-            self.strings, self._parse_typed_start, self.timer_screen
+            self.strings, self._parse_typed_start, self.today_screen
         )
         self.typed_start_field.submitted.connect(self._submit_inline_typed_start)
-        controls_layout = self.timer_screen.controls_panel.layout()
-        if controls_layout is not None:
-            controls_layout.addWidget(self.typed_start_field)
+        self.today_screen.typed_start_slot.addWidget(self.typed_start_field)
         self.typed_start_dialog = TypedStartDialog(
             self.strings, self._parse_typed_start, self._execute_typed_start, self
         )
@@ -45,8 +43,7 @@ class TypedStartWindowMixin:
             self.typed_start_field.clear_input()
 
     def _typed_start_done_ids(self: Any) -> set[str]:
-        tasks_screen = getattr(self, "tasks_screen", None)
-        completions = getattr(tasks_screen, "completions", None)
+        completions = getattr(self, "completions", None)
         if completions is not None:
             return set(completions.done)
         return set()
@@ -132,8 +129,7 @@ class TypedStartWindowMixin:
                 "upsert", {"id": task_id, "title": str(task["title"])}
             )
         if task_id.lower() in self._typed_start_done_ids():
-            self.tasks_screen.completions.toggle(task_id)
-            self.tasks_screen.refresh_completions()
+            self.completions.toggle(task_id)
         return task_id
 
     def _plan_typed_task(self: Any, task_id: str, position: str) -> None:

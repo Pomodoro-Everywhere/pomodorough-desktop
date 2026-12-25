@@ -75,14 +75,13 @@ class TypedStartWindowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with _window(Path(tmp)) as window:
                 garden = _add_task(window.store, "Garden")
-                window.tasks_screen.completions.toggle(garden["id"])
-                window.tasks_screen.refresh_completions()
+                window.completions.toggle(garden["id"])
                 window._load_state()
                 window._render()
-                self.assertIn(garden["id"].lower(), window.tasks_screen.completions.done)
+                self.assertIn(garden["id"].lower(), window.completions.done)
 
                 self.assertTrue(window._execute_typed_start("flow garden"))
-                self.assertNotIn(garden["id"].lower(), window.tasks_screen.completions.done)
+                self.assertNotIn(garden["id"].lower(), window.completions.done)
                 timer = window._current_timer()
                 self.assertEqual(timer["status"], "running")
                 self.assertTrue(timer.get("openEnded"))

@@ -78,7 +78,7 @@ class TimerInteractionPorts:
     notice: Callable[[str], None]
     task_input_text: Callable[[], str]
     clear_task_input: Callable[[], None]
-    task_item_data: Callable[[int], Any]
+    task_item_data: Callable[[Any], Any]
     invalidate_task_selector: Callable[[], None]
     render_task_selector: Callable[[dict[str, Any], bool], None]
     refresh_duration_spins: Callable[[dict[str, Any]], None]
@@ -532,7 +532,7 @@ class TimerInteractionController:
         context.settings["selectedPhase"] = phase
         return done(Render())
 
-    def task_selection_changed(self, index: int) -> ControllerOutcome[None]:
+    def task_selection_changed(self, index: Any) -> ControllerOutcome[None]:
         if self._ports.mutation_blocked():
             self._ports.invalidate_task_selector()
             timer = self._current_timer_value()

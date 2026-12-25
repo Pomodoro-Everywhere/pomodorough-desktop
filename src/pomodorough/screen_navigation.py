@@ -21,7 +21,30 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-DESTINATIONS = ("timer", "tasks", "arrivals", "network")
+DESTINATIONS = ("today", "mountains")
+
+LEGACY_ROUTES: dict[str | int, tuple[int, bool]] = {
+    "today": (0, False),
+    "timer": (0, False),
+    "tasks": (0, False),
+    "mountains": (1, False),
+    "history": (1, False),
+    "arrivals": (1, False),
+    "settings": (2, False),
+    "network": (2, True),
+    "sync": (2, True),
+    "account": (2, True),
+    0: (0, False),
+    1: (1, False),
+    2: (2, False),
+    3: (2, True),
+}
+
+
+def resolve_route(route: str | int) -> tuple[int, bool]:
+    """Map current or legacy routes (timer/tasks/history/network) to (page_index, focus_sync)."""
+    key: str | int = route.strip().lower() if isinstance(route, str) else route
+    return LEGACY_ROUTES.get(key, (0, False))
 
 
 class ScreenNavigation(QWidget):
@@ -87,6 +110,17 @@ class ScreenNavigation(QWidget):
 
     def select(self, index: int) -> None:
         """Mark a screen as current without requesting navigation to it."""
+        if not 0 <= index < len(self.buttons):
+            self._selecting = True
+            try:
+                self.group.setExclusive(False)
+                for button in self.buttons:
+                    button.setChecked(False)
+                self.group.setExclusive(True)
+            finally:
+                self._selecting = False
+            self._current = 0
+            return
         self._selecting = True
         try:
             self.buttons[index].setChecked(True)

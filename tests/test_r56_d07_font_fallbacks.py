@@ -23,7 +23,6 @@ from pomodorough import font_families, timer_readout_face
 from pomodorough.font_families import font_families_for
 from pomodorough.network_screen import NetworkScreen
 from pomodorough.timer_readout_face import ReadoutFace, ReadoutState
-from pomodorough.timer_screen import TimerScreen
 from pomodorough.ui_views import MainWindowViewMixin
 
 
@@ -118,7 +117,6 @@ def test_stylesheets_set_the_brand_stack_and_no_monospace_stack(
 ) -> None:
     sheets = (
         MainWindowViewMixin._stylesheet(),
-        TimerScreen.stylesheet(),
         NetworkScreen.stylesheet(),
     )
     for sheet in sheets:

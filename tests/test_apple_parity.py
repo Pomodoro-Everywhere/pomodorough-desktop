@@ -20,8 +20,9 @@ from pomodorough.timer_interaction_controller import (
     TimerInteractionController,
     TimerInteractionPorts,
 )
-from pomodorough.timer_screen import TimerScreen
+from pomodorough.timer_state import build_timer_render_state
 from pomodorough.timer_view import ClockWidget, ceiling_minutes
+from pomodorough.today_screen import TodayScreen
 
 
 def _timer(status: str, phase: str = "focus") -> dict[str, object]:
@@ -120,12 +121,9 @@ class ClockWidgetTickTests(unittest.TestCase):
 
     def test_render_clock_uses_display_ceiling_minutes(self) -> None:
         strings = Strings("en")
-        screen = TimerScreen(
-            strings,
-            {"durations": {"focus": 25, "short_break": 5, "long_break": 15}},
-        )
+        screen = TodayScreen(strings)
         for planned_ms, expected in ((5 * 60_000, 5), (25 * 60_000, 25)):
-            state = screen.presentation(
+            state = build_timer_render_state(
                 {
                     "status": "idle",
                     "phase": "focus",
@@ -304,39 +302,6 @@ class TaskRetargetTests(unittest.TestCase):
         self.assertEqual(
             [c for c in pending if c.get("type") == "retarget"], []
         )
-
-
-class SingleSelectorTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
-
-    def _screen(self) -> TimerScreen:
-        return TimerScreen(
-            Strings("en"),
-            {"durations": {"focus": 25, "short_break": 5, "long_break": 15}},
-        )
-
-    def test_selector_always_enabled_no_duplicate(self) -> None:
-        screen = self._screen()
-        tasks = [{"id": "task-1", "title": "One"}]
-        known = {"task-1": {"id": "task-1", "title": "One"}}
-        for active, phase in ((True, "focus"), (False, "focus"), (True, "short_break")):
-            screen.invalidate_task_selector()
-            screen.render_task_selector(
-                {"taskId": "task-1", "phase": phase, "status": "running" if active else "idle"},
-                active,
-                selected_phase=phase,
-                settings={"selectedTaskId": "task-1"},
-                tasks=tasks,
-                known_tasks=known,
-                mutations_enabled=True,
-            )
-            with self.subTest(active=active, phase=phase):
-                self.assertTrue(screen.task_combo.isEnabled())
-                self.assertEqual(screen.task_combo.accessibleName(), "Focus task")
-                self.assertEqual(screen.active_task_context.text(), "")
-                self.assertTrue(screen.active_task_context.isHidden())
 
 
 if __name__ == "__main__":

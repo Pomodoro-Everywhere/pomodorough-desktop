@@ -112,15 +112,27 @@ def build_lines(
     *,
     strings: Strings | None = None,
     return_task: str | None = None,
+    today_tasks: list[dict[str, Any]] | None = None,
+    later_tasks: list[dict[str, Any]] | None = None,
 ) -> list[str]:
     strings = strings or Strings()
-    lines = _timer_lines(state, width, strings)
+    lines: list[str] = []
+    # DESIGN §10 order: finished, now, today, later.
+    if history:
+        lines.extend((strings.text("arrivals.title"), *_history_lines(history, width, strings), ""))
+    lines.extend(_timer_lines(state, width, strings))
     lines.extend(_break_lines(state, strings, return_task))
     lines.extend(_sync_attention_lines(state, strings))
     if message:
         lines.extend(("", message))
-    lines.extend(("", strings.text("arrivals.title")))
-    lines.extend(_history_lines(history, width, strings))
+    if today_tasks:
+        lines.extend(("", strings.text("today.section_today")))
+        lines.extend(f"  {row['title']}" for row in today_tasks)
+    if later_tasks:
+        lines.extend(("", strings.text("today.section_later")))
+        lines.extend(f"  {row['title']}" for row in later_tasks)
+    if not history and not today_tasks and not later_tasks:
+        lines.extend(("", strings.text("arrivals.title"), *_history_lines([], width, strings)))
     return lines
 
 
@@ -262,6 +274,8 @@ def _draw(
     height, width = screen.getmaxyx()
     state = timer.state(auto_finish=True)
     retained = timer.retained_history(5)
+    raw_overview = timer.day_overview() if hasattr(timer, "day_overview") else None
+    overview = raw_overview if isinstance(raw_overview, dict) else {}
     screen.erase()
     if height < 12 or width < 40:
         screen.addnstr(
@@ -269,7 +283,15 @@ def _draw(
         )
     else:
         ordered = _screen_lines(
-            state, retained, height, width, message, strings, _return_task_title(timer)
+            state,
+            retained,
+            height,
+            width,
+            message,
+            strings,
+            _return_task_title(timer),
+            today_tasks=overview.get("today"),
+            later_tasks=overview.get("later"),
         )
         for row, line in enumerate(ordered):
             attribute = curses.A_BOLD if row in (0, 3, 4) else curses.A_NORMAL
@@ -291,10 +313,12 @@ def _screen_lines(
     state: dict[str, Any], history: list[dict[str, Any]],
     height: int, width: int, message: str, strings: Strings,
     return_task: str | None = None,
+    *,
+    today_tasks: list[dict[str, Any]] | None = None,
+    later_tasks: list[dict[str, Any]] | None = None,
 ) -> list[str]:
     primary = strings.text("tui.keys_primary")
     secondary = strings.text("tui.keys_secondary")
-    # The quit key lives in the reserved tail, so the legend leaves it out.
     legend = (primary, secondary, strings.text("tui.keys_quit"))
     core = [
         line for line in _timer_lines(state, width, strings)
@@ -302,16 +326,31 @@ def _screen_lines(
     ]
     core += [line for line in _break_lines(state, strings, return_task) if line]
     core_wrapped = [row for line in core for row in _wrap_line(line, width)]
-    # Keep one row per timer field, but a long task cannot consume feedback space.
     reserved = _reserved_lines(message, max(0, height - len(core)), width, strings)
     content_rows = height - len(reserved)
     ordered = core_wrapped[:content_rows] + reserved
     optional = _sync_attention_lines(state, strings)
     optional += _legend_lines(width, strings)
-    optional += [strings.text("arrivals.title")]
-    optional += _history_lines(history, width, strings)
+    optional += _tui_day_sections(history, today_tasks, later_tasks, width, strings)
     optional_wrapped = [row for line in optional for row in _wrap_line(line, width)]
     return ordered + optional_wrapped[:height - len(ordered)]
+
+
+def _tui_day_sections(
+    history: list[dict[str, Any]],
+    today_tasks: list[dict[str, Any]] | None,
+    later_tasks: list[dict[str, Any]] | None,
+    width: int,
+    strings: Strings,
+) -> list[str]:
+    lines = [strings.text("arrivals.title"), *_history_lines(history, width, strings)]
+    if isinstance(today_tasks, list) and today_tasks:
+        lines.append(strings.text("today.section_today"))
+        lines.extend(f"  {row['title']}" for row in today_tasks)
+    if isinstance(later_tasks, list) and later_tasks:
+        lines.append(strings.text("today.section_later"))
+        lines.extend(f"  {row['title']}" for row in later_tasks)
+    return lines
 
 
 def _legend_lines(width: int, strings: Strings) -> list[str]:

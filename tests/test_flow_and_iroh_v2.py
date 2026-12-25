@@ -15,7 +15,6 @@ from pomodorough.core import (
     format_flow_overtime,
     in_flow_overtime,
 )
-from pomodorough.history_timetable import Session
 from pomodorough.iroh_protocol import (
     ALPN,
     INVITE_PREFIX,
@@ -31,9 +30,9 @@ from pomodorough.iroh_protocol import (
 from pomodorough.localization import Strings
 from pomodorough.storage import Store, utc_timestamp
 from pomodorough.terminal import LocalTimer
-from pomodorough.timer_screen import TimerScreen
+from pomodorough.timer_state import TimerRenderState, build_timer_render_state
+from pomodorough.today_screen import TodayScreen
 from pomodorough.tui import build_lines
-from pomodorough.ui_views import TimerRenderState
 from test_real_breaks import _window
 
 
@@ -129,7 +128,6 @@ class FlowModeAndBreakLengthTests(unittest.TestCase):
         self.assertEqual(brk_start["plannedDurationMs"], 600_000)
 
     def test_start_estimated_row_omits_fabricated_start_time(self) -> None:
-        strings = Strings()
         row = {
             "id": "hist-1",
             "timerId": "timer-1",
@@ -141,10 +139,9 @@ class FlowModeAndBreakLengthTests(unittest.TestCase):
             "endedAt": "2026-12-23T09:25:00Z",
             "startEstimated": True,
         }
-        session = Session.retained([row])[0]
-        description = session.description(strings, {})
-        self.assertIn("Ended", description)
-        self.assertNotIn("–", description)
+        shown_estimated = TodayScreen._finished_time(row)
+        only_ended = TodayScreen._finished_time({k: v for k, v in row.items() if k not in {"startedAt", "startEstimated"}})
+        self.assertEqual(shown_estimated, only_ended)
 
     def test_flow_helpers_and_presentation_use_dusk_and_finish_primary(self) -> None:
         ensure_application()
@@ -163,7 +160,7 @@ class FlowModeAndBreakLengthTests(unittest.TestCase):
         self.assertEqual(elapsed, 1_940_000)
         self.assertTrue(in_flow_overtime(timer, elapsed))
         self.assertEqual(format_flow_overtime(elapsed - 1_500_000), "+07:20")
-        state = TimerScreen.presentation(
+        state = build_timer_render_state(
             timer,
             selected_phase="focus",
             settings={"durationsMs": {"focus": 1_500_000, "short_break": 300_000, "long_break": 900_000}},
@@ -173,7 +170,7 @@ class FlowModeAndBreakLengthTests(unittest.TestCase):
         self.assertTrue(state.in_flow)
         self.assertEqual(state.display_phase_id, "dusk")
         self.assertEqual(state.display_time_text, "+07:20")
-        screen = TimerScreen(strings, {"durationsMs": {"focus": 1_500_000, "short_break": 300_000, "long_break": 900_000}})
+        screen = TodayScreen(strings)
         screen.render_clock(state, [], focus_count=0)
         screen.render_controls(state, selected_phase="focus", mutations_enabled=True, sound_active=False)
         self.assertEqual(screen.clock.phase_id, "dusk")

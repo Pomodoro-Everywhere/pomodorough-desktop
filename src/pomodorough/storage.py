@@ -2864,24 +2864,51 @@ class Store:
         renamed_title: str | None = None,
     ) -> dict[str, Any]:
         use_server_clock = now_ms is None
-        now_ms = now_ms if now_ms is not None else int(time.time() * 1000)
+        stamp = now_ms if now_ms is not None else int(time.time() * 1000)
         with self._immediate_transaction():
-            self._ensure_no_pending_resolution()
-            operation = self._create_task_operation(
-                operation_type, normalized, now_ms, use_server_clock)
-            if renamed_title is not None:
-                operation["title"] = renamed_title
-            settings = self._normalize_settings(self.get_meta("settings", {}))
-            self._project_task_operation(operation, settings)
-            self.connection.execute(
-                "INSERT INTO pending_task_operations(id, payload) VALUES (?, ?)",
-                (operation["id"], json.dumps(operation, separators=(",", ":"))),
+            operation = self._queue_task_operation_locked(
+                operation_type,
+                normalized,
+                stamp,
+                use_server_clock,
+                renamed_title=renamed_title,
             )
-            self._mark_never_sent_locked("taskOperations", operation["id"])
-            self._remember_known_task(normalized)
-            self._set_meta("hlc", {"wallMs": operation["hlcWallMs"],
-                                   "counter": operation["hlcCounter"]})
             self._after_local_mutation_locked()
+        return operation
+
+    def _queue_task_operation_locked(
+        self,
+        operation_type: str,
+        normalized: dict[str, str],
+        now_ms: int,
+        use_server_clock: bool,
+        *,
+        renamed_title: str | None = None,
+        select_task: bool = False,
+    ) -> dict[str, Any]:
+        self._ensure_no_pending_resolution()
+        operation = self._create_task_operation(
+            operation_type, normalized, now_ms, use_server_clock
+        )
+        if renamed_title is not None:
+            operation["title"] = renamed_title
+        settings = self._normalize_settings(self.get_meta("settings", {}))
+        self._project_task_operation(operation, settings)
+        self.connection.execute(
+            "INSERT INTO pending_task_operations(id, payload) VALUES (?, ?)",
+            (operation["id"], json.dumps(operation, separators=(",", ":"))),
+        )
+        self._mark_never_sent_locked("taskOperations", operation["id"])
+        self._remember_known_task(normalized)
+        self._set_meta(
+            "hlc",
+            {"wallMs": operation["hlcWallMs"], "counter": operation["hlcCounter"]},
+        )
+        if select_task:
+            self._queue_selected_task_operation(
+                normalized["id"], settings, now_ms, use_server_clock=use_server_clock
+            )
+            self._queue_retarget_for_active_focus_locked(normalized["id"], now_ms)
         return operation
 
     def queue_task_operation_with_selection(

@@ -12,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QApplication, QComboBox, QMessageBox, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
 from pomodorough.core import rebuild_optimistic, task_from_title
 from pomodorough.localization import Strings
@@ -285,28 +285,24 @@ class MainWindowDurationTests(unittest.TestCase):
             self.window.duration_spins["short_break"].accessibleName(),
             "Short break duration in minutes",
         )
-        self.assertEqual(self.window.task_table.accessibleName(), "Task board")
-        self.assertEqual(self.window.history_list.accessibleName(), "Sessions")
         self.assertEqual(
-            self.window.history_list.focusPolicy(), Qt.FocusPolicy.StrongFocus
+            self.window.mountains_screen.focusPolicy(), Qt.FocusPolicy.StrongFocus
         )
         self.assertEqual(
             [button.accessibleName() for button in self.window.screen_buttons],
             [
-                "Show Timer screen",
-                "Show Tasks screen",
-                "Show History screen",
-                "Show Sync screen",
+                "Show Today screen",
+                "Show Mountains screen",
             ],
         )
+        self.assertEqual(self.window.settings_button.accessibleName(), "Settings")
 
     def test_timer_dock_follows_focus_across_pages_and_returns_to_timer(self) -> None:
         window = self.window
         window._show_screen(1, sync=False)
         dock = window.timer_dock
         self.assertTrue(dock.isHidden())
-        window.task_input.setText("Draft")
-        window._add_task()
+        window._add_task("Draft")
         window._start_board_task(window.tasks[0]["id"])
         self.assertTrue(dock.isHidden())
         window._show_screen(1, sync=False)
@@ -324,105 +320,25 @@ class MainWindowDurationTests(unittest.TestCase):
         self.assertEqual(dock.toggle.text(), window.primary_button.text())
         dock.toggle.click()
         self.assertEqual(window.timer["status"], "running")
-        window._show_screen(3, sync=False)
         dock.clock.click()
         self.assertEqual(window.page_stack.currentIndex(), 0)
         self.assertTrue(dock.isHidden())
-        window._show_screen(2, sync=False)
+        window._show_screen(1, sync=False)
         window._issue("finish")
         self.assertTrue(dock.isHidden())
 
     def test_start_from_board_and_control_floating_timer(self) -> None:
-        self.window.task_input.setText("Draft")
-        self.window._add_task()
+        self.window._add_task("Draft")
         task_id = self.window.tasks[0]["id"]
         self.window._start_board_task(task_id)
         self.assertEqual(self.window.timer["taskId"], task_id)
-        self.assertTrue(self.window._immersive)
         self.window._toggle_floating_timer()
         self.assertTrue(self.window._mini.isVisible())
         self.assertEqual(self.window._mini.task.text(), "Draft")
         self.window._mini.primary.click()
         self.assertEqual(self.window.timer["status"], "paused")
-        self.assertFalse(self.window._immersive)
         self.window._mini.finish.click()
         self.assertEqual(self.window.timer["status"], "completed")
-
-    def test_immersive_actions_keep_their_width_when_the_picker_hides(self) -> None:
-        window = self.window
-        window.resize(880, 620)
-        window.show()
-        window.task_input.setText("Draft")
-        window._add_task()
-
-        def widths() -> tuple[int, ...]:
-            for _ in range(5):
-                self.app.processEvents()
-            return tuple(button.width() for button in (
-                window.primary_button, window.finish_button, window.cancel_button
-            ))
-
-        ready = widths()
-        window._start_board_task(window.tasks[0]["id"])
-        running = widths()
-        self.assertTrue(window._immersive)
-        self.assertEqual(running[0], ready[0])
-        self.assertEqual(window.timer_screen.change_task.width(), running[0])
-        window._reveal_task_selector()
-        self.assertEqual(widths(), running)
-        window._issue("pause")
-        self.assertEqual(widths(), running)
-
-    def test_immersive_ticks_do_not_animate_the_digits(self) -> None:
-        from PySide6.QtCore import QAbstractAnimation
-        from PySide6.QtWidgets import QLabel
-
-        self.window.show()
-        self.window._issue("start")
-        self.app.processEvents()
-        clock = self.window.clock
-        self.assertTrue(clock.immersive)
-        clock.set_state("24:59", "Focus", "Running", 0.01)
-        for animation in clock.findChildren(QAbstractAnimation):
-            self.assertEqual(animation.state(), QAbstractAnimation.State.Stopped)
-        self.assertIn("0 of 4", clock.accessibleDescription())
-        for label in self.window.timer_screen.findChildren(QLabel):
-            self.assertNotIn("until long break", label.text())
-
-    def test_immersive_click_rules_and_off_timer_guard(self) -> None:
-        from PySide6.QtCore import QEvent, QPointF, Qt
-        from PySide6.QtGui import QMouseEvent
-
-        self.window._show_screen(2, sync=False)
-        self.window._issue("start")
-        self.assertFalse(self.window._immersive)
-        self.window._show_screen(0, sync=False)
-        self.window._issue("pause")
-        self.window._issue("resume")
-        self.assertTrue(self.window._immersive)
-        self.assertFalse(self.window.settings_button.isChecked())
-        right = QMouseEvent(
-            QEvent.Type.MouseButtonPress,
-            QPointF(10.0, 10.0),
-            QPointF(10.0, 10.0),
-            Qt.MouseButton.RightButton,
-            Qt.MouseButton.RightButton,
-            Qt.KeyboardModifier.NoModifier,
-        )
-        self.window.eventFilter(self.window.clock, right)
-        self.assertTrue(self.window._immersive)
-        self.assertFalse(self.window.settings_button.isChecked())
-        left = QMouseEvent(
-            QEvent.Type.MouseButtonPress,
-            QPointF(10.0, 10.0),
-            QPointF(10.0, 10.0),
-            Qt.MouseButton.LeftButton,
-            Qt.MouseButton.LeftButton,
-            Qt.KeyboardModifier.NoModifier,
-        )
-        self.window.eventFilter(self.window.clock, left)
-        self.assertFalse(self.window._immersive)
-        self.assertFalse(self.window.settings_button.isChecked())
 
     def test_scoped_board_preferences_and_pixel_floating_timer_font(self) -> None:
         from PySide6.QtGui import QFont
@@ -430,13 +346,13 @@ class MainWindowDurationTests(unittest.TestCase):
         from pomodorough.floating_timer import FloatingTimer
 
         self.assertEqual(
-            Path(self.window.tasks_screen._preferences.fileName()).resolve(),
+            Path(self.window._board_prefs.fileName()).resolve(),
             (self.store.path.parent / "task_board.ini").resolve(),
         )
-        self.window.tasks_screen._toggle_done("task-a")
-        self.assertIn("task-a", self.window.tasks_screen._done)
-        self.window.tasks_screen.clear_board_preferences()
-        self.assertEqual(self.window.tasks_screen._done, set())
+        self.window.completions.toggle("task-a")
+        self.assertIn("task-a", self.window.completions.done)
+        self.window._clear_board_completions()
+        self.assertEqual(self.window.completions.done, set())
         saved_font = QFont(QApplication.font())
         pixel_font = QFont(saved_font)
         pixel_font.setPixelSize(11)
@@ -454,7 +370,7 @@ class MainWindowDurationTests(unittest.TestCase):
         task = task_from_title("Draft")
         window.user = {"id": "one"}
         window.tasks = [task]
-        board = window.tasks_screen.completions
+        board = window.completions
         board.toggle(task["id"])
         snapshot = TimedDocument({"tasks": [task], "accountIncarnation": "a" * 64}, {})
         with patch.object(self.cloud, "exchange_completions", create=True) as exchange:
@@ -466,61 +382,23 @@ class MainWindowDurationTests(unittest.TestCase):
             window._exchange_completions(snapshot)
             batch, ready, _ = exchange.call_args.args
             self.assertEqual(set(batch.changes), board.pending)
-            window.tasks_screen.clear_board_preferences()
+            window._clear_board_completions()
             ready({"completions": list(batch.changes.values())})
-            self.assertFalse(window.tasks_screen.completions.done)
+            self.assertFalse(window.completions.done)
 
     def test_task_changes_apply_directly_to_active_focus(self) -> None:
         window = self.window
         window._add_task("Draft")
         current = window.settings["selectedTaskId"]
         window._start_board_task(current)
-        for screen in (window.timer_screen, window.tasks_screen):
-            for combo in screen.findChildren(QComboBox):
-                self.assertEqual(combo.findText("Switch current session"), -1)
         window._add_task("Revise")
         revised = window.settings["selectedTaskId"]
         self.assertNotEqual(current, revised)
         self.assertEqual(window.timer["taskId"], revised)
-        self.assertEqual(window.task_combo.currentData(), revised)
         self.assertEqual(sum(row["type"] == "retarget" for row in window.pending), 1)
-        window._focus_board_task(current)
+        window._task_selection_changed(current)
         self.assertEqual(window.timer["taskId"], current)
-        self.assertEqual(window.task_combo.currentData(), current)
         self.assertEqual(sum(row["type"] == "retarget" for row in window.pending), 2)
-
-    def test_continue_skips_done_tasks_and_respects_selection(self) -> None:
-        window = self.window
-        window._add_task("Draft")
-        task_id = window.settings["selectedTaskId"]
-        window.history = [dict(self._history_item("draft"), taskId=task_id)]
-        window._offer_previous_task(False)
-        self.assertTrue(window.timer_screen.continue_task.isHidden())
-        window.settings["selectedTaskId"] = None
-        window._offer_previous_task(False)
-        self.assertFalse(window.timer_screen.continue_task.isHidden())
-        window._offer_previous_task(True)
-        self.assertTrue(window.timer_screen.continue_task.isHidden())
-        window.tasks_screen._toggle_done(task_id)
-        self.assertTrue(window.timer_screen.continue_task.isHidden())
-
-    def test_history_repeats_a_focus_and_protects_missing_tasks(self) -> None:
-        window = self.window
-        window._add_task("Draft")
-        task_id = window.settings["selectedTaskId"]
-        previous_history = list(window.history)
-        notices = []
-        window.notice.connect(notices.append)
-        with patch.object(QMessageBox, "exec", return_value=0):
-            window._repeat_session({"taskId": "missing"})
-            self.assertEqual(notices, [window.strings.text("history.unavailable")])
-            self.assertFalse(window._render_timer_state().active)
-            window._repeat_session({"taskId": task_id})
-            self.assertEqual(window.timer["phase"], "focus")
-            self.assertEqual(window.timer["taskId"], task_id)
-            window._repeat_session({"taskId": None})
-            self.assertEqual(notices[-1], window.strings.text("history.busy"))
-        self.assertEqual(previous_history, window.history)
 
     def test_automatic_floating_timer_preserves_manual_visibility(self) -> None:
         window = self.window
@@ -546,40 +424,6 @@ class MainWindowDurationTests(unittest.TestCase):
         self.assertIn("Focus 25 min · Short break 5 min · Long break 15 min", preview)
         self.assertIn("Breaks start manually", preview)
 
-    def test_timer_picker_creates_selects_and_preserves_board_draft(self) -> None:
-        self.window.task_input.setText("Unfinished board draft")
-        screen = self.window.timer_screen
-        picker = screen.task_combo
-        picker.setCurrentIndex(picker.findText("New task"))
-        dialog = screen.task_dialog
-        self.assertTrue(dialog.isVisible())
-        dialog.title.setText("  ")
-        self.assertFalse(dialog.create.isEnabled())
-        dialog.title.setText("Read notes")
-        with patch.object(self.store, "queue_task_operation_with_selection", side_effect=ValueError):
-            dialog.create.click()
-        self.assertTrue(dialog.error.isVisible())
-        self.assertEqual(dialog.title.text(), "Read notes")
-        dialog.create.click()
-        self.assertFalse(dialog.isVisible())
-        self.assertEqual(picker.currentText(), "Read notes")
-        self.assertEqual(self.window.task_input.text(), "Unfinished board draft")
-        self.assertFalse(self.window._render_timer_state().active)
-
-    def test_timer_hint_only_shows_next_break_during_running_focus(self) -> None:
-        screen = self.window.timer_screen
-        now_ms = 1_800_000_000_000
-        timer = {"phase": "focus", "status": "running", "anchorAt": utc_timestamp(now_ms),
-                 "plannedDurationMs": 60_000, "elapsedAtAnchorMs": 0}
-        state = screen.presentation(timer, selected_phase="focus", settings={}, now_ms=now_ms)
-        screen.render_end_hint(state, self.window._upcoming_break(state))
-        self.assertIn("Short break next", screen.end_hint.text())
-        self.assertIsNone(self.window._skip_destination(state))
-        timer["status"] = "paused"
-        state = screen.presentation(timer, selected_phase="focus", settings={}, now_ms=now_ms)
-        screen.render_end_hint(state, None)
-        self.assertTrue(screen.end_hint.isHidden())
-
     def test_active_pattern_and_task_edits_are_explicitly_for_next_timer(self) -> None:
         settings = self.store.load()["settings"]
         now_ms = int(time.time() * 1_000)
@@ -590,31 +434,15 @@ class MainWindowDurationTests(unittest.TestCase):
         self.window._render()
 
         self.assertTrue(self.window.duration_spins["focus"].isEnabled())
-        self.assertTrue(self.window.phase_buttons["long_break"].isEnabled())
         self.assertTrue(self.window.auto_breaks.isEnabled())
-        self.assertEqual(self.window.pattern_scope.text(), "Applies to next timer")
-        self.assertTrue(self.window.task_combo.isEnabled())
-        self.assertEqual(self.window.task_combo.accessibleName(), "Focus task")
         self.assertEqual(
-            self.window.task_combo.accessibleDescription(),
-            "Applies to the current running focus timer and the next timer.",
+            self.window.settings_screen.pattern_scope.text(), "Applies to next timer"
         )
-        self.assertEqual(self.window.active_task_context.text(), "")
-        self.assertTrue(self.window.active_task_context.isHidden())
 
-        self.window.phase_buttons["long_break"].click()
+        self.window._select_phase("long_break")
         self.assertEqual(self.window.timer["id"], start["timerId"])
         self.assertEqual(self.window.timer["phase"], "focus")
         self.assertEqual(self.window.settings["selectedPhase"], "long_break")
-
-    def test_completion_alert_limit_is_explicit_in_product(self) -> None:
-        notice = self.window.alert_guarantee
-
-        self.assertEqual(notice.accessibleName(), "Completion alert availability")
-        self.assertIn("while Pomodorough is running", notice.text())
-        self.assertIn("closed", notice.text())
-        self.assertIn("next launch", notice.text())
-        self.assertTrue(notice.wordWrap())
 
     def test_tray_retains_owned_context_menu(self) -> None:
         with patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=True):
@@ -657,11 +485,11 @@ class MainWindowDurationTests(unittest.TestCase):
         self.assertEqual(self.window._resolution_user, owner)
         self.assertFalse(self.window.primary_button.isEnabled())
         self.assertFalse(self.window.auto_breaks.isEnabled())
-        self.assertFalse(self.window.timer_screen.preset_button.isEnabled())
-        self.window.task_input.setText("Blocked task")
+        self.assertFalse(self.window.settings_screen.preset_button.isEnabled())
+        self.assertFalse(self.window.typed_start_field.isEnabled())
         with patch.object(QMessageBox, "exec"):
             self.window._issue("start")
-            self.window._add_task()
+            self.window._add_task("Blocked task")
             self.window._duration_changed("focus", 30)
             self.window._apply_duration_preset({"focus": 60_000, "short_break": 60_000, "long_break": 60_000})
             self.window._select_phase("long_break")
@@ -971,16 +799,16 @@ class MainWindowDurationTests(unittest.TestCase):
         self.assertEqual(self.cloud.resolutions, [])
         self.assertEqual(self.store.load(), before)
         self.assertFalse(self.window.primary_button.isEnabled())
-        self.assertFalse(self.window.add_task_button.isEnabled())
+        self.assertFalse(self.window.typed_start_field.isEnabled())
         self.assertTrue(
-            all(not button.isEnabled() for button in self.window.phase_buttons.values())
+            all(not spin.isEnabled() for spin in self.window.duration_spins.values())
         )
+        self.assertFalse(self.window.settings_screen.preset_button.isEnabled())
         self.assertFalse(self.window.auto_breaks.isEnabled())
         self.assertTrue(self.window._resolution_retry_paused)
-        self.window.task_input.setText("Blocked task")
         with patch.object(QMessageBox, "exec"):
             self.window._issue("start")
-            self.window._add_task()
+            self.window._add_task("Blocked task")
             self.window._duration_changed("focus", 30)
             self.window._select_phase("long_break")
             self.window._auto_breaks_changed(True)
@@ -1254,8 +1082,7 @@ class MainWindowDurationTests(unittest.TestCase):
         self.assertEqual(self.store.load(), before)
 
     def test_focus_receipt_and_rain_follow_native_timer_transitions(self) -> None:
-        self.window.task_input.setText("Draft")
-        self.window._add_task()
+        self.window._add_task("Draft")
         self.window.desktop_settings.rain = True
         with patch.object(self.window.ambience, "set_running") as play, patch.object(self.window, "_notify"):
             self.window._start_board_task(self.window.tasks[0]["id"])
@@ -1266,11 +1093,8 @@ class MainWindowDurationTests(unittest.TestCase):
             play.assert_called_with(True)
             self.window._issue("finish")
             play.assert_called_with(False)
-            hint = self.window.timer_screen.end_hint.text()
-            self.assertIn("Draft", hint)
-            self.assertIn("min credited", hint)
-            self.assertIn("1 session today", hint)
-            self.assertIn(self.window.primary_button.text(), hint)
+            self.assertGreaterEqual(len(self.window.history), 1)
+            self.assertEqual(self.window.history[0]["taskId"], self.window.tasks[0]["id"])
             self.window._select_phase("short_break")
             self.window._issue("start")
             play.assert_called_with(False)
@@ -2078,79 +1902,6 @@ class MainWindowDurationTests(unittest.TestCase):
         self.assertTrue(self.window.screen_buttons[1].isChecked())
         self.assertEqual(len(self.cloud.payloads), before + 1)
 
-    def test_empty_task_board_keeps_header_labels_at_natural_height(self) -> None:
-        # The empty-state label absorbs the spare board height. Without that
-        # stretch the layout hands the spare rows to the word-wrapped header
-        # labels, which opens a visible gap under TASK BOARD.
-        self.window.resize(1100, 792)
-        self.window.show()
-        self.window._show_screen(1)
-        self.app.processEvents()
-
-        tasks = self.window.tasks_screen
-        self.assertTrue(tasks.tasks_empty.isVisible())
-        for label in (tasks.task_title, tasks.task_totals):
-            self.assertLessEqual(label.height(), label.sizeHint().height())
-
-    def test_arrivals_is_separate_tab_next_to_tasks(self) -> None:
-        self.assertEqual(
-            [button.text() for button in self.window.screen_buttons],
-            ["Timer", "Tasks", "History", "Sync"],
-        )
-        self.assertIs(self.window.page_stack.widget(2), self.window.arrivals_page)
-        self.assertTrue(self.window.arrivals_page.isAncestorOf(self.window.history_list))
-        self.assertFalse(self.window.right_panel.isAncestorOf(self.window.history_list))
-
-        before = len(self.cloud.payloads)
-        self.window._show_screen(2)
-
-        self.assertIs(self.window.page_stack.currentWidget(), self.window.arrivals_page)
-        self.assertTrue(self.window.screen_buttons[2].isChecked())
-        self.assertEqual(len(self.cloud.payloads), before + 1)
-
-    def test_arrivals_include_all_terminal_states_with_honest_count_and_task_context(
-        self,
-    ) -> None:
-        retained = task_from_title("Retained title")
-        self.window.known_tasks[retained["id"]] = retained
-        history = []
-        for index in range(10):
-            item = self._history_item(f"item-{index}")
-            item["status"] = ("completed", "cancelled", "superseded")[index % 3]
-            if index == 0:
-                item["taskId"] = retained["id"]
-            elif index == 1:
-                item["taskId"] = "missing-task"
-            history.append(item)
-        self.window.history = history
-
-        self.window._render_history()
-
-        self.assertEqual(self.window.history_count.text(), "10 SESSIONS")
-        self.assertIn("completed, cancelled, and superseded", self.window.history_count.toolTip())
-        self.assertIn("Today", self.window.history_scope.text())
-        self.assertTrue(
-            self.window.history_list.accessibleDescription().startswith(
-                "10 retained sessions:"
-            )
-        )
-        self.assertEqual(self.window.history_list.count(), 10)
-        rows = [self.window.history_list.item(index).text() for index in range(10)]
-        self.assertIn("Completed", rows[0])
-        self.assertIn("Retained title", rows[0])
-        self.assertIn("Cancelled", rows[1])
-        self.assertIn("Deleted task", rows[1])
-        self.assertIn("Superseded", rows[2])
-        self.assertIn("Unassigned", rows[2])
-
-    def test_arrivals_navigation_moves_keyboard_focus_to_the_list(self) -> None:
-        self.window.show()
-        self.app.processEvents()
-        self.window._show_screen(2)
-        self.app.processEvents()
-
-        self.assertTrue(self.window.history_list.hasFocus())
-
     def test_rtl_pseudolocale_mirrors_layout_and_uses_externalized_labels(self) -> None:
         self._dispose_window()
         with patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=False):
@@ -2161,8 +1912,9 @@ class MainWindowDurationTests(unittest.TestCase):
         self.assertEqual(
             self.window.layoutDirection(), Qt.LayoutDirection.RightToLeft
         )
-        self.assertTrue(self.window.screen_buttons[2].text().startswith("⟦"))
-        self.assertTrue(self.window.history_scope.text().startswith("⟦"))
+        self.assertTrue(self.window.screen_buttons[0].text().startswith("⟦"))
+        self.assertTrue(self.window.screen_buttons[1].text().startswith("⟦"))
+        self.assertTrue(self.window.settings_screen.version_label.text().startswith("⟦"))
 
     def test_network_page_reports_unavailable_transport_without_fake_sync(self) -> None:
         iroh = FakeIroh(available=False)
@@ -2170,9 +1922,9 @@ class MainWindowDurationTests(unittest.TestCase):
         with patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=False):
             self.window = MainWindow(self.store, self.cloud, QIcon(), iroh)
 
-        self.window._show_screen(3)
+        self.window._show_screen(2)
 
-        self.assertEqual(self.window.screen_buttons[3].text(), "Sync")
+        self.assertEqual(self.window.page_stack.currentIndex(), 2)
         self.assertIn("unavailable", self.window.network_unavailable.text().lower())
         self.assertFalse(self.window.iroh_panel.isEnabled())
         self.assertEqual(iroh.started, [])
@@ -2211,7 +1963,7 @@ class MainWindowDurationTests(unittest.TestCase):
         self.assertEqual(
             self.window.replication_mode_combo.currentData(), "centralized"
         )
-        self.assertEqual(self.window.page_stack.currentIndex(), 3)
+        self.assertEqual(self.window.page_stack.currentIndex(), 2)
         self.assertTrue(self.window.iroh_first_room_guidance.isVisible())
         self.assertTrue(self.window.create_room_button.hasFocus())
         self.assertEqual(iroh.started, [])
@@ -2307,33 +2059,14 @@ class MainWindowDurationTests(unittest.TestCase):
             }
         )
 
-        task_index = self.window.task_combo.findData(task["id"])
-        self.assertGreater(task_index, 0)
-        self.assertTrue(self.window.task_combo.isEnabled())
+        self.assertIsNotNone(self.window.today_screen.row_for_task(task["id"]))
 
-        self.window.task_combo.setCurrentIndex(task_index)
+        self.window._task_selection_changed(task["id"])
 
         self.assertEqual(self.window.settings["selectedTaskId"], task["id"])
         self.assertEqual(
             self.store.load()["settings"]["selectedTaskId"], task["id"]
         )
-
-        self.window._render_task_selector(
-            {
-                "phase": "focus",
-                "status": "running",
-                "taskId": task["id"],
-            },
-            True,
-        )
-        self.assertTrue(self.window.task_combo.isEnabled())
-        self.assertEqual(self.window.task_combo.accessibleName(), "Focus task")
-        self.assertEqual(
-            self.window.task_combo.accessibleDescription(),
-            "Applies to the current running focus timer and the next timer.",
-        )
-        self.assertEqual(self.window.active_task_context.text(), "")
-        self.assertTrue(self.window.active_task_context.isHidden())
 
     def test_remote_task_deletion_does_not_queue_clear_and_keeps_history_title(
         self,
@@ -2345,8 +2078,7 @@ class MainWindowDurationTests(unittest.TestCase):
         first = self._bootstrap_response(revision=1, history=[history])
         first["tasks"] = [task]
         self.window._apply_sync(first)
-        task_index = self.window.task_combo.findData(task["id"])
-        self.window.task_combo.setCurrentIndex(task_index)
+        self.window._task_selection_changed(task["id"])
         self.assertEqual(
             self.store.load()["settings"]["selectedTaskId"], task["id"]
         )
@@ -2369,7 +2101,9 @@ class MainWindowDurationTests(unittest.TestCase):
         self.assertEqual(loaded["pendingSelectedTasks"], [])
         self.assertEqual(loaded["snapshot"]["tasks"], [])
         self.assertEqual(loaded["snapshot"]["knownTasks"], [task])
-        self.assertIn("Focus · Historical task", self.window.history_list.item(0).text())
+        self.assertEqual(
+            self.window.known_tasks[task["id"]]["title"], "Historical task"
+        )
 
     def test_stale_stream_authorization_triggers_sync(self) -> None:
         before = len(self.cloud.payloads)

@@ -208,8 +208,7 @@ def _denied_state(app: QApplication, tmp_path: Path, mode: str):
 
 def _assert_fenced(evidence) -> None:
     window, store = evidence["window"], evidence["store"]
-    window.task_input.setText("fenced must not insert")
-    window._add_task()
+    window._submit_inline_typed_start("+ fenced must not insert")
     window._delete_task(PRIVATE["id"])
     window._issue("start")
     assert _dump(store) == evidence["before_sql"]
@@ -233,7 +232,7 @@ def test_reset_denial_preserves_auth_and_fences(app, tmp_path, mode):
         assert not evidence["published"]
         assert evidence["window"]._history_resolution_active is True
         assert not evidence["window"].primary_button.isEnabled()
-        assert not evidence["window"].add_task_button.isEnabled()
+        assert not evidence["window"].typed_start_field.isEnabled()
         assert evidence["window"].account_resolution._sign_out_phase == "reset"
         _assert_fenced(evidence)
     finally:

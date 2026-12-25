@@ -189,7 +189,7 @@ def test_storage_failure_shows_the_message_and_opens_sync(
         banner = window.sync_attention_banner
         assert banner.attention is SyncAttention.STORAGE_FAILED
         banner.action_button.click()
-        assert window.page_stack.currentWidget() is window.network_screen
+        assert window.page_stack.currentWidget() is window.settings_screen
         assert banner.isHidden()
 
 

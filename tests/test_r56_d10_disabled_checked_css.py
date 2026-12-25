@@ -30,8 +30,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from pomodorough.arrivals_screen import ArrivalsScreen
-from pomodorough.localization import Strings
 from pomodorough.network_screen import NetworkScreen
 from pomodorough.railway_palette import (
     PLATFORM,
@@ -42,10 +40,7 @@ from pomodorough.railway_palette import (
     TEXT_CONTRAST,
     TICKET,
     contrast_ratio,
-    control_border,
 )
-from pomodorough.tasks_screen import FOCUS_COLUMN, TaskFocusButton, TasksScreen
-from pomodorough.timer_screen import TimerScreen
 from pomodorough.ui_motion import PageFade, _Reveal
 from pomodorough.ui_views import MainWindowViewMixin
 
@@ -115,9 +110,6 @@ def _composed_stylesheet() -> str:
     return "\n".join(
         (
             MainWindowViewMixin._stylesheet(),
-            TimerScreen.stylesheet(),
-            TasksScreen.stylesheet(),
-            ArrivalsScreen.stylesheet(),
             NetworkScreen.stylesheet(),
         )
     )
@@ -163,154 +155,14 @@ def _bottom_strip_counts(host: QWidget, image: QImage, widget: QWidget) -> Count
 
 
 def test_stylesheets_define_checked_disabled_rules(app: QApplication) -> None:
-    tasks_css = TasksScreen.stylesheet()
-    timer_css = TimerScreen.stylesheet()
     window_css = MainWindowViewMixin._stylesheet()
     composed = _composed_stylesheet()
-
-    focus_rule = next(
-        (
-            line
-            for line in tasks_css.splitlines()
-            if 'QTableWidget QPushButton[checkable="true"]:checked:disabled' in line
-        ),
-        "",
-    )
-    assert focus_rule
-    assert "background: palette(midlight)" in focus_rule
-    assert "color: palette(window-text)" in focus_rule
-    assert "border-color: palette(dark)" in focus_rule
-
-    phase_rule = next(
-        (
-            line
-            for line in timer_css.splitlines()
-            if 'QPushButton[phase="true"]:checked:disabled' in line
-        ),
-        "",
-    )
-    assert phase_rule
-    assert "background: palette(midlight)" in phase_rule
-    assert "color: palette(window-text)" in phase_rule
-    assert "border-color: palette(dark)" in phase_rule
-    assert "border-bottom: 5px solid" in phase_rule
-    assert SIGNAL not in phase_rule
 
     assert 'QPushButton[screen="true"]:checked:disabled' in window_css
     assert "QToolButton#settingsButton:checked:disabled" in window_css
     assert "QPushButton#accountButton:disabled" in window_css
     assert "palette(highlight)" not in composed
     assert "@" not in composed.replace("@media", "")
-
-
-@contextmanager
-def _shown_host(
-    app: QApplication, widget: QWidget, size: tuple[int, int]
-) -> Iterator[QWidget]:
-    host = QWidget()
-    QVBoxLayout(host).addWidget(widget)
-    host.setStyleSheet(_composed_stylesheet())
-    host.resize(*size)
-    host.show()
-    try:
-        yield host
-    finally:
-        host.close()
-        host.deleteLater()
-        _process(app)
-
-
-@pytest.mark.parametrize("theme", ("light", "dark"))
-def test_task_focus_button_checked_disabled_renders_disabled(
-    app: QApplication, theme: str
-) -> None:
-    tasks = [
-        {"id": "task-1", "title": "Draft spec"},
-        {"id": "task-2", "title": "Ship fix"},
-    ]
-    with _themed_palette(app, theme) as palette:
-        screen = TasksScreen(Strings("en"))
-        with _shown_host(app, screen, (700, 360)) as host:
-            screen.render(tasks, [], mutations_enabled=True, selected_task_id="task-1")
-            _process(app, 12)
-            checked_btn = screen.task_table.cellWidget(0, FOCUS_COLUMN)
-            unchecked_btn = screen.task_table.cellWidget(1, FOCUS_COLUMN)
-            assert isinstance(checked_btn, TaskFocusButton)
-            assert isinstance(unchecked_btn, TaskFocusButton)
-            assert checked_btn.isChecked() and checked_btn.isEnabled()
-
-            en_surface, en_glyph, _ = _surface_and_glyph(
-                host, _grab(app, host), checked_btn
-            )
-            assert en_surface == QColor(PLATFORM)
-            assert contrast_ratio(en_glyph, en_surface) >= TEXT_CONTRAST
-
-            screen.render(tasks, [], mutations_enabled=False, selected_task_id="task-1")
-            _process(app, 12)
-            assert checked_btn.isChecked() and not checked_btn.isEnabled()
-            assert checked_btn.text() == "Next" and unchecked_btn.text() == "Use next"
-
-            disabled_img = _grab(app, host)
-            dis_surface, dis_glyph, _ = _surface_and_glyph(
-                host, disabled_img, checked_btn
-            )
-            un_surface, _, _ = _surface_and_glyph(host, disabled_img, unchecked_btn)
-            assert dis_surface != QColor(PLATFORM)
-            assert dis_surface == palette.color(QPalette.ColorRole.Midlight)
-            assert dis_surface == un_surface
-            assert contrast_ratio(dis_glyph, dis_surface) >= TEXT_CONTRAST
-
-
-@pytest.mark.parametrize("theme", ("light", "dark"))
-def test_phase_button_checked_disabled_renders_disabled_with_indicator(
-    app: QApplication, theme: str
-) -> None:
-    state = TimerScreen.presentation(
-        {"phase": "focus", "status": "idle"},
-        selected_phase="focus",
-        settings=DEFAULT_SETTINGS,
-        now_ms=1_000,
-    )
-    with _themed_palette(app, theme) as palette:
-        screen = TimerScreen(Strings("en"), DEFAULT_SETTINGS)
-        screen.settings_scroll.show()
-        screen.right_panel.show()
-        with _shown_host(app, screen, (860, 620)) as host:
-            screen.render_controls(
-                state, selected_phase="focus", mutations_enabled=True, sound_active=False
-            )
-            _process(app, 12)
-            focus_btn = screen.phase_buttons["focus"]
-            short_btn = screen.phase_buttons["short_break"]
-            assert focus_btn.isChecked() and focus_btn.isEnabled()
-
-            en_img = _grab(app, host)
-            en_surface, en_glyph, _ = _surface_and_glyph(host, en_img, focus_btn)
-            assert en_surface == QColor(PLATFORM)
-            assert QColor(SIGNAL).rgb() in _bottom_strip_counts(host, en_img, focus_btn)
-            assert contrast_ratio(en_glyph, en_surface) >= TEXT_CONTRAST
-
-            screen.render_controls(
-                state, selected_phase="focus", mutations_enabled=False, sound_active=False
-            )
-            _process(app, 12)
-            assert focus_btn.isChecked() and not focus_btn.isEnabled()
-            assert not short_btn.isChecked() and not short_btn.isEnabled()
-
-            dis_img = _grab(app, host)
-            dis_surface, dis_glyph, _ = _surface_and_glyph(host, dis_img, focus_btn)
-            un_surface, _, _ = _surface_and_glyph(host, dis_img, short_btn)
-            assert dis_surface != QColor(PLATFORM)
-            assert dis_surface == palette.color(QPalette.ColorRole.Midlight)
-            assert dis_surface == un_surface
-            assert contrast_ratio(dis_glyph, dis_surface) >= TEXT_CONTRAST
-
-            checked_bottom = _bottom_strip_counts(host, dis_img, focus_btn)
-            unchecked_bottom = _bottom_strip_counts(host, dis_img, short_btn)
-            muted_border = QColor(control_border(palette))
-            assert QColor(SIGNAL).rgb() not in checked_bottom
-            assert muted_border.rgb() in checked_bottom
-            assert muted_border.rgb() not in unchecked_bottom
 
 
 def _build_brand_button_host() -> tuple[QWidget, dict[str, QAbstractButton]]:

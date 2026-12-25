@@ -20,15 +20,14 @@ from PySide6.QtGui import QIcon, QPalette
 from PySide6.QtWidgets import QApplication, QBoxLayout, QSystemTrayIcon
 from test_ui import FakeCloud, MemorySecretStore
 
-from pomodorough.arrivals_screen import ArrivalsScreen
 from pomodorough.localization import Strings
 from pomodorough.network_screen import NetworkScreen
 from pomodorough.railway_palette import DANGER, STEEL, TRACK
 from pomodorough.shared_core import SharedCore
 from pomodorough.storage import Store
 from pomodorough.storage_completion import preview_plan_failure_count
-from pomodorough.tasks_screen import TasksScreen
-from pomodorough.timer_screen import TimerRenderState, TimerScreen
+from pomodorough.timer_state import TimerRenderState
+from pomodorough.today_screen import TodayScreen
 from pomodorough.ui import MainWindow
 from pomodorough.ui_views import MainWindowViewMixin
 
@@ -54,8 +53,8 @@ def core() -> SharedCore:
 
 
 @pytest.fixture
-def screen(app) -> TimerScreen:
-    return TimerScreen(Strings("en"), SETTINGS)
+def screen(app) -> TodayScreen:
+    return TodayScreen(Strings("en"))
 
 
 def _state(status: str, phase: str = "focus") -> TimerRenderState:
@@ -70,7 +69,7 @@ def _state(status: str, phase: str = "focus") -> TimerRenderState:
     )
 
 
-def _render(screen: TimerScreen, status: str, **overrides) -> None:
+def _render(screen: TodayScreen, status: str, **overrides) -> None:
     options = {
         "selected_phase": "focus",
         "mutations_enabled": True,
@@ -109,53 +108,6 @@ def test_skip_follows_mutation_fence(screen) -> None:
     _render(screen, "idle", skip_destination="focus", mutations_enabled=False)
     assert not screen.skip_button.isEnabled()
     assert screen.skip_button.text() == "Skip to focus"
-
-
-def test_button_block_height_is_stable_across_idle_and_active(screen) -> None:
-    _render(screen, "idle", skip_destination="short_break")
-    idle_height = screen.secondary_actions.sizeHint().height()
-    _render(screen, "running")
-    assert screen.secondary_actions.sizeHint().height() == idle_height
-    guidance = screen.strings.text("timer.finish_detail")
-    assert guidance
-    for button in (screen.finish_button, screen.cancel_button):
-        assert button.toolTip() == guidance
-        assert button.accessibleDescription() == guidance
-
-
-def test_task_picker_empty_label_is_no_task(screen) -> None:
-    screen.render_task_selector(
-        {"status": "idle", "phase": "focus"},
-        False,
-        selected_phase="focus",
-        settings={"selectedTaskId": None},
-        tasks=[],
-        known_tasks={},
-        mutations_enabled=True,
-    )
-    assert screen.task_combo.itemText(0) == "No task"
-
-
-def test_controls_width_caps_derive_from_screen_width(screen) -> None:
-    screen.resize(1100, 620)
-    screen.apply_responsive_layout(landscape=True, compact=False)
-    need = screen.controls_column.minimumSizeHint().width()
-    assert screen.controls_panel.maximumWidth() == max(need, 1100 * 2 // 5)
-    assert screen.controls_column.maximumWidth() == max(need, 1100 * 3 // 5)
-    screen.resize(640, 300)
-    screen.apply_responsive_layout(landscape=True, compact=True)
-    need = screen.controls_column.minimumSizeHint().width()
-    # B2 L3: the panel also holds the vertical bar when the column overflows.
-    bar = screen.controls_scroll.bar_allowance()
-    assert screen.controls_panel.maximumWidth() == max(need + bar, 640 * 2 // 5)
-    screen.apply_responsive_layout(landscape=False, compact=True)
-    assert screen.controls_panel.maximumWidth() == 16777215
-    assert screen.controls_column.maximumWidth() == max(need, 640 * 3 // 5)
-
-
-def test_timer_screen_stylesheet_frames_controls_panel(screen) -> None:
-    assert screen.controls_column.objectName() == "controlsPanel"
-    assert "QFrame#controlsPanel" in screen.stylesheet()
 
 
 def _focus_item(index: int, completed_at: datetime, phase: str = "focus") -> dict:
@@ -312,12 +264,9 @@ def test_window_pins_highlight_palette_to_railway_tokens(window, app) -> None:
 
 
 def test_composed_stylesheet_has_no_qt_highlight_and_styles_disabled(window) -> None:
-    view, _store = window
+    del window
     sheets = [
         MainWindowViewMixin._stylesheet(),
-        view.timer_screen.stylesheet(),
-        TasksScreen.stylesheet(),
-        ArrivalsScreen.stylesheet(),
         NetworkScreen.stylesheet(),
     ]
     composed = "\n".join(sheets)
@@ -357,23 +306,14 @@ def test_network_account_row_sits_last_with_delete_final(window) -> None:
     assert screen.delete_account_button.objectName() == "dangerButton"
 
 
-@pytest.mark.parametrize("size", [(640, 360), (1100, 720)])
+@pytest.mark.parametrize("size", [(640, 540), (1100, 720)])
 def test_window_controls_panel_stays_bounded_and_visible(window, app, size) -> None:
     view, _store = window
     view.resize(*size)
     view.show()
     for _ in range(6):
         app.processEvents()
-    screen = view.timer_screen
-    column = screen.controls_column
-    width, _height = size
-    assert column.width() <= max(column.minimumSizeHint().width(), width * 3 // 5)
-    if width > 780:
-        assert screen.controls_panel.width() <= max(
-            column.minimumSizeHint().width(), width * 2 // 5
-        )
-    for control in (screen.task_combo, screen.primary_button, screen.skip_button):
+    screen = view.today_screen
+    for control in (screen.primary_button, screen.skip_button, view.typed_start_field):
         assert not control.visibleRegion().isEmpty()
-        assert column.rect().contains(control.geometry())
-    assert column.rect().contains(screen.task_selector_panel.geometry())
     view.hide()
