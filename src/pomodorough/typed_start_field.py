@@ -38,6 +38,7 @@ class TypedStartField(QWidget):
         self._parse = parse_callback
         self._last_result: StartParseResult | None = None
         self.setObjectName("typedStartField")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(4)

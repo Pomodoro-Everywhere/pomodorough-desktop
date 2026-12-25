@@ -113,6 +113,9 @@ class TodayScreen(QWidget):
         self._show_earlier = False
         self._show_done = False
         self._selected_row_id: str | None = None
+        self._last_finished_args: tuple[
+            list[dict[str, Any]], dict[str, dict[str, Any]], int | None
+        ] | None = None
         self._secondary_command = "finish"
         self._observed_focus: str | None = None
         self._status_labels = status_labels_for(strings)
@@ -333,6 +336,8 @@ class TodayScreen(QWidget):
             self._arrange_wide()
         else:
             self._arrange_narrow()
+        if self._last_finished_args is not None:
+            self._render_finished(*self._last_finished_args)
 
     def _apply_proportional_sizes(
         self, viewport_width: int, viewport_height: int, wide: bool
@@ -476,6 +481,7 @@ class TodayScreen(QWidget):
         known_tasks: dict[str, dict[str, Any]],
         now_ms: int | None,
     ) -> None:
+        self._last_finished_args = (history, known_tasks, now_ms)
         today_sessions = self._finished_today(history, now_ms)
         self._clear_layout(self.finished_rows_layout)
         self.finished_container.setVisible(bool(today_sessions))

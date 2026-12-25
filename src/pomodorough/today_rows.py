@@ -44,6 +44,7 @@ class SessionMarks(QWidget):
         self._strings = strings
         self._done = 0
         self._estimate: int | None = None
+        self.setObjectName("sessionMarks")
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
 
     def set_counts(self, done: int, estimate: int | None) -> None:
