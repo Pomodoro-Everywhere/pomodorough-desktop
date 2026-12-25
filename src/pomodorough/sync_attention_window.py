@@ -39,13 +39,18 @@ class SyncAttentionWindowMixin:
         self._sync_storage_failed = True
         self._render_sync_attention()
 
+    def _has_sync_destination(self) -> bool:
+        if self.replication_mode == "centralized":
+            return bool(self.cloud.authenticated or self.user is not None)
+        return self._sync_route_active()
+
     def _sync_signals(self) -> SyncSignals:
         account = self._owned_controller("account")
         if self.cloud.authenticated:
             account.sign_in_expired = False
         now_ms = int(time.time() * 1000)
         journal = self.tasks_screen.completions
-        waiting = getattr(self, "_waiting", 0) if self._sync_route_active() else 0
+        waiting = getattr(self, "_waiting", 0) if self._has_sync_destination() else 0
         return SyncSignals(
             sign_in_expired=(
                 self.replication_mode == "centralized" and account.sign_in_expired

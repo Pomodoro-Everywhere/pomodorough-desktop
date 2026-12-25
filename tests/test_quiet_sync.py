@@ -242,3 +242,27 @@ def test_inactive_sync_routes_never_raise_waiting_or_expired_banners(
         window.replication_mode = "offline"
         window._render_sync_attention()
         assert window.sync_attention_banner.isHidden()
+
+
+def test_offline_restart_keeps_queued_age_for_a_persisted_cloud_account(
+    app: QApplication, tmp_path: Path
+) -> None:
+    clock_path = tmp_path / "sync_attention.ini"
+    SyncQueueClock(clock_path).observe(1, 1_000)
+    store = Store(
+        tmp_path / "state.sqlite3",
+        iroh_secret_store=MemorySecretStore(),
+        shared_core=V2EmulatingSharedCore(),
+    )
+    store.set_replication_mode("centralized")
+    store.set_user({"id": "user-1", "username": "alex"})
+    store.queue_duration_operation("focus", 1_500_000)
+    cloud = FakeCloud(authenticated=False)
+    with patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=False):
+        window = MainWindow(store, cloud, QIcon(), iroh=FakeIroh(), locale="en")
+    try:
+        assert SyncQueueClock(clock_path).queued_since_ms == 1_000
+        assert window.sync_attention_banner.attention is SyncAttention.WAITING_TOO_LONG
+    finally:
+        window.quitting = True
+        window.shutdown()
