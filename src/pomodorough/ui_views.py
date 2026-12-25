@@ -165,7 +165,7 @@ def _today_stylesheet() -> str:
         "QFrame#todayTaskRow[hot='true'] { background: palette(base); }\n"
         "QPushButton#mountainsStripButton { background: transparent; border: none; padding: 0; min-height: 0; }\n"
         "QPushButton#mountainsStripButton:focus { border: 2px solid @signal; border-radius: 10px; }\n"
-        "QFrame#mountainsDetailCard { background: palette(base); border: 1px solid @border; border-radius: 12px; }\n"
+        "QFrame#mountainsDetailCard { background: palette(base); border: 1px solid @border; border-radius: 11px; }\n"
         "QLabel#mountainsDetailTitle { font-weight: 700; color: palette(text); }\n"
         f"QPushButton#mountainsRangeButton:checked {{ background: {BRAND_TICKET}; color: {BRAND_TRACK}; border-color: {BRAND_TRACK}; }}\n"
         "QListWidget#mountainsPeakList { background: palette(base); color: palette(text); border: 1px solid @border; border-radius: 10px; padding: 4px; }\n"

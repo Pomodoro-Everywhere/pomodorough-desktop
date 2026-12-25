@@ -328,7 +328,7 @@ class D72NetworkFocusTests(unittest.TestCase):
     def test_all_screens_set_focus(self) -> None:
         expected = [
             self.window.primary_button,
-            self.window.mountains_screen,
+            self.window.mountains_screen.canvas,
             self.window.replication_mode_combo,
         ]
         for index, target in enumerate(expected):
