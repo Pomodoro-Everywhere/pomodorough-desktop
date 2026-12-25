@@ -214,3 +214,31 @@ def test_background_sync_failure_leaves_the_status_bar_empty(
         window._sync_request = {"commands": []}
         outcome = window._owned_controller("synchronization").cloud_failure("offline")
         assert ShowStatus not in tuple(map(type, outcome.effects))
+
+
+def test_signed_in_account_button_is_not_clamped_to_square(
+    app: QApplication, tmp_path: Path
+) -> None:
+    with _window(tmp_path) as window:
+        window._set_account_state(True)
+        button = window.account_button
+        assert button.text() == "Account"
+        assert button.property("authenticated") is True
+        assert button.property("compact") is False
+        assert 'QPushButton#accountButton[authenticated="true"]' not in window.styleSheet()
+        assert button.sizeHint().width() >= button.fontMetrics().horizontalAdvance("Account")
+
+
+def test_inactive_sync_routes_never_raise_waiting_or_expired_banners(
+    app: QApplication, tmp_path: Path
+) -> None:
+    with _window(tmp_path, authenticated=False) as window:
+        window._waiting = 2
+        window._sync_queue_clock.observe(2, 1)
+        window._render_sync_attention()
+        assert window.sync_attention_banner.isHidden()
+        window._session_expired()
+        assert window.sync_attention_banner.attention is SyncAttention.SIGN_IN_EXPIRED
+        window.replication_mode = "offline"
+        window._render_sync_attention()
+        assert window.sync_attention_banner.isHidden()

@@ -44,6 +44,9 @@ class DeviceRoleWindowMixin:
         self._device_role = role
         if previous == DEFAULT_ROLE and role != DEFAULT_ROLE:
             self._full_geometry = self.saveGeometry()
+        if role != DEFAULT_ROLE:
+            self._restore_settings = False
+            self.settings_button.setChecked(False)
         self._display_screen(0)
         screen = self.timer_screen
         self._header_band.setVisible(role == DEFAULT_ROLE)

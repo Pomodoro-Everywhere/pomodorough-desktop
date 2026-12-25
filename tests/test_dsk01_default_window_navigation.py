@@ -246,13 +246,15 @@ def test_showing_the_settings_action_restacks_a_row_that_only_just_fit(app, tmp_
 
 
 def test_wider_account_label_restacks_a_row_that_only_just_fit(app, tmp_path):
-    # Signing out swaps a one-glyph account label for the sign-in label.
+    # Leaving a one-glyph account attention label for the sign-in label widens the button.
     with _scaled_font(app, 13.0):
         with _default_window(app, tmp_path, "en", authenticated=True) as window:
+            window._history_resolution_active = True
             window._set_account_state(True)
             signed_in_label = window.account_button.text()
             _shrink_to_narrowest_row(app, window)
             _assert_every_destination_in_view(window)
+            window._history_resolution_active = False
             window.cloud.authenticated = False
             window._set_account_state(False)
             _process(app, 20)

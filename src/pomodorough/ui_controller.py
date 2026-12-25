@@ -858,8 +858,15 @@ class ApplicationController:
 
     def _present_account(self, presentation: AccountPresentation) -> None:
         button = self.account_button
+        compact = presentation.authenticated and len(presentation.text) <= 1
+        changed = False
         if button.property("authenticated") != presentation.authenticated:
             button.setProperty("authenticated", presentation.authenticated)
+            changed = True
+        if button.property("compact") != compact:
+            button.setProperty("compact", compact)
+            changed = True
+        if changed:
             button.style().unpolish(button)
             button.style().polish(button)
             # DSK-14: a direct polish sends no event, so the button cannot

@@ -39,6 +39,7 @@ from .settings_button import SettingsButton
 from .sync_attention_window import SyncAttentionWindowMixin
 from .break_night_window import BreakNightWindowMixin
 from .break_return_window import BreakReturnWindowMixin
+from .device_role import DEFAULT_ROLE
 from .device_role_window import DeviceRoleWindowMixin
 from .font_families import BRAND_CSS
 from .network_screen import PRIVACY_POLICY_URL as PRIVACY_POLICY_URL, NetworkScreen
@@ -1017,7 +1018,7 @@ class MainWindowViewMixin(
         if running and self.settings_button.isChecked() and not self._focused_widget_is_text_input():
             self.settings_button.setChecked(False)
             self._restore_settings = True
-        elif not running and self._restore_settings:
+        elif not running and self._restore_settings and self._device_role == DEFAULT_ROLE:
             self.settings_button.setChecked(True)
 
     def _render(self) -> None:
@@ -1431,7 +1432,7 @@ class MainWindowViewMixin(
         QPushButton#dangerButton:disabled { color: palette(window-text); border-color: palette(dark); background: palette(midlight); }
         QPushButton#primaryButton { min-height: 36px; font-size: 14px; }
         QPushButton#accountButton { min-width: 72px; max-width: 150px; }
-        QPushButton#accountButton[authenticated="true"] { min-width: 36px; max-width: 36px; min-height: 36px; max-height: 36px; padding: 0; }
+        QPushButton#accountButton[compact="true"] { min-width: 36px; max-width: 36px; min-height: 36px; max-height: 36px; padding: 0; }
         QPushButton[screen="true"] { min-width: 64px; font-family: @brand; }
         QToolButton#settingsButton { font-size: 24px; }
         QLabel#microLabel { color: palette(text); font-family: @brand; font-size: 9px; letter-spacing: 1px; }

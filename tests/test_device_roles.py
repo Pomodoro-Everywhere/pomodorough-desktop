@@ -210,3 +210,26 @@ def test_screen_awake_logs_failures_instead_of_raising(
 def test_each_desktop_platform_has_a_way_to_stay_awake() -> None:
     names = {name: platform_hold(name).__name__ for name in ("darwin", "win32", "linux")}
     assert names == {"darwin": "_hold_macos", "win32": "_hold_windows", "linux": "_hold_linux"}
+
+
+def test_entering_clock_or_remote_closes_open_settings_and_blocks_auto_restore(
+    app: QApplication, tmp_path: Path
+) -> None:
+    del app
+    with _role_window(tmp_path) as (window, _wake):
+        for role in ("dial", "remote"):
+            _choose(window, "full")
+            window.settings_button.setChecked(True)
+            assert not window.timer_screen.right_panel.isHidden()
+            _choose(window, role)
+            assert not window.settings_button.isChecked()
+            assert window.timer_screen.right_panel.isHidden()
+        _choose(window, "full")
+        window.settings_button.setChecked(True)
+        _start(window, "focus", None, 60_000)
+        assert window._restore_settings
+        _choose(window, "remote")
+        window._issue("cancel")
+        window._render()
+        assert not window.settings_button.isChecked()
+        assert window.timer_screen.right_panel.isHidden()

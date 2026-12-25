@@ -325,3 +325,20 @@ def test_terminal_names_the_selected_task_to_continue() -> None:
     assert tui._return_task_title(timer) == "Plan the trip"
     timer.settings = {"selectedTaskId": None}
     assert tui._return_task_title(timer) is None
+
+
+def test_switching_between_short_and_long_break_updates_night_palette(
+    app: QApplication, tmp_path: Path
+) -> None:
+    del app
+    for animated in (False, True):
+        with _window(tmp_path / str(animated)) as window, patch(
+            "pomodorough.break_night_window.motion_enabled", return_value=animated
+        ):
+            _start(window, "short_break", None, 60_000)
+            _land_night(window)
+            assert window.palette().color(_Role.Window) == QColor(spec.SHORT_BREAK.page)
+            _start(window, "long_break", None, 60_000)
+            _land_night(window)
+            assert window.palette().color(_Role.Window) == QColor(spec.LONG_BREAK.page)
+            assert QColor(spec.LONG_BREAK.page).name() in window.centralWidget().styleSheet()

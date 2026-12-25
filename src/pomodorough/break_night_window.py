@@ -72,6 +72,9 @@ class BreakNightWindowMixin:
             self._night_theme = target
         self._night_animation.stop()
         end = _NIGHT_STEPS if target is not None else 0
+        if self._night_step == end:
+            self._apply_night_palette()
+            return
         if not motion_enabled(self):
             self._night_progress(end)
             return

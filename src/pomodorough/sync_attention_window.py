@@ -45,17 +45,18 @@ class SyncAttentionWindowMixin:
             account.sign_in_expired = False
         now_ms = int(time.time() * 1000)
         journal = self.tasks_screen.completions
+        waiting = getattr(self, "_waiting", 0) if self._sync_route_active() else 0
         return SyncSignals(
-            sign_in_expired=account.sign_in_expired,
+            sign_in_expired=(
+                self.replication_mode == "centralized" and account.sign_in_expired
+            ),
             choice_needed=(
                 self._account_switch_user is not None
                 or bool(self._history_resolution_active)
             ),
             change_refused=bool(self._refused_change_reasons),
             storage_failed=journal.blocked or self._sync_storage_failed,
-            queued_since_ms=self._sync_queue_clock.observe(
-                getattr(self, "_waiting", 0), now_ms
-            ),
+            queued_since_ms=self._sync_queue_clock.observe(waiting, now_ms),
             now_ms=now_ms,
         )
 
