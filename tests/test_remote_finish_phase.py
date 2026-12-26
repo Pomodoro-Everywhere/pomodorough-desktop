@@ -76,10 +76,10 @@ class RemoteFinishPhaseTests(unittest.TestCase):
             self.store.load()["settings"]["selectedPhase"], "short_break"
         )
 
-    def _cancel(self, item):
+    def _cancel(self, item, *, timer=None):
         cancelled = dict(item, status="cancelled", commandId="remote-cancel")
         del cancelled["completedAt"]
-        self._apply_remote([cancelled], 2)
+        self._apply_remote([cancelled], 2, timer=timer)
 
     def test_remote_cancel_reverses_automatic_phase_after_restart(self):
         item = _focus_item(1, utc_timestamp(2_000))
@@ -87,6 +87,21 @@ class RemoteFinishPhaseTests(unittest.TestCase):
         self.store.close()
         self.store = Store(self.path, shared_core=SharedCore())
         self._cancel(item)
+        self.assertEqual(self.store.load()["settings"]["selectedPhase"], "focus")
+
+    def test_remote_cancel_with_newer_running_timer_reverses_automatic_phase(self):
+        item = _focus_item(1, utc_timestamp(2_000))
+        self._apply_remote([item], 1)
+        self.assertEqual(self.store.load()["settings"]["selectedPhase"], "short_break")
+        newer = {
+            "id": "timer-2",
+            "phase": "focus",
+            "status": "running",
+            "plannedDurationMs": 25 * 60_000,
+            "elapsedAtAnchorMs": 0,
+            "anchorAt": utc_timestamp(3_000),
+        }
+        self._cancel(item, timer=newer)
         self.assertEqual(self.store.load()["settings"]["selectedPhase"], "focus")
 
     def test_remote_cancel_preserves_manual_reselection(self):
@@ -108,6 +123,18 @@ class RemoteFinishPhaseTests(unittest.TestCase):
         self.assertEqual(self.store.load()["settings"]["selectedPhase"], "short_break")
         self._cancel(item)
         self.assertEqual(self.store.load()["settings"]["selectedPhase"], "focus")
+
+    def test_local_finish_preserves_manual_phase_selected_before_finish(self):
+        durations = self.store.load()["settings"]["durationsMs"]
+        start = self.store.queue_command("start", None, "focus", durations, now_ms=1_000)
+        self.store.set_selected_phase("short_break")
+        state = self.store.load(projection=True)
+        timer = self.store.projected_state(now_ms=2_000, state=state).canonical_timer
+        finish = self.store.queue_command("finish", timer, "focus", durations, now_ms=2_000)
+        item = _history_item(start["timerId"], finish["id"], "focus", durations["focus"], utc_timestamp(2_000))
+        self._apply_remote([item], 1)
+        self._cancel(item)
+        self.assertEqual(self.store.load()["settings"]["selectedPhase"], "short_break")
 
     def test_remote_fourth_focus_advances_to_long_break(self):
         history = [

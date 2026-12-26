@@ -2737,23 +2737,34 @@ class Store:
         advanced_phase = policy.selected_phase
         if advanced_phase is None:
             raise ValueError("SharedCore omitted completed timer phase advance.")
+        previous_phase = settings.get("selectedPhase")
         settings["selectedPhase"] = advanced_phase
         self._set_meta("settings", settings)
-        if self.replication_mode != "iroh":
-            self._set_meta("automaticPhaseAdvance", {
-                "timer_id": command["timerId"], "source_phase": command["phase"],
-                "advanced_phase": advanced_phase,
-                "selected_phase_version": int(self.get_meta("selectedPhaseVersion", 0)),
-            })
-        self.connection.execute(
-            "INSERT INTO pending_phase_advances("
-            "finish_command_id, timer_id, source_phase, advanced_phase, "
-            "selected_phase_version) VALUES (?, ?, ?, ?, ?)",
-            (
-                command["id"], command["timerId"], command["phase"], advanced_phase,
-                int(self.get_meta("selectedPhaseVersion", 0)),
-            ),
+        phase_changed = (
+            previous_phase == command["phase"] and advanced_phase != previous_phase
         )
+        if self.replication_mode != "iroh":
+            self._set_meta(
+                "automaticPhaseAdvance",
+                {
+                    "timer_id": command["timerId"],
+                    "source_phase": command["phase"],
+                    "advanced_phase": advanced_phase,
+                    "selected_phase_version": int(self.get_meta("selectedPhaseVersion", 0)),
+                }
+                if phase_changed
+                else None,
+            )
+        if phase_changed:
+            self.connection.execute(
+                "INSERT INTO pending_phase_advances("
+                "finish_command_id, timer_id, source_phase, advanced_phase, "
+                "selected_phase_version) VALUES (?, ?, ?, ?, ?)",
+                (
+                    command["id"], command["timerId"], command["phase"], advanced_phase,
+                    int(self.get_meta("selectedPhaseVersion", 0)),
+                ),
+            )
         if policy.queue_auto_break:
             self.connection.execute(
                 "INSERT OR IGNORE INTO pending_auto_breaks("

@@ -243,10 +243,6 @@ class CanonicalAcknowledgementStorage:
         advance = self._dependencies.get_meta("automaticPhaseAdvance", None)
         if not advance:
             return
-        timer = canonical["canonicalTimer"]
-        if timer and timer["id"] != advance["timer_id"]:
-            self._dependencies._set_meta("automaticPhaseAdvance", None)
-            return
         if any(
             item.get("timerId") == advance["timer_id"]
             and item.get("phase") == advance["source_phase"]
@@ -254,6 +250,10 @@ class CanonicalAcknowledgementStorage:
             for item in canonical["history"]
         ):
             self._restore_selected_phase(advance)
+            self._dependencies._set_meta("automaticPhaseAdvance", None)
+            return
+        timer = canonical["canonicalTimer"]
+        if timer and timer["id"] != advance["timer_id"]:
             self._dependencies._set_meta("automaticPhaseAdvance", None)
 
     def _restore_selected_phase(self, row: sqlite3.Row | dict[str, Any]) -> None:
