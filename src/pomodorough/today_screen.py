@@ -198,13 +198,13 @@ class TodayScreen(QWidget):
         self.typed_start_slot = QVBoxLayout()
         self.typed_start_slot.setContentsMargins(0, 2, 0, 2)
         self.typed_start_slot.setSpacing(0)
-        col.addWidget(self.clock)
+        col.addWidget(self.clock, 1)
         col.addWidget(self.clock_task)
         col.addWidget(self.break_suggestion)
         col.addWidget(self.back_to_it)
         col.addWidget(self.controls_panel)
         col.addLayout(self.typed_start_slot)
-        col.addStretch(1)
+        col.setAlignment(Qt.AlignmentFlag.AlignTop)
 
     def _build_controls(self, layout: QVBoxLayout) -> None:
         row = QHBoxLayout()
@@ -344,8 +344,10 @@ class TodayScreen(QWidget):
             self._render_finished(*self._last_finished_args)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        if watched is self.clock_column and event.type() == QEvent.Type.Resize:
-            self.clock.setFixedHeight(self.clock_column.contentsRect().width())
+        if watched is self.clock_column and event.type() in (QEvent.Type.Resize, QEvent.Type.LayoutRequest):
+            width = self.clock_column.contentsRect().width()
+            self.clock.setMaximumHeight(width)
+            self.clock.setMinimumHeight(0 if self.day_column.isHidden() else width)
         return super().eventFilter(watched, event)
 
     def _size_strip(self, viewport_height: int, wide: bool) -> None:
