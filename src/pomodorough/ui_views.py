@@ -548,13 +548,19 @@ class MainWindowViewMixin(
                 self.replication_mode_combo.setFocus(Qt.FocusReason.ShortcutFocusReason)
                 self.settings_screen.focus_sync_section()
             else:
-                self.settings_screen.duration_spins["focus"].setFocus(
-                    Qt.FocusReason.ShortcutFocusReason
-                )
-                self.settings_screen.verticalScrollBar().setValue(0)
-                QTimer.singleShot(
-                    0, lambda: self.settings_screen.verticalScrollBar().setValue(0)
-                )
+                self.settings_button.setFocus(Qt.FocusReason.ShortcutFocusReason)
+                self._scroll_settings_to_top()
+                QTimer.singleShot(0, self, self._scroll_settings_to_top)
+
+    def _scroll_settings_to_top(self) -> None:
+        if getattr(self, "_closed", False):
+            return
+        try:
+            screen = getattr(self, "settings_screen", None)
+            if screen is not None:
+                screen.verticalScrollBar().setValue(0)
+        except RuntimeError:
+            return
 
     def _apply_responsive_layout(self) -> None:
         compact = self.width() < 520 or self.height() < 540

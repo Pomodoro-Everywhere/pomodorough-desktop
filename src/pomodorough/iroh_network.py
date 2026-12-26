@@ -684,7 +684,14 @@ class IrohService(QObject):
             await stream.recv().stop(1)
             await stream.send().reset(1)
             return
-        response = self._dispatch_request(room_id, request, peer_capabilities)
+        try:
+            response = self._dispatch_request(room_id, request, peer_capabilities)
+        except ImmutableConflict:
+            response = self._error(
+                request, "immutable_conflict", "Room requires immutable-ID repair."
+            )
+        except ValueError as error:
+            response = self._error(request, "invalid_request", str(error))
         await self._write_message(response, stream.send(), secret)
 
     def _dispatch_request(
@@ -693,32 +700,27 @@ class IrohService(QObject):
         request: dict[str, Any],
         peer_capabilities: list[str] | None,
     ) -> dict[str, Any]:
-        try:
-            if request["roomId"] != room_id:
-                return self._error(request, "wrong_room", "Request names a different room.")
-            if request["kind"] == "inventory":
-                excluded = _peer_excluded_domains(peer_capabilities)
-                entries, cursor = self._inventory_for_peer(
-                    room_id, request["after"], request["limit"], excluded
-                )
-                return self._envelope(
-                    request["requestId"], "inventoryResult", entries=entries, next=cursor
-                )
-            if request["kind"] == "operations":
-                try:
-                    records = self._required_store().iroh_operations(room_id, request["refs"])
-                except KeyError:
-                    return self._error(request, "not_found", "Requested operation was not found.")
-                return self._envelope(request["requestId"], "operationsResult", records=records)
-            return self._error(
-                request,
-                "invalid_request",
-                "Only inventory and operations requests are allowed after hello.",
+        if request["roomId"] != room_id:
+            return self._error(request, "wrong_room", "Request names a different room.")
+        if request["kind"] == "inventory":
+            excluded = _peer_excluded_domains(peer_capabilities)
+            entries, cursor = self._inventory_for_peer(
+                room_id, request["after"], request["limit"], excluded
             )
-        except ImmutableConflict:
-            return self._error(request, "immutable_conflict", "Room requires immutable-ID repair.")
-        except ValueError as error:
-            return self._error(request, "invalid_request", str(error))
+            return self._envelope(
+                request["requestId"], "inventoryResult", entries=entries, next=cursor
+            )
+        if request["kind"] == "operations":
+            try:
+                records = self._required_store().iroh_operations(room_id, request["refs"])
+            except KeyError:
+                return self._error(request, "not_found", "Requested operation was not found.")
+            return self._envelope(request["requestId"], "operationsResult", records=records)
+        return self._error(
+            request,
+            "invalid_request",
+            "Only inventory and operations requests are allowed after hello.",
+        )
 
     async def _periodic_sync(self, generation: int) -> None:
         delay = 2.0
