@@ -6,6 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from pomodorough import tui
@@ -44,6 +46,58 @@ class TypedStartWindowTests(unittest.TestCase):
                 self.assertEqual(timer["phase"], "focus")
                 self.assertEqual(timer["plannedDurationMs"], 3_000_000)
                 self.assertEqual(window.typed_start_field.text(), "")
+                self.assertTrue(window.typed_start_field.isHidden())
+
+    def test_typed_start_collapsed_by_default_expands_and_collapses(self) -> None:
+        app = _app()
+        with tempfile.TemporaryDirectory() as tmp:
+            with _window(Path(tmp)) as window:
+                _add_task(window.store, "Taxes")
+                window._load_state()
+                window.resize(640, 760)
+                window.show()
+                window._render()
+                app.processEvents()
+
+                btn = window.today_screen.type_to_start_button
+                field = window.typed_start_field
+                self.assertEqual(btn.text(), "Type to start")
+                self.assertEqual(btn.accessibleName(), "Type to start")
+                self.assertTrue(btn.isVisible())
+                self.assertTrue(field.isHidden())
+
+                # Click reveals and focuses input; Escape collapses back.
+                btn.click()
+                app.processEvents()
+                self.assertFalse(field.isHidden())
+                self.assertTrue(field.input.hasFocus())
+                QTest.keyClick(field.input, Qt.Key.Key_Escape)
+                app.processEvents()
+                self.assertTrue(field.isHidden())
+
+                # Ctrl+K on Today expands inline; close button collapses back.
+                window._open_typed_start_dialog()
+                app.processEvents()
+                self.assertFalse(field.isHidden())
+                assert field.close_button is not None
+                field.close_button.click()
+                app.processEvents()
+                self.assertTrue(field.isHidden())
+
+                # Invalid/blocked command keeps field open with error preview; valid collapses.
+                btn.click()
+                app.processEvents()
+                field.set_text("pause")
+                self.assertEqual(field.preview.text(), "No active timer")
+                field.submitted.emit("pause")
+                app.processEvents()
+                self.assertFalse(field.isHidden())
+
+                field.set_text("25 taxes")
+                field.submitted.emit("25 taxes")
+                app.processEvents()
+                self.assertTrue(field.isHidden())
+                self.assertEqual(window._current_timer()["status"], "running")
 
     def test_running_timer_queues_focus_as_plan_first_without_interrupting(self) -> None:
         _app()

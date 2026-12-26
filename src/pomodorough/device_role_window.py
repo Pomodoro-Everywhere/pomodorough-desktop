@@ -55,9 +55,10 @@ class DeviceRoleWindowMixin:
         screen.clock.setVisible(role != "remote")
         screen.controls_panel.setVisible(role != "dial")
         screen.day_column.setVisible(role == DEFAULT_ROLE)
-        screen.strip_button.setVisible(role == DEFAULT_ROLE)
-        if hasattr(self, "typed_start_field"):
-            self.typed_start_field.setVisible(role == DEFAULT_ROLE)
+        screen.type_to_start_button.setVisible(role == DEFAULT_ROLE)
+        if role != DEFAULT_ROLE and hasattr(self, "typed_start_field"):
+            self.typed_start_field.clear_input()
+            self.typed_start_field.hide()
         if role == "dial" and QApplication.focusWidget() is not None:
             QApplication.focusWidget().clearFocus()
         # The remote stacks its controls in one column; see
@@ -99,8 +100,6 @@ class DeviceRoleWindowMixin:
 
     def _render_device_role(self: Any, state: Any) -> None:
         clock = self._device_role == "dial"
-        task = self.today_screen.clock_task
-        task.setVisible(bool(task.text()) and (clock or self._device_role == DEFAULT_ROLE))
         if clock and state.active:
             self._screen_awake.hold()
         else:

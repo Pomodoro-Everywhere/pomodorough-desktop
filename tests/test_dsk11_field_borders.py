@@ -134,21 +134,25 @@ def test_settings_spin_boxes_share_the_field_border(app, themed_window) -> None:
 
 def test_placeholder_text_reaches_text_contrast(app, themed_window) -> None:
     _open_screen(app, themed_window, "today")
+    themed_window.today_screen.type_to_start_button.click()
     field = themed_window.typed_start_field.input
     field.clear()
     themed_window.setFocus()
-    image = _grab(app, themed_window)
-    rect = _rect_in_window(themed_window, field).adjusted(4, 4, -4, -4)
-    base = themed_window.palette().color(QPalette.ColorRole.Base)
-    glyphs = [
-        QColor(image.pixel(x, y))
-        for y in range(rect.top(), rect.bottom())
-        for x in range(rect.left(), rect.right())
-    ]
-    strongest = max(glyphs, key=lambda colour: contrast(colour, base))
+    try:
+        image = _grab(app, themed_window)
+        rect = _rect_in_window(themed_window, field).adjusted(4, 4, -4, -4)
+        base = themed_window.palette().color(QPalette.ColorRole.Base)
+        glyphs = [
+            QColor(image.pixel(x, y))
+            for y in range(rect.top(), rect.bottom())
+            for x in range(rect.left(), rect.right())
+        ]
+        strongest = max(glyphs, key=lambda colour: contrast(colour, base))
 
-    assert field.placeholderText()
-    assert contrast(strongest, base) >= TEXT_LIMIT, (strongest.name(), base.name())
+        assert field.placeholderText()
+        assert contrast(strongest, base) >= TEXT_LIMIT, (strongest.name(), base.name())
+    finally:
+        themed_window._close_inline_typed_start()
 
 
 # A focused button draws its ring in the text colour. The first Tasks row's

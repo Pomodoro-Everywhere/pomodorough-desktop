@@ -37,7 +37,6 @@ class TodayWindowMixin:
         today.command_requested.connect(self._issue)
         today.stop_sound_requested.connect(self._stop_sound)
         today.skip_requested.connect(self._skip_phase)
-        today.mountains_requested.connect(lambda: self._show_screen(1))
         today.task_start_requested.connect(self._today_start_task)
         today.task_plan_toggled.connect(self._today_toggle_plan)
         today.task_done_toggled.connect(self._today_toggle_done)
