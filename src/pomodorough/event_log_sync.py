@@ -173,7 +173,7 @@ class EventLogSyncStore:
                 snapshot_json = json.dumps(snap, separators=(",", ":")) if snap else None
                 self._conn.execute("DELETE FROM event_log_synced")
                 if snap:
-                    self._prune_covered(snap.get("vectorClock", {}))
+                    self._prune_covered(snap.get("vectorClock", {}), server_confirmed=True)
                 log_epoch = int(response.get("logEpoch", log_epoch))
                 last_seq = int(response.get("baseSeq", 0))
                 if snap and int(snap.get("compactedAtMs") or 0) > max_at_ms:
@@ -380,16 +380,17 @@ class EventLogSyncStore:
             ),
         )
 
-    def _prune_covered(self, compacted_clock: dict[str, int]) -> None:
+    def _prune_covered(self, compacted_clock: dict[str, int], *, server_confirmed: bool = False) -> None:
         for dev, seq in compacted_clock.items():
             self._conn.execute(
                 "DELETE FROM event_log_synced WHERE device_id = ? AND origin_seq <= ?",
                 (dev, int(seq)),
             )
-            self._conn.execute(
-                "DELETE FROM event_log_pending WHERE device_id = ? AND origin_seq <= ?",
-                (dev, int(seq)),
-            )
+            if server_confirmed:
+                self._conn.execute(
+                    "DELETE FROM event_log_pending WHERE device_id = ? AND origin_seq <= ?",
+                    (dev, int(seq)),
+                )
 
 
 def _row_to_event(row: sqlite3.Row, include_seq: bool) -> dict[str, Any]:
