@@ -159,7 +159,6 @@ class EventLogSyncStore:
         }
 
     def apply_sync_response(self, response: dict[str, Any]) -> dict[str, Any]:
-        rejected: list[dict[str, Any]] = []
         with self._conn:
             meta = self._meta()
             device_id = str(meta["device_id"])
@@ -187,15 +186,7 @@ class EventLogSyncStore:
                 )
                 last_seq = max(last_seq, int(ev.get("seq") or 0))
                 max_at_ms = max(max_at_ms, int(ev["atMs"]))
-            for ack in response.get("acks", []):
-                if ack.get("status") == "rejected":
-                    rejected.append(ack)
-                elif ack.get("status") in ("accepted", "duplicate"):
-                    # A push can be acknowledged several pages before its delta arrives.
-                    continue
-                else:
-                    raise ValueError("Unknown sync acknowledgement")
-                self._conn.execute("DELETE FROM event_log_pending WHERE id = ?", (ack["id"],))
+            rejected = self._apply_receipts(response, bool(complete_reset and response.get("headSeq") == 0))
             next_origin_seq = max(next_origin_seq, self._max_own_origin_seq(device_id, snapshot_json) + 1)
             self._conn.execute(
                 "UPDATE event_log_meta SET log_epoch = ?, last_seq = ?, next_origin_seq = ?, "
@@ -207,6 +198,20 @@ class EventLogSyncStore:
             "hasMore": bool(response.get("hasMore", False)),
             "headSeq": int(response.get("headSeq", last_seq)),
         }
+
+    def _apply_receipts(self, response: dict[str, Any], empty_reset: bool) -> list[dict[str, Any]]:
+        rejected = []
+        for ack in response.get("acks", []):
+            status = ack.get("status")
+            if status == "rejected":
+                rejected.append(ack)
+            elif status == "duplicate" or (status == "accepted" and not empty_reset):
+                # A push can be acknowledged several pages before its delta arrives.
+                continue
+            elif status != "accepted":
+                raise ValueError("Unknown sync acknowledgement")
+            self._conn.execute("DELETE FROM event_log_pending WHERE id = ?", (ack["id"],))
+        return rejected
 
     def reduce(self, now_ms: int) -> dict[str, Any]:
         merged: dict[str, dict[str, Any]] = {ev["id"]: ev for ev in self.synced_events()}
