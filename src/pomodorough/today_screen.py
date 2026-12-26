@@ -329,11 +329,13 @@ class TodayScreen(QWidget):
         return self._status_labels
 
     def apply_responsive_layout(self, viewport_width: int, viewport_height: int) -> None:
-        wide = viewport_width >= _WIDE_BREAKPOINT_PX
+        wide = viewport_width >= _WIDE_BREAKPOINT_PX or viewport_width > viewport_height
         self._size_strip(viewport_height, wide)
         if wide == self._wide:
             return
         self._wide = wide
+        self._split.setStretch(0, 2 if wide else 1)
+        self._split.setStretch(1, 3 if wide else 1)
         if wide:
             self._arrange_wide()
         else:
