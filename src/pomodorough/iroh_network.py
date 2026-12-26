@@ -19,6 +19,7 @@ from .iroh_protocol import (
     MAX_FRAME_BODY,
     MAX_INVENTORY,
     MAX_OPERATION_REFS,
+    PEER_CAPABILITIES,
     PROTOCOL_VERSION,
     IrohProtocolError,
     ImmutableConflict,
@@ -36,6 +37,28 @@ from .sentry_monitoring import capture_exception
 from .storage import Store
 from .secure_store import PlatformSecretStore
 from .uuid7 import reserve_uuid7
+
+
+def _endpoint_has_relay(endpoint: Any) -> bool | None:
+    addr_fn = getattr(endpoint, "addr", None)
+    if not callable(addr_fn):
+        return None
+    addr = addr_fn()
+    relay_urls = getattr(addr, "relay_urls", None)
+    if callable(relay_urls):
+        return bool(list(relay_urls()))
+    relay_url = getattr(addr, "relay_url", None)
+    if callable(relay_url):
+        return bool(relay_url())
+    if hasattr(addr, "relay_url"):
+        return bool(addr.relay_url)
+    return None
+
+
+def _peer_excluded_domains(capabilities: list[str] | None) -> frozenset[str]:
+    if isinstance(capabilities, list) and "task-plans-v1" in capabilities:
+        return frozenset()
+    return frozenset({"taskPlan"})
 
 
 class EndpointKeyStore:
@@ -372,8 +395,10 @@ class IrohService(QObject):
             return None
         try:
             try:
-                async with asyncio.timeout(5):
+                async with asyncio.timeout(8):
                     await endpoint.online()
+                    while _endpoint_has_relay(endpoint) is False:
+                        await asyncio.sleep(0.1)
             except TimeoutError:
                 relay_ready = False
             else:
@@ -610,14 +635,24 @@ class IrohService(QObject):
         await self._write_message(
             self._local_hello(hello["requestId"]), hello_stream.send(), secret
         )
-        await self._exchange_after_hello(connection, generation)
+        peer_caps = hello.get("capabilities")
+        await self._exchange_after_hello(
+            connection,
+            generation,
+            peer_caps if isinstance(peer_caps, list) else None,
+        )
 
-    async def _serve_requests(self, connection: Any, generation: int) -> None:
+    async def _serve_requests(
+        self,
+        connection: Any,
+        generation: int,
+        peer_capabilities: list[str] | None = None,
+    ) -> None:
         while generation == self._generation and connection.close_reason() is None:
             try:
                 async with asyncio.timeout(self.CONNECTION_IDLE_TIMEOUT):
                     stream = await connection.accept_bi()
-                await self._handle_request(stream)
+                await self._handle_request(stream, peer_capabilities)
             except asyncio.CancelledError:
                 raise
             except TimeoutError:
@@ -637,7 +672,11 @@ class IrohService(QObject):
                 connection.close(0, b"connection ended")
                 return
 
-    async def _handle_request(self, stream: Any) -> None:
+    async def _handle_request(
+        self,
+        stream: Any,
+        peer_capabilities: list[str] | None = None,
+    ) -> None:
         room_id, secret, _ticket = self._required_context()
         try:
             request = await self._read_message(stream.recv(), secret)
@@ -645,47 +684,41 @@ class IrohService(QObject):
             await stream.recv().stop(1)
             await stream.send().reset(1)
             return
+        response = self._dispatch_request(room_id, request, peer_capabilities)
+        await self._write_message(response, stream.send(), secret)
+
+    def _dispatch_request(
+        self,
+        room_id: str,
+        request: dict[str, Any],
+        peer_capabilities: list[str] | None,
+    ) -> dict[str, Any]:
         try:
             if request["roomId"] != room_id:
-                response = self._error(request, "wrong_room", "Request names a different room.")
-            elif request["kind"] == "inventory":
-                entries, cursor = self._required_store().iroh_inventory(
-                    room_id, request["after"], request["limit"]
+                return self._error(request, "wrong_room", "Request names a different room.")
+            if request["kind"] == "inventory":
+                excluded = _peer_excluded_domains(peer_capabilities)
+                entries, cursor = self._inventory_for_peer(
+                    room_id, request["after"], request["limit"], excluded
                 )
-                response = self._envelope(
-                    request["requestId"],
-                    "inventoryResult",
-                    entries=entries,
-                    next=cursor,
+                return self._envelope(
+                    request["requestId"], "inventoryResult", entries=entries, next=cursor
                 )
-            elif request["kind"] == "operations":
+            if request["kind"] == "operations":
                 try:
-                    records = self._required_store().iroh_operations(
-                        room_id, request["refs"]
-                    )
+                    records = self._required_store().iroh_operations(room_id, request["refs"])
                 except KeyError:
-                    response = self._error(
-                        request, "not_found", "Requested operation was not found."
-                    )
-                else:
-                    response = self._envelope(
-                        request["requestId"],
-                        "operationsResult",
-                        records=records,
-                    )
-            else:
-                response = self._error(
-                    request,
-                    "invalid_request",
-                    "Only inventory and operations requests are allowed after hello.",
-                )
-        except ImmutableConflict:
-            response = self._error(
-                request, "immutable_conflict", "Room requires immutable-ID repair."
+                    return self._error(request, "not_found", "Requested operation was not found.")
+                return self._envelope(request["requestId"], "operationsResult", records=records)
+            return self._error(
+                request,
+                "invalid_request",
+                "Only inventory and operations requests are allowed after hello.",
             )
+        except ImmutableConflict:
+            return self._error(request, "immutable_conflict", "Room requires immutable-ID repair.")
         except ValueError as error:
-            response = self._error(request, "invalid_request", str(error))
-        await self._write_message(response, stream.send(), secret)
+            return self._error(request, "invalid_request", str(error))
 
     async def _periodic_sync(self, generation: int) -> None:
         delay = 2.0
@@ -746,7 +779,7 @@ class IrohService(QObject):
         self._emit_details()
         return synchronized
 
-    async def _perform_hello(self, connection: Any) -> None:
+    async def _perform_hello(self, connection: Any) -> list[str] | None:
         request_id = self._request_id()
         response = await self._request(
             connection, self._local_hello(request_id)
@@ -755,6 +788,28 @@ class IrohService(QObject):
             raise IrohProtocolError("Peer did not return matching hello.")
         self._validate_hello(response, str(connection.remote_id()))
         self._save_peer(response, str(connection.remote_id()))
+        caps = response.get("capabilities")
+        return caps if isinstance(caps, list) else None
+
+    def _inventory_for_peer(
+        self,
+        room_id: str,
+        after: str | None,
+        limit: int,
+        excluded: frozenset[str],
+    ) -> tuple[list[dict[str, str]], str | None]:
+        store = self._required_store()
+        if excluded:
+            try:
+                return store.iroh_inventory(
+                    room_id, after, limit, exclude_domains=excluded
+                )
+            except TypeError:
+                entries, cursor = store.iroh_inventory(room_id, after, limit)
+                return [
+                    item for item in entries if item.get("domain") not in excluded
+                ], cursor
+        return store.iroh_inventory(room_id, after, limit)
 
     async def _pull_until_converged(self, connection: Any) -> None:
         room_id = self._required_context()[0]
@@ -879,7 +934,7 @@ class IrohService(QObject):
             deviceId=self.device_id,
             endpointTicket=self._current_endpoint_ticket(),
             platform=self._platform_name(),
-            capabilities=["retarget-v1"],
+            capabilities=list(PEER_CAPABILITIES),
         )
 
     def _validate_hello(self, hello: dict[str, Any], remote_id: str) -> None:
@@ -968,14 +1023,20 @@ class IrohService(QObject):
         return ticket
 
     async def _refresh_online_route(self, generation: int) -> None:
-        if self._relay_ready or self._endpoint is None:
+        if self._endpoint is None:
             return
+        if self._relay_ready:
+            if _endpoint_has_relay(self._endpoint) is not False:
+                return
+            self._relay_ready = False
         try:
             async with asyncio.timeout(2):
                 await self._endpoint.online()
         except TimeoutError:
             return
         if generation != self._generation or self._endpoint is None:
+            return
+        if _endpoint_has_relay(self._endpoint) is False:
             return
         self._relay_ready = True
         self._current_endpoint_ticket()
@@ -993,13 +1054,22 @@ class IrohService(QObject):
 
     async def _exchange(self, connection: Any) -> None:
         try:
-            await self._perform_hello(connection)
-            await self._exchange_after_hello(connection, self._generation)
+            peer_capabilities = await self._perform_hello(connection)
+            await self._exchange_after_hello(
+                connection, self._generation, peer_capabilities
+            )
         finally:
             connection.close(0, b"sync complete")
 
-    async def _exchange_after_hello(self, connection: Any, generation: int) -> None:
-        serving = asyncio.create_task(self._serve_requests(connection, generation))
+    async def _exchange_after_hello(
+        self,
+        connection: Any,
+        generation: int,
+        peer_capabilities: list[str] | None = None,
+    ) -> None:
+        serving = asyncio.create_task(
+            self._serve_requests(connection, generation, peer_capabilities)
+        )
         try:
             await self._pull_until_converged(connection)
             await serving
@@ -1012,8 +1082,14 @@ class IrohService(QObject):
         if lock is None:
             coroutine.close()
             raise IrohProtocolError("Iroh event loop is not ready.")
-        async with lock:
-            return await coroutine
+        started = False
+        try:
+            async with lock:
+                started = True
+                return await coroutine
+        finally:
+            if not started:
+                coroutine.close()
 
 
 __all__ = [

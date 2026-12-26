@@ -19,6 +19,7 @@ from .core import (
     is_open_ended,
     timer_for_display,
 )
+from .day_plan import local_today_iso
 from .localization import Strings
 from .shared_core import StartParseResult
 from .storage import Store
@@ -570,7 +571,14 @@ class LocalTimer:
                         )
                     )
             return
-        self._start_typed_phase(result, task_id, minutes=minutes, flow=flow, now_ms=now_ms)
+        self._start_typed_phase(
+            result,
+            task_id,
+            minutes=minutes,
+            flow=flow,
+            done_ids=done_ids,
+            now_ms=now_ms,
+        )
 
     def _skip_typed_phase(self, now_ms: int | None) -> None:
         effective = now_ms if now_ms is not None else int(time.time() * 1000)
@@ -600,6 +608,30 @@ class LocalTimer:
             on_reopen(task_id)
         return task_id
 
+    def _ensure_typed_task_planned_today(
+        self, task_id: str, done_ids: set[str] | frozenset[str], now_ms: int | None
+    ) -> None:
+        today = local_today_iso(now_ms)
+        if any(
+            isinstance(plan, dict)
+            and plan.get("taskId") == task_id
+            and plan.get("day") == today
+            for plan in self.store.stored_task_plans()
+        ):
+            return
+        self._store_action(
+            lambda: self.store.apply_day_plan_action(
+                {
+                    "type": "plan",
+                    "taskId": task_id,
+                    "position": "last",
+                    "anchorTaskId": None,
+                },
+                done_ids=done_ids,
+                now_ms=now_ms,
+            )
+        )
+
     def _start_typed_phase(
         self,
         result: StartParseResult,
@@ -607,6 +639,7 @@ class LocalTimer:
         *,
         minutes: int | None,
         flow: bool,
+        done_ids: set[str] | frozenset[str] = frozenset(),
         now_ms: int | None,
     ) -> None:
         is_focus = result.action == "startFocus"
@@ -615,6 +648,7 @@ class LocalTimer:
             self._store_action(
                 lambda: self.store.set_selected_task_id(task_id, now_ms=now_ms)
             )
+            self._ensure_typed_task_planned_today(task_id, done_ids, now_ms)
         planned_ms = result.planned_duration_ms
         if planned_ms is None and minutes is not None:
             planned_ms = minutes * 60_000

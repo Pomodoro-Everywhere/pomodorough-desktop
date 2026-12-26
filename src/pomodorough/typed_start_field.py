@@ -183,9 +183,19 @@ class TypedStartDialog(QDialog):
         self.field = TypedStartField(strings, parse_callback, self)
         self.field.submitted.connect(self._on_submit)
         layout.addWidget(self.field)
+        self._update_minimum_width()
+
+    def _update_minimum_width(self) -> None:
+        char_w = max(1, self.fontMetrics().averageCharWidth())
+        placeholder_w = self.field.input.fontMetrics().horizontalAdvance(
+            self.field.input.placeholderText()
+        )
+        self.setMinimumWidth(max(char_w * 52, placeholder_w + char_w * 14))
 
     def open_prompt(self) -> None:
         self.field.clear_input()
+        self._update_minimum_width()
+        self.adjustSize()
         self.show()
         self.raise_()
         self.activateWindow()

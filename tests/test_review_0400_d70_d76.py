@@ -329,7 +329,7 @@ class D72NetworkFocusTests(unittest.TestCase):
         expected = [
             self.window.primary_button,
             self.window.mountains_screen.canvas,
-            self.window.replication_mode_combo,
+            self.window.duration_spins["focus"],
         ]
         for index, target in enumerate(expected):
             with self.subTest(index=index):

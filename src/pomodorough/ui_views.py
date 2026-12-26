@@ -9,7 +9,7 @@ from datetime import date
 from typing import Any
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer
-from PySide6.QtGui import QAction, QIcon, QKeySequence, QMouseEvent, QPalette, QShortcut
+from PySide6.QtGui import QAction, QKeySequence, QMouseEvent, QPalette, QShortcut
 from PySide6.QtWidgets import (
     QAbstractButton,
     QApplication,
@@ -210,6 +210,8 @@ def _core_stylesheet() -> str:
         "QCheckBox::indicator:checked { background: @signal; background-clip: content; padding: 2px; }\n"
         "QCheckBox::indicator:disabled { border-color: palette(dark); }\n"
         "QCheckBox::indicator:checked:disabled { background: palette(dark); }\n"
+        "QMessageBox { background: palette(window); border: none; }\n"
+        "QMessageBox QLabel { background: transparent; border: none; color: palette(window-text); }\n"
         "QStatusBar { background: palette(window); color: palette(window-text); }\n"
     )
 
@@ -306,12 +308,7 @@ class MainWindowViewMixin(
         self.settings_button.setCheckable(True)
         self.settings_button.setMinimumSize(40, 40)
         self.settings_button.setIconSize(QSize(24, 24))
-        icon = QIcon.fromTheme("settings-configure")
-        if icon.isNull():
-            self.settings_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
-        else:
-            self.settings_button.setIcon(icon)
-            self.settings_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.settings_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
         label = self.strings.text("destination.settings")
         self.settings_button.setToolTip(label)
         self.settings_button.setAccessibleName(label)
@@ -332,7 +329,9 @@ class MainWindowViewMixin(
         self.mountains_screen = MountainsScreen(
             self.strings, landscape_provider=self.store.history_landscape
         )
-        self.network_screen = NetworkScreen(self.strings, self.replication_mode)
+        self.network_screen = NetworkScreen(
+            self.strings, self.replication_mode, embedded=True
+        )
         self.settings_screen = SettingsScreen(
             self.strings, self.settings, self.network_screen
         )
@@ -545,7 +544,17 @@ class MainWindowViewMixin(
         elif resolved == 1:
             self.mountains_screen.setFocus(Qt.FocusReason.ShortcutFocusReason)
         elif resolved == 2:
-            self.replication_mode_combo.setFocus(Qt.FocusReason.ShortcutFocusReason)
+            if focus_sync:
+                self.replication_mode_combo.setFocus(Qt.FocusReason.ShortcutFocusReason)
+                self.settings_screen.focus_sync_section()
+            else:
+                self.settings_screen.duration_spins["focus"].setFocus(
+                    Qt.FocusReason.ShortcutFocusReason
+                )
+                self.settings_screen.verticalScrollBar().setValue(0)
+                QTimer.singleShot(
+                    0, lambda: self.settings_screen.verticalScrollBar().setValue(0)
+                )
 
     def _apply_responsive_layout(self) -> None:
         compact = self.width() < 520 or self.height() < 540
@@ -745,13 +754,16 @@ class MainWindowViewMixin(
             self._mini.adjustSize()
 
     def eventFilter(self, watched: Any, event: QEvent) -> bool:
-        if (
-            event.type() == QEvent.Type.MouseButtonPress
-            and isinstance(event, QMouseEvent)
-            and event.button() == Qt.MouseButton.LeftButton
-            and self._device_role == "dial"
-        ):
-            self._show_clock_controls()
+        if self._device_role == "dial":
+            event_type = event.type()
+            if event_type in (QEvent.Type.MouseMove, QEvent.Type.HoverMove):
+                self._show_clock_controls()
+            elif (
+                event_type == QEvent.Type.MouseButtonPress
+                and isinstance(event, QMouseEvent)
+                and event.button() == Qt.MouseButton.LeftButton
+            ):
+                self._show_clock_controls()
         return super().eventFilter(watched, event)
 
     def _start_board_task(self, task_id: str | None) -> None:
@@ -869,22 +881,35 @@ class MainWindowViewMixin(
 
     def _render_active_context(self, state: TimerRenderState) -> None:
         title = ""
-        if state.active and state.display_timer.get("phase") == "focus":
-            task_id = state.display_timer.get("taskId")
+        if state.display_timer.get("phase") == "focus":
+            task_id = (
+                state.display_timer.get("taskId")
+                if state.active
+                else self.settings.get("selectedTaskId")
+            )
             title = next(
                 (t["title"] for t in self.tasks if t["id"] == task_id),
                 self.known_tasks.get(task_id, {}).get("title", "") if task_id else "",
             )
-        self.today_screen.clock_task.setText(title)
+        clock_title = title if state.active else ""
+        self.today_screen.clock_task.setText(
+            title if self._device_role == "remote" else clock_title
+        )
+        phase_label = (
+            self.strings.text("phase.flow")
+            if state.in_flow
+            else self.strings.text(f"phase.{state.display_timer['phase']}")
+        )
+        self.today_screen.render_remote_summary(phase_label, state.display_time_text)
         self._mini.render(
-            self.clock.time_text, title, self.primary_button, self.finish_button
+            self.clock.time_text, clock_title, self.primary_button, self.finish_button
         )
         show_dock = state.active and self.page_stack.currentIndex() != 0
         if self.timer_dock.isHidden() == show_dock:
             self.timer_dock.setVisible(show_dock)
             reveal(self.timer_dock)
         if show_dock:
-            context = title or self.strings.text(
+            context = clock_title or self.strings.text(
                 f"phase.{state.display_timer['phase']}"
             )
             self.timer_dock.update_timer(
@@ -1071,13 +1096,34 @@ class MainWindowViewMixin(
         message, waiting = self._save_status_message()
         self.network_screen.set_save_status(message)
         if hasattr(self, "settings_screen"):
-            last_sync = (
-                self._last_synced_text("sync.last_synced")
-                or self.strings.text("settings.sync_never")
-            )
-            self.settings_screen.set_sync_health(
-                last_sync_text=last_sync, queue_count=waiting
-            )
+            if not self._has_sync_destination():
+                self.settings_screen.set_sync_health(
+                    last_sync_text="",
+                    queue_count=0,
+                    summary_text=self.strings.text("sync.local"),
+                )
+            elif self.replication_mode == "iroh":
+                last_sync = self._last_synced_text("sync.last_synced")
+                summary = (
+                    f"{last_sync} · {self.strings.text('settings.sync_caught_up')}"
+                    if last_sync and waiting == 0
+                    else (self._iroh_status or self.strings.text("settings.sync_never"))
+                    if waiting == 0
+                    else None
+                )
+                self.settings_screen.set_sync_health(
+                    last_sync_text=last_sync or self.strings.text("settings.sync_never"),
+                    queue_count=waiting,
+                    summary_text=summary,
+                )
+            else:
+                last_sync = (
+                    self._last_synced_text("sync.last_synced")
+                    or self.strings.text("settings.sync_never")
+                )
+                self.settings_screen.set_sync_health(
+                    last_sync_text=last_sync, queue_count=waiting
+                )
         self._render_sync_attention()
 
     def _render_account_button_mode(self) -> None:

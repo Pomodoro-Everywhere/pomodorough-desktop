@@ -88,6 +88,72 @@ class _SkyHandoff:
     previous_arc: float = 0.0
 
 
+def _split_status_symbol(text: str) -> tuple[str, str]:
+    for symbol in ("▶︎", "⏸︎", "▶", "⏸"):
+        if text.endswith(" " + symbol):
+            return text[: -(len(symbol) + 1)], symbol[0]
+        if text == symbol:
+            return "", symbol[0]
+    return text, ""
+
+
+def _paint_status_glyph(
+    painter: QPainter, symbol: str, box: QRectF, ink: QColor
+) -> None:
+    painter.save()
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(ink)
+    if symbol == "▶":
+        path = QPainterPath()
+        path.moveTo(box.left(), box.top())
+        path.lineTo(box.right(), box.center().y())
+        path.lineTo(box.left(), box.bottom())
+        path.closeSubpath()
+        painter.drawPath(path)
+    elif symbol == "⏸":
+        bar_w = max(1.5, box.width() * 0.34)
+        radius = min(bar_w * 0.3, 1.5)
+        painter.drawRoundedRect(
+            QRectF(box.left(), box.top(), bar_w, box.height()), radius, radius
+        )
+        painter.drawRoundedRect(
+            QRectF(box.right() - bar_w, box.top(), bar_w, box.height()),
+            radius,
+            radius,
+        )
+    painter.restore()
+
+
+def _paint_label_with_glyph(
+    painter: QPainter, rect: QRectF, text: str, ink: QColor
+) -> None:
+    base, symbol = _split_status_symbol(text)
+    if not symbol:
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+        return
+    metrics = painter.fontMetrics()
+    glyph_h = max(4.0, metrics.ascent() * 0.72)
+    glyph_w = glyph_h * (0.85 if symbol == "▶" else 0.78)
+    gap = max(2.0, glyph_h * 0.4) if base else 0.0
+    text_w = metrics.horizontalAdvance(base) if base else 0.0
+    total_w = text_w + gap + glyph_w
+    left = rect.center().x() - total_w / 2
+    if base:
+        text_rect = QRectF(left, rect.top(), text_w, rect.height())
+        painter.drawText(
+            text_rect,
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            base,
+        )
+    glyph_rect = QRectF(
+        left + text_w + gap,
+        rect.center().y() - glyph_h / 2,
+        glyph_w,
+        glyph_h,
+    )
+    _paint_status_glyph(painter, symbol, glyph_rect, ink)
+
+
 class _ClockRenderer:
     def __init__(
         self,
@@ -389,10 +455,11 @@ class _ClockRenderer:
 
     def _paint_labels(self, board: QRectF | None = None) -> None:
         board = self._display_board() if board is None else board
-        self.painter.setPen(self._ink(self._ink_theme().label))
+        ink = self._ink(self._ink_theme().label)
+        self.painter.setPen(ink)
         for rect, font, text in self._label_entries(board):
             self.painter.setFont(font)
-            self.painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+            _paint_label_with_glyph(self.painter, rect, text, ink)
 
     def _backlight_boxes(self, board: QRectF) -> list[QRectF]:
         painter = self.painter
@@ -485,6 +552,7 @@ class ClockWidget(QWidget):
         self.progress = 0.0
         self.tick_count = 25
         self.dots = 0
+        self.open_ended = False
         self.setAccessibleName(self.strings.text("status.timer_accessible"))
         # Med: keyboard/screen-reader reachable; Tab focuses the dial and
         # assistive tech announces name + description.
@@ -566,9 +634,14 @@ class ClockWidget(QWidget):
 
     def _dial_labels(self) -> tuple[str, str]:
         status = self._visible_status()
+        flow_badge = (
+            self.strings.text("phase.flow").upper()
+            if self.open_ended and self.phase_id != "dusk"
+            else ""
+        )
         if status in ("▶︎", "⏸︎"):
-            return f"{self.phase_text} {status}", ""
-        return self.phase_text, status
+            return f"{self.phase_text} {status}", flow_badge
+        return self.phase_text, status or flow_badge
 
     def _readout_face(self) -> ReadoutFace:
         state = ReadoutState(
@@ -670,6 +743,7 @@ class ClockWidget(QWidget):
         *,
         phase_id: str = "focus",
         ended: bool = False,
+        open_ended: bool = False,
     ) -> None:
         self._animate_dial(phase_id, dots)
         digits_changed = len(time_text) != len(self.time_text)
@@ -677,6 +751,7 @@ class ClockWidget(QWidget):
         self.phase_id = phase_id
         self.phase_text = phase.upper()
         self.status_text = status.upper()
+        self.open_ended = bool(open_ended) and not ended
         self.progress = max(0.0, min(1.0, progress))
         # A completed timer previews the next interval. Land at its starting point
         # so an automatic break can begin without snapping back from the zenith.
@@ -693,6 +768,7 @@ class ClockWidget(QWidget):
             self.phase_id,
             self.status_text,
             ended,
+            self.open_ended,
             self.tick_count,
             self.dots,
             round(self.progress * 5760),

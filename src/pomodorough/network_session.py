@@ -33,6 +33,9 @@ class TimedDocument(dict[str, Any]):
         self.timing = timing
         self.supports_completions = getattr(document, "supports_completions", False)
         self.supports_task_plans = getattr(document, "supports_task_plans", False)
+        self.supports_open_ended: bool | None = getattr(
+            document, "supports_open_ended", None
+        )
 
 
 class TokenStorePort(Protocol):
@@ -62,6 +65,7 @@ class SessionState:
     busy: bool = False
     deleting_account: bool = False
     sync_queued: dict[str, Any] | None = None
+    supports_open_ended: bool | None = None
 
 
 @dataclass(frozen=True)

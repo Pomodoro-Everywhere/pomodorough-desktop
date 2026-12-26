@@ -357,9 +357,6 @@ def test_danger_labels_are_readable(app, themed_window, screen) -> None:
         themed_window.settings_screen.verticalScrollBar().setValue(
             themed_window.settings_screen.verticalScrollBar().maximum()
         )
-        themed_window.network_screen._scroll.verticalScrollBar().setValue(
-            themed_window.network_screen._scroll.verticalScrollBar().maximum()
-        )
         _process(app, 10)
     danger = [
         pair
@@ -529,8 +526,11 @@ def test_privacy_notice_accent_contrasts_with_the_notice(app, themed_window) -> 
     notice = next(
         label
         for label in page.findChildren(QLabel)
-        if label.objectName() == "privacyNotice" and _shown(label)
+        if label.objectName() == "privacyNotice" and label.text()
     )
+    themed_window.settings_screen.ensureWidgetVisible(notice)
+    _process(app, 10)
+    assert _shown(notice)
     image = _grab(app, themed_window)
     rect = _rect_in_window(themed_window, notice)
     leading_edge = QRect(rect.topLeft(), QPoint(rect.left() + 1, rect.bottom()))

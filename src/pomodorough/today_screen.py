@@ -37,7 +37,7 @@ from .task_undo_banner import TaskUndoBanner
 from .timer_action_labels import primary_label, skip_label
 from .timer_state import TimerRenderState, status_labels_for
 from .timer_view import ClockWidget, ceiling_minutes
-from .today_rows import TASK_MIME_TYPE, TaskRowData, TodayTaskRow
+from .today_rows import TASK_MIME_TYPE, ElidingLabel, TaskRowData, TodayTaskRow
 from .wrapping_push_button import WrappingPushButton
 
 _WIDE_BREAKPOINT_PX = 840
@@ -111,6 +111,7 @@ class TodayScreen(QWidget):
         super().__init__(parent)
         self.strings = strings
         self._wide: bool | None = None
+        self._device_role = "full"
         self._show_earlier = False
         self._show_done = False
         self._selected_row_id: str | None = None
@@ -132,6 +133,7 @@ class TodayScreen(QWidget):
         self.scroll.setObjectName("todayScroll")
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         outer.addWidget(self.scroll, 1)
 
@@ -175,10 +177,18 @@ class TodayScreen(QWidget):
     def _build_clock_column(self) -> None:
         self.clock_column = QWidget()
         col = QVBoxLayout(self.clock_column)
+        self._clock_col_layout = col
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(6)
+        col.addStretch(0)
         self.clock = ClockWidget(self.strings)
         self.clock.setMinimumSize(QSize(140, 140))
+        self.remote_summary = QLabel()
+        self.remote_summary.setObjectName("clockTask")
+        self.remote_summary.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.remote_summary.setTextFormat(Qt.TextFormat.PlainText)
+        self.remote_summary.setWordWrap(True)
+        self.remote_summary.hide()
         self.clock_task = QLabel()
         self.clock_task.setObjectName("activeTaskTitle")
         self.clock_task.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -198,12 +208,26 @@ class TodayScreen(QWidget):
         self.typed_start_slot.setContentsMargins(0, 2, 0, 2)
         self.typed_start_slot.setSpacing(0)
         col.addWidget(self.clock, 0, Qt.AlignmentFlag.AlignHCenter)
+        col.addWidget(self.remote_summary)
         col.addWidget(self.clock_task)
         col.addWidget(self.break_suggestion)
         col.addWidget(self.back_to_it)
         col.addWidget(self.controls_panel)
         col.addLayout(self.typed_start_slot)
         col.addStretch(1)
+
+    def set_device_role(self, role: str) -> None:
+        self._device_role = role
+        self._clock_col_layout.setStretch(0, 1 if role != "full" else 0)
+        self.remote_summary.setVisible(role == "remote")
+        if role != "full":
+            self.finished_container.hide()
+            self.now_divider.hide()
+
+    def render_remote_summary(self, phase_label: str, time_text: str) -> None:
+        text = f"{phase_label} · {time_text}"
+        if self.remote_summary.text() != text:
+            self.remote_summary.setText(text)
 
     def _build_controls(self, layout: QVBoxLayout) -> None:
         row = QHBoxLayout()
@@ -347,7 +371,9 @@ class TodayScreen(QWidget):
         strip_h = max(44, min(120, round(viewport_height * strip_ratio)))
         self.strip_button.setMaximumHeight(strip_h)
         self.strip_button.setMinimumHeight(strip_h)
-        if wide:
+        if self._device_role == "dial":
+            dial_side = max(200, round(min(viewport_width, viewport_height) * 0.72))
+        elif wide:
             dial_side = max(200, min(360, round(min(viewport_width * 0.34, viewport_height * 0.44))))
         else:
             dial_side = max(168, min(250, round(min(viewport_width * 0.58, viewport_height * 0.25))))
@@ -399,6 +425,7 @@ class TodayScreen(QWidget):
             dots=progress,
             phase_id=state.display_phase_id,
             ended=state.status in TERMINAL_STATUSES,
+            open_ended=state.is_open_ended,
         )
         if changed and self._observed_focus and any(
             item.get("timerId") == self._observed_focus
@@ -485,8 +512,10 @@ class TodayScreen(QWidget):
         self._last_finished_args = (history, known_tasks, now_ms)
         today_sessions = self._finished_today(history, now_ms)
         self._clear_layout(self.finished_rows_layout)
-        self.finished_container.setVisible(bool(today_sessions))
-        if not today_sessions:
+        self.finished_container.setVisible(
+            self._device_role == "full" and bool(today_sessions)
+        )
+        if self._device_role != "full" or not today_sessions:
             return
         limit = len(today_sessions) if (self._wide or self._show_earlier) else _DEFAULT_NARROW_FINISHED
         hidden = max(0, len(today_sessions) - limit)
@@ -531,9 +560,9 @@ class TodayScreen(QWidget):
         task_id = item.get("taskId")
         fallback = self.strings.text("task.deleted" if task_id else "task.unassigned")
         title = known_tasks.get(task_id, {}).get("title", fallback) if task_id else fallback
-        what_label = QLabel(title)
+        what_label = ElidingLabel(title)
         what_label.setObjectName("finishedWhat")
-        what_label.setTextFormat(Qt.TextFormat.PlainText)
+        what_label.setToolTip(title)
         mins = shown_run_minutes(counted_run_ms(item))
         long_label = QLabel(self.strings.text("duration.minutes", minutes=mins))
         long_label.setObjectName("finishedMinutes")

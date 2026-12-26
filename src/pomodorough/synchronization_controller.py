@@ -58,12 +58,18 @@ class SynchronizationController:
         self._ports = ports
         self.sync_request: dict[str, Any] | None = None
         self.sync_waiting = False
+        self._deferred_remote_revision: int | None = None
+        self._deferred_local_sync = False
+        self._last_rejected_error: str | None = None
 
     def _context(self) -> SynchronizationContext:
         return self._ports.context()
 
     def clear_request(self) -> None:
         self.sync_request = None
+        self._deferred_remote_revision = None
+        self._deferred_local_sync = False
+        self._last_rejected_error = None
 
     def sync(self) -> ControllerOutcome[None]:
         context = self._context()
@@ -137,7 +143,10 @@ class SynchronizationController:
         if has_pending:
             self._ports.apply_outcome(done(SetAccountState(False)))
         if context.cloud.busy:
-            return self.sync_when_available()
+            if has_pending or self.sync_request is None:
+                self._deferred_local_sync = True
+                return self.sync_when_available()
+            return done()
         self.sync_request = payload
         context.cloud.sync(payload)
         return done()
@@ -150,17 +159,40 @@ class SynchronizationController:
         return done()
 
     def retry_sync(self) -> ControllerOutcome[None]:
-        if self._context().cloud.busy:
+        context = self._context()
+        if context.cloud.busy:
             QTimer.singleShot(100, self._ports.retry_sync)
             return done()
         self.sync_waiting = False
+        remote_rev = self._deferred_remote_revision
+        local_sync = self._deferred_local_sync
+        self._deferred_remote_revision = None
+        self._deferred_local_sync = False
+        if not local_sync and remote_rev is not None and remote_rev <= context.revision:
+            return done()
         self._ports.synchronize()
         return done()
 
     def remote_revision_available(self, revision: int) -> ControllerOutcome[None]:
-        if revision > self._context().revision:
-            self._ports.synchronize()
+        context = self._context()
+        if revision <= context.revision:
+            return done()
+        if self.sync_request is not None or context.cloud.busy:
+            self._deferred_remote_revision = max(
+                revision, self._deferred_remote_revision or 0
+            )
+            return self.sync_when_available()
+        self._ports.synchronize()
         return done()
+
+    def _observe_open_ended_capability(
+        self, store: Any, response: dict[str, Any]
+    ) -> None:
+        supported = getattr(response, "supports_open_ended", None)
+        if isinstance(supported, bool) and hasattr(
+            store, "set_server_supports_open_ended"
+        ):
+            store.set_server_supports_open_ended(supported)
 
     def apply_sync(self, response: dict[str, Any]) -> ControllerOutcome[None]:
         context = self._context()
@@ -189,6 +221,8 @@ class SynchronizationController:
                 self.cloud_failure(describe_failure(context.strings, error).sentence)
             )
             return done(EmitFailure(error))
+        self._observe_open_ended_capability(context.store, response)
+        self._last_rejected_error = None
         self._ports.apply_outcome(
             done(
                 LoadState(),
@@ -197,6 +231,11 @@ class SynchronizationController:
             )
         )
         context = self._context()
+        if (
+            self._deferred_remote_revision is not None
+            and self._deferred_remote_revision <= context.revision
+        ):
+            self._deferred_remote_revision = None
         if self._ports.exchange_completions:
             self._ports.exchange_completions(response)
         return self._final_sync_effects(context, notices)
@@ -241,3 +280,38 @@ class SynchronizationController:
         if not background_sync and "Sign in to sync" not in message:
             effects.append(ShowStatus(message, 10_000))
         return done(*effects)
+
+    def sync_rejected(self, message: str) -> ControllerOutcome[None]:
+        """Handle HTTP 400 from /api/v1/sync without spamming modal dialogs."""
+        request = self.sync_request
+        self.sync_request = None
+        context = self._context()
+        if self._retry_without_open_ended(context.store, request):
+            return done(SetAccountState(False), Synchronize())
+        effects: list[Any] = []
+        if context.cloud.authenticated:
+            effects.append(SetAccountState(False))
+        effects.append(SchedulePendingAutoBreak(require_canonical=False))
+        if message != self._last_rejected_error:
+            self._last_rejected_error = message
+            effects.append(NoteRefusedChanges((message,)))
+        return done(*effects)
+
+    @staticmethod
+    def _retry_without_open_ended(
+        store: Any, request: dict[str, Any] | None
+    ) -> bool:
+        if not isinstance(request, dict):
+            return False
+        commands = request.get("commands")
+        if not isinstance(commands, list) or not any(
+            isinstance(cmd, dict) and cmd.get("openEnded") is True
+            for cmd in commands
+        ):
+            return False
+        getter = getattr(store, "server_supports_open_ended", None)
+        setter = getattr(store, "set_server_supports_open_ended", None)
+        if not callable(getter) or not callable(setter) or getter() is True:
+            return False
+        setter(False)
+        return True

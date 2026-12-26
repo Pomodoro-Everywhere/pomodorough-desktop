@@ -189,6 +189,8 @@ class IrohRecordPersistence:
         room_id: str,
         after: str | None,
         limit: int,
+        *,
+        exclude_domains: frozenset[str] = frozenset(),
     ) -> tuple[list[dict[str, str]], str | None]:
         from .iroh_protocol import MAX_INVENTORY
 
@@ -196,6 +198,11 @@ class IrohRecordPersistence:
             raise ValueError("Iroh inventory limit must be 1 through 1024.")
         parameters: list[Any] = [room_id]
         where = "room_id = ?"
+        if exclude_domains:
+            excluded = sorted(exclude_domains)
+            placeholders = ",".join("?" for _ in excluded)
+            where += f" AND domain NOT IN ({placeholders})"
+            parameters.extend(excluded)
         if after is not None:
             if not isinstance(after, str) or after.count("\0") != 1:
                 raise ValueError("Iroh inventory cursor is invalid.")

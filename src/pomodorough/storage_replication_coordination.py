@@ -39,6 +39,19 @@ class ReplicationTransactionDependencies:
     break_planner: GeneratedBreakPlanner
 
 
+_CAPABILITY_ALIASES: dict[str, frozenset[str]] = {
+    "retarget-v1": frozenset({"retarget-v1", "timer-retarget-v1"}),
+    "timer-retarget-v1": frozenset({"retarget-v1", "timer-retarget-v1"}),
+}
+
+
+def capabilities_include(capabilities: Any, capability: str) -> bool:
+    if not isinstance(capabilities, list):
+        return False
+    accepted = _CAPABILITY_ALIASES.get(capability, frozenset({capability}))
+    return any(item in accepted for item in capabilities)
+
+
 def _validated_peer_capabilities(
     capabilities: list[str] | None,
 ) -> str | None:
@@ -212,6 +225,31 @@ class ReplicationTransactionCoordinator:
                         "operation": wire_operation,
                     }
                 )
+        records.extend(self._pending_task_plan_records())
+        return records
+
+    def _pending_task_plan_records(self) -> list[dict[str, Any]]:
+        rows = self._dependencies.connection.execute(
+            "SELECT payload FROM pending_task_plan_edits ORDER BY task_id"
+        ).fetchall()
+        device_id = self._dependencies.device_id()
+        records: list[dict[str, Any]] = []
+        for row in rows:
+            edit = json.loads(row["payload"])
+            records.append(
+                {
+                    "domain": "taskPlan",
+                    "deviceId": device_id,
+                    "operation": {
+                        "id": str(edit["editId"]),
+                        "taskId": str(edit["taskId"]),
+                        "day": edit.get("day"),
+                        "rank": edit.get("rank"),
+                        "estimate": edit.get("estimate"),
+                        "updatedAtMs": int(edit["updatedAtMs"]),
+                    },
+                }
+            )
         return records
 
     def _clear_captured_queues(self, records: list[dict[str, Any]]) -> None:
@@ -229,14 +267,27 @@ class ReplicationTransactionCoordinator:
             "autoStart": "autoStartOperations",
             "selectedTask": "selectedTaskOperations",
         }
+        task_plan_task_ids: list[str] = []
         for record in records:
-            domain = domains.get(record.get("domain", ""))
-            operation_id = record.get("operation", {}).get("id")
+            domain_name = record.get("domain", "")
+            operation = record.get("operation", {})
+            if domain_name == "taskPlan":
+                task_id = operation.get("taskId")
+                if isinstance(task_id, str):
+                    task_plan_task_ids.append(task_id)
+                continue
+            domain = domains.get(domain_name)
+            operation_id = operation.get("id")
             if domain is not None and isinstance(operation_id, str):
                 retired[domain].append(operation_id)
         self._dependencies.retire_delivery_proof(retired)
         self._delete_published_ids(retired)
         connection = self._dependencies.connection
+        if task_plan_task_ids:
+            connection.executemany(
+                "DELETE FROM pending_task_plan_edits WHERE task_id = ?",
+                ((task_id,) for task_id in task_plan_task_ids),
+            )
         connection.executemany(
             "DELETE FROM pending_phase_advances WHERE finish_command_id = ?",
             ((identifier,) for identifier in retired["commands"]),
@@ -519,8 +570,7 @@ class ReplicationTransactionCoordinator:
         queued locally for exact retry after the last peer upgrades.
         """
         return all(
-            isinstance(peer.get("capabilities"), list)
-            and capability in peer["capabilities"]
+            capabilities_include(peer.get("capabilities"), capability)
             for peer in self.peers(room_id)
         )
 

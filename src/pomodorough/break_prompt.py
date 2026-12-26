@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QFrame, QLabel, QVBoxLayout, QWidget
+from PySide6.QtCore import QEvent, Qt, Signal
+from PySide6.QtWidgets import QFrame, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from .localization import Strings
 from .wrapping_push_button import WrappingPushButton
@@ -39,8 +39,10 @@ class BackToItPrompt(QFrame):
         super().__init__(parent)
         self.strings = strings
         self.setObjectName("backToIt")
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
         self.title = QLabel(strings.text("break.back_title"))
         self.title.setObjectName("backToItTitle")
         self.title.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -56,6 +58,17 @@ class BackToItPrompt(QFrame):
         self.stop_button.clicked.connect(self.stop_requested)
         self.hide()
 
+    def resizeEvent(self, event: QEvent) -> None:
+        super().resizeEvent(event)
+        self._fit_buttons()
+
+    def _fit_buttons(self) -> None:
+        budget = max(0, self.contentsRect().width())
+        if budget <= 0:
+            return
+        for button in (self.continue_button, self.switch_button, self.stop_button):
+            button.set_width_budget(budget)
+
     def ask(self, task_title: str | None, enabled: bool) -> None:
         label = (
             self.strings.text("break.continue_task", task=task_title.replace("&", "&&"))
@@ -67,3 +80,4 @@ class BackToItPrompt(QFrame):
         for button in (self.continue_button, self.switch_button, self.stop_button):
             button.setEnabled(enabled)
         self.show()
+        self._fit_buttons()

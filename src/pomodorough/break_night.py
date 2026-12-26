@@ -132,4 +132,8 @@ def night_bars(day: QPalette, theme: DialTheme, share: float) -> str:
         f"QPushButton#dangerButton {{ color: {words}; }}\n"
         f"QLabel#mountainsDetailTitle {{ color: {words}; }}\n"
         f"QFrame#mountainsDetailCard, QListWidget#mountainsPeakList {{ background: {band}; color: {words}; border-color: {edge}; }}\n"
+        f"QScrollBar:vertical, QScrollBar:horizontal {{ background: {toward(day.color(_Role.Window), theme.page)}; border: none; }}\n"
+        f"QScrollBar::handle:vertical, QScrollBar::handle:horizontal {{ background: {edge}; border-radius: 4px; min-height: 20px; min-width: 20px; }}\n"
+        f"QScrollBar::add-line, QScrollBar::sub-line {{ background: none; border: none; height: 0px; width: 0px; }}\n"
+        f"QScrollBar::add-page, QScrollBar::sub-page {{ background: none; }}\n"
     )

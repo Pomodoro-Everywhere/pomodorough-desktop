@@ -362,3 +362,40 @@ class CanonicalAcknowledgementStorage:
                         acknowledgement["reason"] or acknowledgement["outcome"]
                     )
         return notices
+
+
+def superseded_finish_notices(
+    canonical: dict[str, Any],
+    request: dict[str, Any],
+) -> list[str]:
+    """Detect local pending finish commands wiped by a remote cancel/supersede."""
+    commands = request.get("commands")
+    if not isinstance(commands, list) or not commands:
+        return []
+    acks = {
+        str(item["commandId"]): item
+        for item in canonical.get("acknowledgements", [])
+        if isinstance(item, dict) and item.get("commandId")
+    }
+    ended_status: dict[str, str] = {}
+    for item in canonical.get("history", []):
+        if isinstance(item, dict) and isinstance(item.get("timerId"), str):
+            ended_status[item["timerId"]] = str(item.get("status", ""))
+    timer = canonical.get("canonicalTimer")
+    if isinstance(timer, dict) and isinstance(timer.get("id"), str):
+        ended_status.setdefault(timer["id"], str(timer.get("status", "")))
+    notices: list[str] = []
+    for command in commands:
+        if not isinstance(command, dict) or command.get("type") != "finish":
+            continue
+        command_id = str(command.get("id", ""))
+        ack = acks.get(command_id, {})
+        if ack.get("outcome") == "rejected":
+            continue
+        timer_id = str(command.get("timerId", ""))
+        if ended_status.get(timer_id) in {"cancelled", "superseded"}:
+            notices.append(
+                ack.get("reason")
+                or "Your offline finish was superseded by a remote cancel."
+            )
+    return notices

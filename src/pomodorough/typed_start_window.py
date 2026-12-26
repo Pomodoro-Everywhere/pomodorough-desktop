@@ -9,6 +9,7 @@ from PySide6.QtGui import QKeySequence, QShortcut
 
 from .controller_outcomes import EmitFailure
 from .core import ACTIVE_STATUSES, BREAK_PHASES, TERMINAL_STATUSES
+from .day_plan import local_today_iso
 from .sentry_monitoring import capture_exception
 from .shared_core import SharedCoreError, StartParseResult
 from .storage_model import _default_shared_core
@@ -145,11 +146,31 @@ class TypedStartWindowMixin:
             done_ids=self._typed_start_done_ids(),
         )
 
+    def _ensure_task_planned_today(self: Any, task_id: str) -> None:
+        today = local_today_iso()
+        if any(
+            isinstance(plan, dict)
+            and plan.get("taskId") == task_id
+            and plan.get("day") == today
+            for plan in self.store.stored_task_plans()
+        ):
+            return
+        self.store.apply_day_plan_action(
+            {
+                "type": "plan",
+                "taskId": task_id,
+                "position": "last",
+                "anchorTaskId": None,
+            },
+            done_ids=self._typed_start_done_ids(),
+        )
+
     def _start_typed_focus(
         self: Any, result: StartParseResult, task_id: str | None
     ) -> bool:
         if task_id is not None:
             self.store.set_selected_task_id(task_id)
+            self._ensure_task_planned_today(task_id)
         flow_pref = bool(
             getattr(getattr(self, "desktop_settings", None), "keep_counting_after_zero", False)
         )

@@ -7,6 +7,7 @@ from typing import Any, Protocol
 
 from .core import ACTIVE_STATUSES, PHASES, parse_timestamp_ms
 from .shared_core import SharedCoreOperationError, plan_timer_completion_v1
+from .storage_canonical_acknowledgements import superseded_finish_notices
 from .storage_canonical_reconciliation import generated_break_day_bounds
 from .storage_canonical_validation import (
     reports_canonical_head,
@@ -508,6 +509,7 @@ class AtomicCanonicalInstaller:
         self._hooks._reconcile_selected_phase_advances(canonical)
         self._hooks._reconcile_unmaterialized_auto_break_triggers(canonical)
         notices = self._hooks._apply_acknowledgements(canonical, delete=False)
+        notices.extend(superseded_finish_notices(canonical, request))
         reconciliation = self._hooks._reconcile_with_shared_core(canonical, request)
         self._hooks._install_canonical(
             canonical,
@@ -818,6 +820,8 @@ class AtomicCanonicalInstaller:
         self._hooks._reconcile_selected_phase_advances(canonical, discarded)
         self._hooks._reconcile_unmaterialized_auto_break_triggers(canonical, discarded)
         notices = self._hooks._apply_acknowledgements(canonical, delete=False)
+        if strategy != "keep_remote":
+            notices.extend(superseded_finish_notices(canonical, request))
         if strategy == "keep_remote":
             self._hooks._clear_keep_remote_queues(queue_ids)
         return notices

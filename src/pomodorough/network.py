@@ -214,16 +214,20 @@ def _decode_http_error(body: bytes, status: int) -> ApiError:
 def _annotate_sync_capabilities(
     url: str, response: Any, result: dict[str, Any]
 ) -> dict[str, Any]:
-    if not url.endswith("/api/v1/sync"):
+    if not url.endswith(("/api/v1/sync", "/api/v1/bootstrap", "/api/v1/bootstrap/resolve")):
         return result
-    resp_headers = getattr(response, "headers", {}) or {}
+    resp_headers = getattr(response, "headers", None)
+    if resp_headers is None:
+        return result
     supports_comp = resp_headers.get("X-Pomodorough-Task-Completions") == "1"
     supports_plans = resp_headers.get("X-Pomodorough-Task-Plans") == "1"
-    if not (supports_comp or supports_plans):
-        return result
+    supports_open_ended = (
+        resp_headers.get("X-Pomodorough-Open-Ended") == "1" or supports_plans
+    )
     wrapped = TimedDocument(result, {})
     wrapped.supports_completions = supports_comp
     wrapped.supports_task_plans = supports_plans
+    wrapped.supports_open_ended = supports_open_ended
     return wrapped
 
 
@@ -1421,7 +1425,9 @@ class CloudService(QObject):
     bootstrap_resolved = Signal(object)
     bootstrap_conflict = Signal(object)
     revision_available = Signal(object)
+    revision_stream_state_changed = Signal(bool)
     authorization_stale = Signal()
+    sync_rejected = Signal(str)
     failure = Signal(str)
     account_deleted = Signal()
     account_deletion_failed = Signal(str)
@@ -1435,6 +1441,7 @@ class CloudService(QObject):
     authenticated = _CollaboratorAttribute("_state", "authenticated")
     busy = _CollaboratorAttribute("_state", "busy")
     deleting_account = _CollaboratorAttribute("_state", "deleting_account")
+    supports_open_ended = _CollaboratorAttribute("_state", "supports_open_ended")
     _sync_queued = _CollaboratorAttribute("_state", "sync_queued")
     _account_generation = _CollaboratorAttribute("_state", "account_generation")
     _shutting_down = _CollaboratorAttribute("_state", "shutting_down")
@@ -1850,6 +1857,15 @@ class CloudService(QObject):
                 raise ApiError(_text("network.error.sign_in_cancelled"))
             return self._state.access_token
 
+    @property
+    def revision_stream_connected(self) -> bool:
+        return bool(self._revisions.state.connected)
+
+    def _observe_response_capabilities(self, response: dict[str, Any]) -> None:
+        supported = getattr(response, "supports_open_ended", None)
+        if isinstance(supported, bool):
+            self._state.supports_open_ended = supported
+
     def sync(self, payload: dict[str, Any]) -> None:
         if self._state.busy:
             self._state.sync_queued = payload
@@ -1863,6 +1879,7 @@ class CloudService(QObject):
 
         def synchronized(response: dict[str, Any]) -> None:
             note_cloud_credential_recovery()
+            self._observe_response_capabilities(response)
             self.sync_ready.emit(response)
             self.status_changed.emit(self.strings.text("cloud.status.synced"))
             self.start_revision_stream()
@@ -1872,6 +1889,12 @@ class CloudService(QObject):
                 self._expire_session()
                 return
             _report_cloud_credential("sync", error)
+            if isinstance(error, ApiError) and error.status == 400:
+                self.status_changed.emit(
+                    self.strings.text("cloud.status.offline_retrying")
+                )
+                self.sync_rejected.emit(describe_failure(self.strings, error).sentence)
+                return
             self.status_changed.emit(self.strings.text("cloud.status.offline_retrying"))
             self.failure.emit(describe_failure(self.strings, error).sentence)
 
@@ -1925,6 +1948,7 @@ class CloudService(QObject):
 
         def ready(response: dict[str, Any]) -> None:
             note_cloud_credential_recovery()
+            self._observe_response_capabilities(response)
             self.bootstrap_ready.emit(response)
             self.status_changed.emit(self.strings.text("cloud.status.history_decision"))
 
@@ -1950,6 +1974,7 @@ class CloudService(QObject):
 
         def resolved(response: dict[str, Any]) -> None:
             note_cloud_credential_recovery()
+            self._observe_response_capabilities(response)
             self.bootstrap_resolved.emit(response)
             self.status_changed.emit(self.strings.text("cloud.status.synced"))
             self.start_revision_stream()
@@ -1988,6 +2013,7 @@ class CloudService(QObject):
             self._state.access_token,
             self._read_revision_stream,
             self._revision_stream_finished,
+            self.revision_stream_state_changed.emit,
         )
 
     def _read_revision_stream(self, reply: QNetworkReply) -> None:
@@ -2016,6 +2042,7 @@ class CloudService(QObject):
 
     def _expire_session(self) -> None:
         self.stop_revision_stream()
+        self._state.supports_open_ended = None
         self._accounts.expire_session()
         self.session_expired.emit()
         self.status_changed.emit(self.strings.text("cloud.status.session_expired"))
@@ -2073,6 +2100,7 @@ class CloudService(QObject):
 
     def _publish_sign_out(self, credentials: LogoutCredentials) -> None:
         self.stop_revision_stream()
+        self._state.supports_open_ended = None
         self._state.sign_out_pending = False
         self.signed_out.emit()
         self.status_changed.emit(self.strings.text("cloud.status.sign_in"))
