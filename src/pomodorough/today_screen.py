@@ -207,7 +207,7 @@ class TodayScreen(QWidget):
         col.addWidget(self.back_to_it)
         col.addWidget(self.controls_panel)
         col.addLayout(self.typed_start_slot)
-        col.setAlignment(Qt.AlignmentFlag.AlignTop)
+        col.addStretch(0)
 
     def _build_controls(self, layout: QVBoxLayout) -> None:
         row = QHBoxLayout()
@@ -361,11 +361,13 @@ class TodayScreen(QWidget):
         if self.day_column.isHidden():
             self._clock_sync_key = None
             self._clock_seen_widths.clear()
+            self._set_clock_vertical_policy(QSizePolicy.Policy.Ignored)
             if self.clock.minimumHeight() != 0:
                 self.clock.setMinimumHeight(0)
             if self.clock.maximumHeight() != width:
                 self.clock.setMaximumHeight(width)
             return
+        self._set_clock_vertical_policy(QSizePolicy.Policy.Expanding)
         day_hint = self.day_column.sizeHint()
         key = (
             self.scroll.width(),
@@ -385,6 +387,12 @@ class TodayScreen(QWidget):
         self._clock_seen_widths.add(width)
         if self.clock.minimumHeight() != width or self.clock.maximumHeight() != width:
             self.clock.setFixedHeight(width)
+
+    def _set_clock_vertical_policy(self, vertical: QSizePolicy.Policy) -> None:
+        policy = self.clock.sizePolicy()
+        if policy.verticalPolicy() != vertical:
+            policy.setVerticalPolicy(vertical)
+            self.clock.setSizePolicy(policy)
 
     def _size_strip(self, viewport_height: int, wide: bool) -> None:
         strip_ratio = 0.13 if wide else 0.064
