@@ -16,6 +16,21 @@ def _make_store(device_id: str, core: SharedCore) -> EventLogSyncStore:
     return EventLogSyncStore(conn, device_id, core.dispatch)
 
 
+def test_delivery_without_repeated_ack_and_paginated_reset() -> None:
+    store = _make_store("desktop", _make_core())
+    action = {"type": "pref.autoStart", "enabled": True}
+    event = store.record_local_action(action, 1_766_728_800_000)
+    store.apply_sync_response({"acks": [{"id": event["id"], "status": "duplicate"}]})
+    assert store.pending_events() == [event]
+    store.apply_sync_response({"events": [{**event, "seq": 1}]})
+    assert store.pending_events() == []
+    store.apply_sync_response({"reset": True, "hasMore": True, "headSeq": 2})
+    second = store.record_local_action(action, 1_766_728_800_001)
+    assert second["originSeq"] == 2
+    store.apply_sync_response({"baseSeq": 2, "snapshot": {"vectorClock": {"desktop": 2}}})
+    assert store.pending_events() == []
+
+
 def test_push_pages_retained_acknowledgements() -> None:
     store = _make_store("desktop", _make_core())
     action = {"type": "pref.autoStart", "enabled": True}
