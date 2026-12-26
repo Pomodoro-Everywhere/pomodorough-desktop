@@ -178,15 +178,29 @@ class ScreenNavigation(QWidget):
     def _show_menu_label(self, width: int | None) -> None:
         self._menu_label_width = width
         label = self.buttons[self._current].text()
-        shown = label
-        if width is not None:
-            room = max(0, width - self._menu_chrome_width())
-            metrics = self.menu_button.fontMetrics()
-            shown = metrics.elidedText(label, Qt.TextElideMode.ElideRight, room)
+        if width is None:
+            self.menu_button.setMaximumWidth(16_777_215)
+            shown = label
+        else:
+            self.menu_button.setMaximumWidth(max(1, width))
+            shown = self._elided_menu_label(label, width)
         if self.menu_button.text() != shown:
             self.menu_button.setText(shown)
         # An elided label keeps the full destination name one hover away.
         self.menu_button.setToolTip(label if shown != label else "")
+
+    def _elided_menu_label(self, label: str, width: int) -> str:
+        metrics = self.menu_button.fontMetrics()
+        room = max(0, width - self._menu_chrome_width())
+        shown = metrics.elidedText(label, Qt.TextElideMode.ElideRight, room)
+        for _ in range(2):
+            self.menu_button.setText(shown)
+            overshoot = self.menu_button.minimumSizeHint().width() - width
+            if overshoot <= 0 or room <= 0:
+                break
+            room = max(0, room - overshoot)
+            shown = metrics.elidedText(label, Qt.TextElideMode.ElideRight, room)
+        return shown
 
     def _menu_chrome_width(self) -> int:
         """Menu button width spent on padding, border and the menu arrow."""
