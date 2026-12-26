@@ -119,6 +119,8 @@ class TodayScreen(QWidget):
         ] | None = None
         self._secondary_command = "finish"
         self._observed_focus: str | None = None
+        self._clock_sync_key: tuple[Any, ...] | None = None
+        self._clock_seen_widths: set[int] = set()
         self._status_labels = status_labels_for(strings)
         self._row_widgets: dict[str, TodayTaskRow] = {}
         self.setObjectName("todayScreen")
@@ -133,6 +135,7 @@ class TodayScreen(QWidget):
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll.setWidgetResizable(True)
         self.scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.scroll.installEventFilter(self)
         outer.addWidget(self.scroll, 1)
 
         self._body = QWidget()
@@ -344,11 +347,44 @@ class TodayScreen(QWidget):
             self._render_finished(*self._last_finished_args)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        if watched is self.clock_column and event.type() in (QEvent.Type.Resize, QEvent.Type.LayoutRequest):
-            width = self.clock_column.contentsRect().width()
-            self.clock.setMaximumHeight(width)
-            self.clock.setMinimumHeight(0 if self.day_column.isHidden() else width)
+        if (
+            watched is self.clock_column
+            and event.type() in (QEvent.Type.Resize, QEvent.Type.LayoutRequest)
+        ) or (watched is self.scroll and event.type() == QEvent.Type.Resize):
+            self._sync_clock_height()
         return super().eventFilter(watched, event)
+
+    def _sync_clock_height(self) -> None:
+        width = self.clock_column.contentsRect().width()
+        if width <= 0:
+            return
+        if self.day_column.isHidden():
+            self._clock_sync_key = None
+            self._clock_seen_widths.clear()
+            if self.clock.minimumHeight() != 0:
+                self.clock.setMinimumHeight(0)
+            if self.clock.maximumHeight() != width:
+                self.clock.setMaximumHeight(width)
+            return
+        day_hint = self.day_column.sizeHint()
+        key = (
+            self.scroll.width(),
+            self.scroll.height(),
+            self._wide,
+            day_hint.width(),
+            day_hint.height(),
+            self.finished_container.sizeHint().height(),
+        )
+        if key != self._clock_sync_key:
+            self._clock_sync_key = key
+            self._clock_seen_widths.clear()
+        if width in self._clock_seen_widths and width > self.clock.minimumHeight():
+            # Scrollbar hide/show oscillated between two widths; keep the shorter
+            # height that fits without the scrollbar so layout converges.
+            return
+        self._clock_seen_widths.add(width)
+        if self.clock.minimumHeight() != width or self.clock.maximumHeight() != width:
+            self.clock.setFixedHeight(width)
 
     def _size_strip(self, viewport_height: int, wide: bool) -> None:
         strip_ratio = 0.13 if wide else 0.064

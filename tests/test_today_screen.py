@@ -74,6 +74,20 @@ class TodayScreenTests(unittest.TestCase):
                 self.assertEqual(window.clock.width(), window.today_screen.clock_column.width())
                 self.assertEqual(window.clock.height(), window.clock.width())
 
+    def test_dial_height_sync_converges_across_scrollbar_threshold(self) -> None:
+        app = _app()
+        with tempfile.TemporaryDirectory() as tmp:
+            with _window(Path(tmp)) as window:
+                window.show()
+                for height in range(600, 724, 4):
+                    window.resize(395, height)
+                    for _ in range(4):
+                        app.processEvents()
+                    self.assertLessEqual(window.clock.height(), window.today_screen.clock_column.width())
+                    self.assertGreater(window.clock.height(), 0)
+                self.assertEqual(window.clock.width(), window.today_screen.clock_column.width())
+                self.assertEqual(window.clock.height(), window.clock.width())
+
     def test_row_rest_vs_focus_actions_and_keyboard_reorder(self) -> None:
         app = _app()
         with tempfile.TemporaryDirectory() as tmp:
