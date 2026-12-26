@@ -2521,23 +2521,39 @@ class Store:
         self, state: dict[str, Any], now_ms: int
     ) -> ProjectionApplyV2:
         """Keep local timer actions visible while their exact request awaits retry."""
-        commands = state["projectionPending"]
-        try:
-            claimed = (self.pending_sync() or {}).get("commands", []) if commands else []
-        except ValueError:
-            # A corrupt claim still blocks sync, but cannot authorize local replay.
-            claimed = []
-        wire = self._sync_storage._wire_commands
-        if not claimed or claimed != wire(state["pending"][:len(claimed)]):
-            return self.projected_state(now_ms=now_ms, state=state)
-        # Claiming retires delivery proof. Only presentation and validation
-        # can include this prefix; reconciliation must still use real proof.
         request = self._projected_state_request(now_ms, state)
         head = self.canonical_head()
-        if head and not request["pending"]["commands"]:
-            ids = self.delivery_proof()["commands"] + [item["id"] for item in claimed]
-            if self._safe_domain_queue(ids, commands, head):
-                request["pending"]["commands"] = [self._with_device_id(c) for c in wire(commands)]
+        domains = {"commands": "pending", "taskOperations": "pendingTasks",
+                   "selectedTaskOperations": "pendingSelectedTasks"}
+        if not head or not any(state[key] for key in domains.values()):
+            return self._apply_projection(request)
+        try:
+            retry = self.pending_sync()
+        except ValueError:
+            # A corrupt claim still blocks sync, but cannot authorize local replay.
+            retry = None
+        if not retry:
+            return self._apply_projection(request)
+        # Claiming retires delivery proof. Only presentation and validation
+        # can include this prefix; reconciliation must still use real proof.
+        proof = self.delivery_proof()
+        for domain, key in domains.items():
+            claimed = retry.get(domain, [])
+            if not claimed or request["pending"][domain]:
+                continue
+            prefix = state[key][:len(claimed)]
+            operations = state[key]
+            if domain == "commands":
+                prefix = self._sync_storage._wire_commands(prefix)
+                operations = self._sync_storage._wire_commands(state["projectionPending"])
+            elif domain == "selectedTaskOperations":
+                prefix = self._sync_storage._wire_preference_operations(
+                    prefix, "Pending selected-task operation is corrupted.")
+            if prefix != claimed:
+                continue
+            ids = proof.get(domain, []) + [item["id"] for item in claimed]
+            if self._safe_domain_queue(ids, operations, head):
+                request["pending"][domain] = [self._with_device_id(op) for op in operations]
         return self._apply_projection(request)
 
     def _terminal_action_context(self, timer: dict[str, Any], now_ms: int,
@@ -4010,7 +4026,7 @@ class Store:
                 return tasks
             effective = int(time.time() * 1000) if now_ms is None else now_ms
             state = self.load(projection=True)
-            return self.projected_state(now_ms=effective, state=state).tasks
+            return self.timer_action_projection(state, effective).tasks
 
         result = self._day_plans.apply_action(
             action,

@@ -69,6 +69,23 @@ def test_offline_next_session_keeps_exact_retry(tmp_path, finish):
     assert store.sync_payload() == retry
 
 
+def test_second_offline_typed_focus_keeps_its_task(tmp_path):
+    store = Store(tmp_path / "state.sqlite3", shared_core=SharedCore())
+    start = int(time.time() * 1000) - 5_000
+    request = store.sync_payload()
+    store.apply_sync(_response(request, 1, None, [], start, (start, 0)), request)
+    terminal = LocalTimer(store)
+    terminal.typed_start("Write report")
+    retry = store.sync_payload()
+    assert retry["taskOperations"] and retry["selectedTaskOperations"]
+    terminal.issue("cancel")
+    terminal.typed_start("Buy groceries")
+    task = next(t for t in terminal.tasks if t["title"] == "Buy groceries")
+    assert terminal.timer["status"] == "running"
+    assert terminal.timer["taskId"] == task["id"]
+    assert store.sync_payload() == retry
+
+
 def test_terminal_can_cancel_claimed_pause(tmp_path):
     store = Store(tmp_path / "state.sqlite3", shared_core=SharedCore())
     start = int(time.time() * 1000) - 5_000
