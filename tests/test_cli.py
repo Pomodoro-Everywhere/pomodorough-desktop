@@ -451,7 +451,7 @@ class CliTests(unittest.TestCase):
             owned_store = store_type.return_value
             owned_store.load.return_value = stored_state
             owned_store.effective_timer_now_ms.return_value = 1
-            owned_store.projected_state.return_value = projection
+            owned_store.timer_action_projection.return_value = projection
             owned_store.projected_settings.return_value = (
                 self.store.projected_settings(stored_state, projection)
             )

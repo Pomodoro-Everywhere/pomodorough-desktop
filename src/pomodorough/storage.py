@@ -2203,7 +2203,7 @@ class Store:
     def _active_focus_timer_locked(self, now_ms: int) -> dict[str, Any] | None:
         try:
             state = self.load(projection=True)
-            timer = self.projected_state(now_ms=now_ms, state=state).canonical_timer
+            timer = self.timer_action_projection(state, now_ms).canonical_timer
         except ValueError:
             try:
                 snapshot = self.get_meta("snapshot", {})
@@ -2299,7 +2299,7 @@ class Store:
         if rows is None:
             effective_ms = int(time.time() * 1000) if now_ms is None else now_ms
             state = self.load(projection=True)
-            rows = self.projected_state(now_ms=effective_ms, state=state).history
+            rows = self.timer_action_projection(state, effective_ms).history
         core = self._shared_core or _default_shared_core()
         try:
             return timer_break_length_v1(core, break_phase, durations_ms, core_history(rows))
@@ -2372,7 +2372,7 @@ class Store:
             else self.effective_timer_now_ms(timer, physical_ms=now_ms)
         )
         state = self.load(projection=True)
-        projection = self.projected_state(now_ms=effective_now_ms, state=state)
+        projection = self.timer_action_projection(state, effective_now_ms)
         settings = self.projected_settings(state, projection)
         policy = self._completion_policy.command_request(
             command_type, timer, projection.canonical_timer, automatic,
@@ -2517,11 +2517,50 @@ class Store:
             self._after_local_mutation_locked()
         return [cancelled, cleared]
 
+    def timer_action_projection(
+        self, state: dict[str, Any], now_ms: int
+    ) -> ProjectionApplyV2:
+        """Keep local timer actions visible while their exact request awaits retry."""
+        request = self._projected_state_request(now_ms, state)
+        head = self.canonical_head()
+        domains = {"commands": "pending", "taskOperations": "pendingTasks",
+                   "selectedTaskOperations": "pendingSelectedTasks"}
+        if not head or not any(state[key] for key in domains.values()):
+            return self._apply_projection(request)
+        try:
+            retry = self.pending_sync()
+        except ValueError:
+            # A corrupt claim still blocks sync, but cannot authorize local replay.
+            retry = None
+        if not retry:
+            return self._apply_projection(request)
+        # Claiming retires delivery proof. Only presentation and validation
+        # can include this prefix; reconciliation must still use real proof.
+        proof = self.delivery_proof()
+        for domain, key in domains.items():
+            claimed = retry.get(domain, [])
+            if not claimed or request["pending"][domain]:
+                continue
+            prefix = state[key][:len(claimed)]
+            operations = state[key]
+            if domain == "commands":
+                prefix = self._sync_storage._wire_commands(prefix)
+                operations = self._sync_storage._wire_commands(state["projectionPending"])
+            elif domain == "selectedTaskOperations":
+                prefix = self._sync_storage._wire_preference_operations(
+                    prefix, "Pending selected-task operation is corrupted.")
+            if prefix != claimed:
+                continue
+            ids = proof.get(domain, []) + [item["id"] for item in claimed]
+            if self._safe_domain_queue(ids, operations, head):
+                request["pending"][domain] = [self._with_device_id(op) for op in operations]
+        return self._apply_projection(request)
+
     def _terminal_action_context(self, timer: dict[str, Any], now_ms: int,
                                  statuses: set[str], error: str, *, validate_task: bool = False
                                  ) -> tuple[dict[str, Any], str, dict[str, int], str | None]:
         state = self.load(projection=True)
-        projection = self.projected_state(now_ms=now_ms, state=state)
+        projection = self.timer_action_projection(state, now_ms)
         current = projection.canonical_timer
         if not self._is_action_timer(current, timer, statuses):
             current = self._retained_terminal_context(state, timer, statuses)
@@ -3987,7 +4026,7 @@ class Store:
                 return tasks
             effective = int(time.time() * 1000) if now_ms is None else now_ms
             state = self.load(projection=True)
-            return self.projected_state(now_ms=effective, state=state).tasks
+            return self.timer_action_projection(state, effective).tasks
 
         result = self._day_plans.apply_action(
             action,
