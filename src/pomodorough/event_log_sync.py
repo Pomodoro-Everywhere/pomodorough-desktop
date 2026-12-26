@@ -165,9 +165,10 @@ class EventLogSyncStore:
             log_epoch = int(meta["log_epoch"])
             last_seq = int(meta["last_seq"])
             complete_reset = response.get("reset") and not response.get("hasMore")
-            replaced = response.get("reset") and int(response.get("logEpoch", log_epoch)) > log_epoch
+            replaced = response.get("reset") and int(response.get("logEpoch", log_epoch)) != log_epoch
             displaced = self._replace_epoch(response) if replaced else {}
-            next_origin_seq = 1 if complete_reset or replaced else int(meta["next_origin_seq"])
+            next_origin_seq = (int(response.get("originHead", 0)) + 1
+                               if complete_reset or replaced else int(meta["next_origin_seq"]))
             max_at_ms = int(meta["max_at_ms"])
             snapshot_json = meta["snapshot_json"]
             if response.get("reset") or response.get("snapshot") is not None:
