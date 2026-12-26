@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+from pathlib import Path
 
 from pomodorough.event_log_sync import CompactionPolicy, EventLogSyncStore
 from pomodorough.shared_core import SharedCore
@@ -13,6 +14,63 @@ def _make_core() -> SharedCore:
 def _make_store(device_id: str, core: SharedCore) -> EventLogSyncStore:
     conn = sqlite3.connect(":memory:")
     return EventLogSyncStore(conn, device_id, core.dispatch)
+
+
+def test_delivery_without_repeated_ack_and_paginated_reset() -> None:
+    store = _make_store("desktop", _make_core())
+    action = {"type": "pref.autoStart", "enabled": True}
+    event = store.record_local_action(action, 1_766_728_800_000)
+    store.apply_sync_response({"acks": [{"id": event["id"], "status": "duplicate"}]})
+    assert store.pending_events() == [event]
+    store.apply_sync_response({"events": [{**event, "seq": 1}]})
+    assert store.pending_events() == []
+    store.apply_sync_response({"reset": True, "hasMore": True, "headSeq": 2})
+    second = store.record_local_action(action, 1_766_728_800_001)
+    assert second["originSeq"] == 2
+    store.apply_sync_response({"baseSeq": 2, "snapshot": {"vectorClock": {"desktop": 2}}})
+    assert store.pending_events() == []
+
+
+def test_push_pages_retained_acknowledgements() -> None:
+    store = _make_store("desktop", _make_core())
+    action = {"type": "pref.autoStart", "enabled": True}
+    batch = [store.record_local_action(action, 1_766_728_800_000) for _ in range(500)]
+    acks = [{"id": event["id"], "status": "accepted", "seq": 1001 + i}
+            for i, event in enumerate(batch)]
+    store.apply_sync_response({"acks": acks, "headSeq": 1500, "hasMore": True})
+    extra = store.record_local_action(action, 1_766_728_801_000)
+    assert store.build_sync_request()["push"] == batch
+    store.apply_sync_response({"acks": acks, "headSeq": 1500, "events": [
+        {**event, "seq": ack["seq"]} for event, ack in zip(batch, acks, strict=True)
+    ]})
+    assert store.build_sync_request()["push"] == [extra]
+
+
+def test_ack_before_delta_survives_restart(tmp_path: Path) -> None:
+    core = _make_core()
+    path = tmp_path / "events.db"
+    now = 1_766_728_800_000
+    conn = sqlite3.connect(path)
+    store = EventLogSyncStore(conn, "desktop", core.dispatch)
+    event = store.record_local_action({"type": "pref.autoStart", "enabled": True}, now)
+    other = {**event, "id": "other", "deviceId": "phone", "atMs": now - 1, "seq": 1,
+             "action": {"type": "pref.autoStart", "enabled": False}}
+    store.apply_sync_response({
+        "logEpoch": 1, "headSeq": 2, "hasMore": True, "events": [other],
+        "acks": [{"id": event["id"], "status": "accepted", "seq": 2}],
+    })
+    conn.close()
+    conn = sqlite3.connect(path)
+    store = EventLogSyncStore(conn, "desktop", core.dispatch)
+    assert store.build_sync_request()["afterSeq"] == 1
+    assert store.reduce(now)["autoStartBreaks"] is True
+    store.apply_sync_response({
+        "logEpoch": 1, "headSeq": 2, "hasMore": False, "events": [{**event, "seq": 2}],
+        "acks": [{"id": event["id"], "status": "duplicate", "seq": 2}],
+    })
+    assert store.pending_events() == []
+    assert store.reduce(now)["autoStartBreaks"] is True
+    conn.close()
 
 
 def test_desktop_sync_v2_server_delta_and_compaction_roundtrip() -> None:
