@@ -185,7 +185,11 @@ def _format_local_clock(timestamp: str, tz: tzinfo | None = None) -> str:
     ms = parse_timestamp_ms(timestamp)
     if ms is None:
         return ""
-    dt = datetime.fromtimestamp(ms / 1000, tz=timezone.utc).astimezone(tz)
+    utc = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(milliseconds=ms)
+    try:
+        dt = utc.astimezone(tz)
+    except (OSError, OverflowError, ValueError):
+        dt = utc
     return dt.strftime("%H:%M")
 
 

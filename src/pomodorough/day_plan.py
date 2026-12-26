@@ -9,7 +9,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
 
@@ -29,7 +29,11 @@ _INCARNATION_RE = re.compile(r"^[0-9a-f]{64}$")
 def local_today_iso(now_ms: int | None = None) -> str:
     if now_ms is None:
         return datetime.now().astimezone().date().isoformat()
-    return datetime.fromtimestamp(now_ms / 1000).astimezone().date().isoformat()
+    utc = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(milliseconds=now_ms)
+    try:
+        return utc.astimezone().date().isoformat()
+    except (OSError, OverflowError, ValueError):
+        return utc.date().isoformat()
 
 
 def _plan_tasks_payload(

@@ -308,8 +308,7 @@ class MainWindowViewMixin(
         self.settings_button.setIconSize(QSize(24, 24))
         icon = QIcon.fromTheme("settings-configure")
         if icon.isNull():
-            self.settings_button.setText("⚙")
-            self.settings_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+            self.settings_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
         else:
             self.settings_button.setIcon(icon)
             self.settings_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
@@ -600,28 +599,40 @@ class MainWindowViewMixin(
 
     def _reflow_navigation(self) -> None:
         navigation = getattr(self, "navigation", None)
-        if navigation is None:
+        central = self.centralWidget()
+        if navigation is None or central is None or central.width() <= 0:
             return
         need_row, need_menu = navigation.measured_nav_needs()
         avail_no_date = self._header_nav_avail(include_date=False)
-        if avail_no_date <= 0:
-            return
         avail_with_date = self._header_nav_avail(include_date=True)
-        show_date = need_row <= avail_with_date
+        show_date = avail_with_date > 0 and need_row <= avail_with_date
         if hasattr(self, "date_label"):
             self.date_label.setVisible(show_date)
         avail = avail_with_date if show_date else avail_no_date
-        if self._fit_account_label_for_row(need_row - avail):
+        if avail > 0 and self._fit_account_label_for_row(need_row - avail):
             navigation.set_nav_mode("row")
             width = need_row
         else:
             navigation.set_nav_mode("menu")
-            if need_menu > avail:
-                self._fit_account_label_for_row(need_menu - avail)
-                avail = self._header_nav_avail(include_date=False)
+            if need_menu > avail and self._fit_account_label_for_row(need_menu - avail):
+                avail = self._header_nav_avail(
+                    include_date=False, wrapped_account=True
+                )
+            elif avail < 48:
+                self._wrap_account_for_menu(48 - avail)
+                avail = self._header_nav_avail(
+                    include_date=False, wrapped_account=True
+                )
             width = min(need_menu, max(1, avail))
             navigation.fit_menu_label(width)
         self._sync_nav_extent(navigation, width)
+
+    def _wrap_account_for_menu(self, shortfall: int) -> None:
+        account = getattr(self, "account_button", None)
+        if account is None or shortfall <= 0:
+            return
+        one_line = self._action_need(account)
+        account.set_width_budget(max(1, one_line - shortfall))
 
     def _fit_account_label_for_row(self, shortfall: int) -> bool:
         account = getattr(self, "account_button", None)
@@ -658,13 +669,19 @@ class MainWindowViewMixin(
         header = self._header_band.minimumSizeHint().height()
         self.page_stack.setMinimumHeight(max(0, minimum_height - chrome - header))
 
-    def _header_nav_avail(self, *, include_date: bool = False) -> int:
+    def _header_nav_avail(
+        self, *, include_date: bool = False, wrapped_account: bool = False
+    ) -> int:
         central = self.centralWidget()
         if central is None or central.width() <= 0:
             return 0
-        return central.width() - self._header_chrome_width(include_date=include_date)
+        return central.width() - self._header_chrome_width(
+            include_date=include_date, wrapped_account=wrapped_account
+        )
 
-    def _header_chrome_width(self, *, include_date: bool = False) -> int:
+    def _header_chrome_width(
+        self, *, include_date: bool = False, wrapped_account: bool = False
+    ) -> int:
         margins = self.outer_layout.contentsMargins()
         band = self._header_layout.contentsMargins()
         chrome = margins.left() + margins.right() + band.left() + band.right()
@@ -673,17 +690,19 @@ class MainWindowViewMixin(
         if include_date and hasattr(self, "date_label") and self.date_label.text():
             chrome += self.date_label.sizeHint().width() + gap
         chrome += self._action_need(getattr(self, "settings_button", None))
-        chrome += self._action_need(getattr(self, "account_button", None))
+        chrome += self._action_need(
+            getattr(self, "account_button", None), use_budget=wrapped_account
+        )
         return chrome
 
     @staticmethod
-    def _action_need(action: QWidget | None) -> int:
+    def _action_need(action: QWidget | None, *, use_budget: bool = False) -> int:
         if action is None or action.isHidden():
             return 0
         try:
             hint = (
                 action.one_line_size_hint()
-                if isinstance(action, WrappingPushButton)
+                if isinstance(action, WrappingPushButton) and not use_budget
                 else action.sizeHint()
             )
             return max(

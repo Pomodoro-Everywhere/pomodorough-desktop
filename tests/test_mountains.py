@@ -6,10 +6,10 @@ import json
 import os
 import tempfile
 import unittest
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from unittest.mock import patch
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -57,6 +57,37 @@ def _focus_row(
     return row
 
 
+class _UsEasternFallback(tzinfo):
+    """Pure-Python US Eastern DST fallback for Windows CI without tzdata."""
+
+    @staticmethod
+    def _nth_sunday(year: int, month: int, n: int) -> date:
+        first = date(year, month, 1)
+        offset = (6 - first.weekday()) % 7
+        return date(year, month, 1 + offset + 7 * (n - 1))
+
+    def dst(self, dt: datetime | None) -> timedelta:
+        if dt is None:
+            return timedelta(0)
+        start = datetime.combine(self._nth_sunday(dt.year, 3, 2), datetime.min.time()).replace(hour=2)
+        end = datetime.combine(self._nth_sunday(dt.year, 11, 1), datetime.min.time()).replace(hour=2)
+        naive = dt.replace(tzinfo=None)
+        return timedelta(hours=1) if start <= naive < end else timedelta(0)
+
+    def utcoffset(self, dt: datetime | None) -> timedelta:
+        return timedelta(hours=-5) + self.dst(dt)
+
+    def tzname(self, dt: datetime | None) -> str:
+        return "EDT" if self.dst(dt) else "EST"
+
+
+def _ny_tz() -> tzinfo:
+    try:
+        return ZoneInfo("America/New_York")
+    except ZoneInfoNotFoundError:
+        return _UsEasternFallback()
+
+
 class LandscapeCoreContractTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -99,7 +130,7 @@ class LandscapeCoreContractTests(unittest.TestCase):
                 self.assertEqual(list(result.peaks), expected["peaks"])
 
     def test_dst_spring_forward_and_fall_back_days_accepted_by_core(self) -> None:
-        ny = ZoneInfo("America/New_York")
+        ny = _ny_tz()
         spring = build_spans("day", date(2026, 3, 8), tz=ny)
         fall = build_spans("day", date(2026, 11, 1), tz=ny)
         spring_hours = (

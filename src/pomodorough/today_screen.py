@@ -30,6 +30,7 @@ from .core import (
     shown_run_minutes,
     task_summaries_today,
 )
+from .day_plan import local_today_iso
 from .localization import Strings
 from .shared_core import DayPlanResult
 from .task_undo_banner import TaskUndoBanner
@@ -504,11 +505,7 @@ class TodayScreen(QWidget):
     def _finished_today(
         history: list[dict[str, Any]], now_ms: int | None
     ) -> list[dict[str, Any]]:
-        reference = (
-            datetime.fromtimestamp(now_ms / 1000).astimezone().date()
-            if now_ms is not None
-            else datetime.now().astimezone().date()
-        )
+        reference = local_today_iso(now_ms)
         rows: list[tuple[int, dict[str, Any]]] = []
         for item in history:
             if item.get("phase") != "focus" or item.get("status") != "completed":
@@ -517,7 +514,7 @@ class TodayScreen(QWidget):
             ms = parse_timestamp_ms(stamp if isinstance(stamp, str) else None)
             if ms is None:
                 continue
-            if datetime.fromtimestamp(ms / 1000).astimezone().date() == reference:
+            if local_today_iso(ms) == reference:
                 rows.append((ms, item))
         rows.sort(key=lambda pair: pair[0])
         return [item for _ms, item in rows]
