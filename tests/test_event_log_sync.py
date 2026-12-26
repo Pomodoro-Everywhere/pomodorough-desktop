@@ -1,0 +1,186 @@
+from __future__ import annotations
+
+import sqlite3
+
+from pomodorough.event_log_sync import CompactionPolicy, EventLogSyncStore
+from pomodorough.shared_core import SharedCore
+
+
+def _make_core() -> SharedCore:
+    return SharedCore()
+
+
+def _make_store(device_id: str, core: SharedCore) -> EventLogSyncStore:
+    conn = sqlite3.connect(":memory:")
+    return EventLogSyncStore(conn, device_id, core.dispatch)
+
+
+def test_desktop_sync_v2_server_delta_and_compaction_roundtrip() -> None:
+    core = _make_core()
+    base_ms = 1_766_728_800_000
+    task_a = core.dispatch("task.identity.v1", {"title": "Ship Sync v2"})["id"]
+
+    dev1 = _make_store("desktop-dev-1", core)
+    dev2 = _make_store("desktop-dev-2", core)
+
+    ev1 = dev1.record_local_action({"type": "task.upsert", "taskId": task_a, "title": "Ship Sync v2"}, base_ms + 1000)
+    ev2 = dev1.record_local_action({"type": "task.complete", "taskId": task_a, "done": True}, base_ms + 2000)
+    req1 = dev1.build_sync_request()
+    assert req1["afterSeq"] == 0
+    assert len(req1["push"]) == 2
+
+    # Simulated server assigns seq 1, 2.
+    server_events = [
+        {**ev1, "seq": 1},
+        {**ev2, "seq": 2},
+    ]
+    res1 = dev1.apply_sync_response({
+        "serverTimeMs": base_ms + 3000,
+        "logEpoch": 1,
+        "reset": False,
+        "headSeq": 2,
+        "baseSeq": 0,
+        "hasMore": False,
+        "snapshot": None,
+        "acks": [{"id": ev1["id"], "status": "accepted", "seq": 1}, {"id": ev2["id"], "status": "accepted", "seq": 2}],
+        "events": server_events,
+    })
+    assert res1["rejected"] == []
+    assert dev1.pending_events() == []
+    assert dev1.build_sync_request()["afterSeq"] == 2
+
+    # Dev2 pulls incremental delta.
+    dev2.apply_sync_response({
+        "serverTimeMs": base_ms + 4000,
+        "logEpoch": 1,
+        "reset": False,
+        "headSeq": 2,
+        "baseSeq": 0,
+        "hasMore": False,
+        "snapshot": None,
+        "acks": [],
+        "events": server_events,
+    })
+    r1 = dev1.reduce(base_ms + 5000)
+    r2 = dev2.reduce(base_ms + 5000)
+    assert r1["tasks"] == r2["tasks"]
+    assert r1["taskCompletions"] == r2["taskCompletions"]
+    assert r1["taskCompletions"][0]["done"] is True
+
+
+def test_desktop_iroh_v3_compaction_and_long_offline_peer_catchup() -> None:
+    core = _make_core()
+    base_ms = 1_766_728_800_000
+    t_old = core.dispatch("task.identity.v1", {"title": "Old Task"})["id"]
+    t_new = core.dispatch("task.identity.v1", {"title": "New Task"})["id"]
+
+    peer_a = _make_store("desktop-peer-a", core)
+    peer_b = _make_store("desktop-peer-b", core)
+    peer_offline = _make_store("desktop-peer-off", core)
+
+    # Seed initial events on peer_a and sync to peer_b + peer_offline.
+    peer_a.record_local_action({"type": "task.upsert", "taskId": t_old, "title": "Old Task"}, base_ms + 1000)
+    peer_a.record_local_action({"type": "pref.autoStart", "enabled": True}, base_ms + 2000)
+    for peer in (peer_b, peer_offline):
+        delta = peer_a.build_iroh_delta("room-z", peer.build_iroh_hello("room-z"))
+        peer.apply_iroh_delta(delta, base_ms + 3000)
+        back = peer.build_iroh_delta("room-z", peer_a.build_iroh_hello("room-z"))
+        peer_a.apply_iroh_delta(back, base_ms + 3000)
+
+    # 45 days later: peer_a deletes t_old, adds t_new, finishes focus timer, syncs to peer_b, then shrinks DB.
+    later_ms = base_ms + 45 * 24 * 60 * 60 * 1000
+    peer_a.record_local_action({"type": "task.delete", "taskId": t_old}, later_ms)
+    peer_a.record_local_action({"type": "task.upsert", "taskId": t_new, "title": "New Task"}, later_ms + 1000)
+    peer_a.record_local_action(
+        {"type": "timer.start", "timerId": "tm-1", "phase": "focus", "plannedDurationMs": 60_000, "taskId": t_new},
+        later_ms + 2000,
+    )
+    peer_a.record_local_action({"type": "timer.finish", "timerId": "tm-1"}, later_ms + 50_000)
+
+    # Confirm pending into synced on peer_a (in Iroh-only rooms, local ops are stored as synced or pending).
+    delta_ab = peer_a.build_iroh_delta("room-z", peer_b.build_iroh_hello("room-z"))
+    peer_b.apply_iroh_delta(delta_ab, later_ms + 60_000)
+    # Mirror peer_b's synced copy back to peer_a and compact peer_b.
+    delta_ba = peer_b.build_iroh_delta("room-z", peer_a.build_iroh_hello("room-z"))
+    peer_a.apply_iroh_delta(delta_ba, later_ms + 60_000)
+    # Compact peer_b (peer_b has 6 rows in synced_events; peer_a already has them all; peer_offline is >30d stale).
+    compacted = peer_b.maybe_compact_local(
+        later_ms + 65_000,
+        CompactionPolicy(trigger_row_count=4, min_tail_events=1, max_uncompacted_rows=100),
+    )
+    assert compacted is True
+    assert len(peer_b.synced_events()) == 1
+
+    # peer_offline worked on day 10: stale upsert of t_old + valid offline focus timer!
+    day10_ms = base_ms + 10 * 24 * 60 * 60 * 1000
+    peer_offline.record_local_action({"type": "task.upsert", "taskId": t_old, "title": "Old Task"}, day10_ms)
+    peer_offline.record_local_action(
+        {"type": "timer.start", "timerId": "tm-off", "phase": "focus", "plannedDurationMs": 60_000},
+        day10_ms + 1000,
+    )
+    peer_offline.record_local_action({"type": "timer.finish", "timerId": "tm-off"}, day10_ms + 40_000)
+
+    # peer_offline reconnects to compacted peer_b!
+    delta_bo = peer_b.build_iroh_delta("room-z", peer_offline.build_iroh_hello("room-z"))
+    assert delta_bo["snapshot"] is not None
+    peer_offline.apply_iroh_delta(delta_bo, later_ms + 70_000)
+
+    delta_ob = peer_offline.build_iroh_delta("room-z", peer_b.build_iroh_hello("room-z"))
+    peer_b.apply_iroh_delta(delta_ob, later_ms + 70_000)
+
+    final_now = later_ms + 80_000
+    res_b = peer_b.reduce(final_now)
+    res_o = peer_offline.reduce(final_now)
+    assert res_b["tasks"] == res_o["tasks"]
+    assert res_b["history"] == res_o["history"]
+    assert [t["id"] for t in res_b["tasks"]] == [t_new]
+    assert len(res_b["history"]) == 2
+
+
+def test_desktop_handles_null_seq_advances_clock_and_resets_origin_seq() -> None:
+    core = _make_core()
+    store = _make_store("desk-rehyd", core)
+    base_ms = 1_766_728_800_000
+
+    # B3 + B4 + B5: null seq from Android/JSON + compactedAtMs + own vectorClock advance.
+    store.apply_iroh_delta(
+        {
+            "type": "event_log_delta",
+            "roomId": "r",
+            "deviceId": "android-1",
+            "snapshot": {"version": 1, "compactedAtMs": base_ms + 100_000, "vectorClock": {"desk-rehyd": 4}},
+            "events": [
+                {
+                    "seq": None,
+                    "id": "and-1",
+                    "deviceId": "android-1",
+                    "originSeq": 1,
+                    "atMs": base_ms + 90_000,
+                    "action": {"type": "pref.autoStart", "enabled": True},
+                }
+            ],
+            "vectorClock": {"desk-rehyd": 4, "android-1": 1},
+            "compactedClock": {"desk-rehyd": 4},
+        },
+        base_ms + 100_000,
+    )
+    ev1 = store.record_local_action({"type": "pref.autoStart", "enabled": False}, base_ms + 50_000)
+    assert ev1["originSeq"] == 5
+    assert ev1["atMs"] == base_ms + 100_001
+
+    # Log epoch reset restarts next_origin_seq at 1.
+    store.apply_sync_response(
+        {
+            "serverTimeMs": base_ms + 200_000,
+            "logEpoch": 2,
+            "reset": True,
+            "headSeq": 0,
+            "baseSeq": 0,
+            "hasMore": False,
+            "snapshot": None,
+            "acks": [{"id": ev1["id"], "status": "accepted"}],
+            "events": [],
+        }
+    )
+    ev2 = store.record_local_action({"type": "pref.autoStart", "enabled": True}, base_ms + 200_000)
+    assert ev2["originSeq"] == 1
