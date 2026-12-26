@@ -165,19 +165,26 @@ class EventLogSyncStore:
             device_id = str(meta["device_id"])
             log_epoch = int(meta["log_epoch"])
             last_seq = int(meta["last_seq"])
-            next_origin_seq = 1 if response.get("reset") else int(meta["next_origin_seq"])
+            complete_reset = response.get("reset") and not response.get("hasMore")
+            next_origin_seq = 1 if complete_reset else int(meta["next_origin_seq"])
             max_at_ms = int(meta["max_at_ms"])
             snapshot_json = meta["snapshot_json"]
             if response.get("reset") or response.get("snapshot") is not None:
                 snap = response.get("snapshot")
                 snapshot_json = json.dumps(snap, separators=(",", ":")) if snap else None
                 self._conn.execute("DELETE FROM event_log_synced")
+                if snap:
+                    self._prune_covered(snap.get("vectorClock", {}))
                 log_epoch = int(response.get("logEpoch", log_epoch))
                 last_seq = int(response.get("baseSeq", 0))
                 if snap and int(snap.get("compactedAtMs") or 0) > max_at_ms:
                     max_at_ms = int(snap["compactedAtMs"])
             for ev in response.get("events", []):
                 self._upsert_synced_event(ev)
+                self._conn.execute(
+                    "DELETE FROM event_log_pending WHERE id = ? AND device_id = ? AND origin_seq = ?",
+                    (ev["id"], ev["deviceId"], ev["originSeq"]),
+                )
                 last_seq = max(last_seq, int(ev.get("seq") or 0))
                 max_at_ms = max(max_at_ms, int(ev["atMs"]))
             for ack in response.get("acks", []):
@@ -185,8 +192,7 @@ class EventLogSyncStore:
                     rejected.append(ack)
                 elif ack.get("status") in ("accepted", "duplicate"):
                     # A push can be acknowledged several pages before its delta arrives.
-                    if int(ack.get("seq") or 0) > last_seq:
-                        continue
+                    continue
                 else:
                     raise ValueError("Unknown sync acknowledgement")
                 self._conn.execute("DELETE FROM event_log_pending WHERE id = ?", (ack["id"],))
