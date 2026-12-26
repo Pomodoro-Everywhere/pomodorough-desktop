@@ -14,8 +14,8 @@ from typing import Any, Final, Protocol, Self
 
 from wasmtime import Config, Engine, Func, Instance, Memory, Module, Store, WasmtimeError
 
-CORE_COMMIT: Final = "756b476ee02d0514c36ccdd9a891f036467b88b8"
-CORE_SHA256: Final = "4335c5002e2371e6ce7ccd459dc64382240a95157cf69a08fbe7bf9aa55cdf2a"
+CORE_COMMIT: Final = "b9bef793c3828012b4b8a6483278f8d1dc64d53f"
+CORE_SHA256: Final = "45f27ee0f7aa2a150f933528a078e463a1ded707efc66329871d99b14ea7df65"
 WASM_RESOURCE: Final = "pomodorough_core.wasm"
 
 _MAX_OPERATION_BYTES: Final = 256
@@ -720,14 +720,22 @@ _TIMER_REQUIRED_KEYS: Final = frozenset(
     }
 )
 _TIMER_ALLOWED_KEYS: Final = _TIMER_REQUIRED_KEYS | frozenset(
-    {"taskId", "startedByDeviceId", "lastIntent"}
+    {"taskId", "startedByDeviceId", "lastIntent", "startedAt", "openEnded"}
 )
 _INTENT_KEYS: Final = frozenset({"type", "commandId", "occurredAt"})
 _HISTORY_REQUIRED_KEYS: Final = frozenset(
     {"id", "timerId", "phase", "status", "plannedDurationMs"}
 )
 _HISTORY_ALLOWED_KEYS: Final = _HISTORY_REQUIRED_KEYS | frozenset(
-    {"taskId", "commandId", "completedAt", "endedAt", "elapsedMs"}
+    {
+        "taskId",
+        "commandId",
+        "completedAt",
+        "endedAt",
+        "elapsedMs",
+        "startedAt",
+        "openEnded",
+    }
 )
 _TASK_KEYS: Final = frozenset({"id", "title"})
 _OUTCOME_KEYS: Final = frozenset({"outcome", "reason"})
@@ -822,6 +830,14 @@ def _duration(value: object, label: str) -> int:
     return duration
 
 
+def _validated_open_ended(item: dict[str, Any], label: str) -> bool:
+    if "openEnded" not in item:
+        return False
+    if item["openEnded"] is not True or item.get("phase") != "focus":
+        raise _projection_error(f"{label}.openEnded is invalid")
+    return True
+
+
 def _validated_timer(value: object) -> dict[str, Any] | None:
     if value is None:
         return None
@@ -834,10 +850,14 @@ def _validated_timer(value: object) -> dict[str, Any] | None:
     if timer["status"] not in _TIMER_STATUSES:
         raise _projection_error("canonicalTimer.status is invalid")
     planned = _duration(timer["plannedDurationMs"], "canonicalTimer.plannedDurationMs")
+    open_ended = _validated_open_ended(timer, "canonicalTimer")
+    elapsed_limit = _MAX_DURATION_MS if open_ended else planned
     elapsed = _integer(timer["elapsedAtAnchorMs"], "canonicalTimer.elapsedAtAnchorMs")
-    if not 0 <= elapsed <= planned:
+    if not 0 <= elapsed <= elapsed_limit:
         raise _projection_error("canonicalTimer.elapsedAtAnchorMs is invalid")
     _timestamp(timer["anchorAt"], "canonicalTimer.anchorAt")
+    if "startedAt" in timer:
+        _timestamp(timer["startedAt"], "canonicalTimer.startedAt")
     for key in ("taskId", "startedByDeviceId"):
         if key in timer:
             _nonempty_string(timer[key], f"canonicalTimer.{key}")
@@ -851,9 +871,9 @@ def _validated_timer(value: object) -> dict[str, Any] | None:
     return timer
 
 
-def _history_elapsed(value: object, planned: int, label: str) -> int:
+def _history_elapsed(value: object, limit: int, label: str) -> int:
     elapsed = _integer(value, label)
-    if not 0 <= elapsed <= planned:
+    if not 0 <= elapsed <= limit:
         raise _projection_error(f"{label} is outside the planned duration")
     return elapsed
 
@@ -861,16 +881,18 @@ def _history_elapsed(value: object, planned: int, label: str) -> int:
 def _validated_history_optional_fields(
     item: dict[str, Any], index: int, planned: int
 ) -> None:
+    open_ended = _validated_open_ended(item, f"history[{index}]")
+    elapsed_limit = _MAX_DURATION_MS if open_ended else planned
     if "elapsedMs" in item:
         elapsed = item["elapsedMs"]
-        if type(elapsed) is not int or not 0 <= elapsed <= planned:
-            _history_elapsed(elapsed, planned, f"history[{index}].elapsedMs")
+        if type(elapsed) is not int or not 0 <= elapsed <= elapsed_limit:
+            _history_elapsed(elapsed, elapsed_limit, f"history[{index}].elapsedMs")
     for key in ("taskId", "commandId"):
         if key in item:
             val = item[key]
             if type(val) is not str or not val:
                 _nonempty_string(val, f"history[{index}].{key}")
-    for key in ("completedAt", "endedAt"):
+    for key in ("startedAt", "completedAt", "endedAt"):
         if key in item:
             ts = item[key]
             if type(ts) is not str or not ts or _rfc3339_status(ts) is not None:
@@ -1162,6 +1184,253 @@ def _validated_projection(
     )
 
 
+@dataclass(frozen=True)
+class StartParseResult:
+    """Validated result from SharedCore ``start.parse.v1``."""
+
+    action: str
+    reason: str | None
+    phase: str | None
+    planned_duration_ms: int | None
+    open_ended: bool
+    task: dict[str, Any] | None
+    position: str | None
+    matches: list[str]
+
+
+_START_PARSE_KEYS: Final = frozenset(
+    {
+        "schemaVersion",
+        "action",
+        "reason",
+        "phase",
+        "plannedDurationMs",
+        "openEnded",
+        "task",
+        "position",
+        "matches",
+    }
+)
+_START_PARSE_ACTIONS: Final = frozenset(
+    {
+        "startFocus",
+        "startBreak",
+        "plan",
+        "pause",
+        "resume",
+        "finish",
+        "cancel",
+        "skip",
+        "none",
+    }
+)
+
+
+@dataclass(frozen=True)
+class DayPlanResult:
+    """Validated result from SharedCore ``task.planDay.v1``."""
+
+    today: list[dict[str, Any]]
+    later: list[dict[str, Any]]
+    plans: list[dict[str, Any]]
+    edits: list[dict[str, Any]]
+
+
+_DAY_PLAN_KEYS: Final = frozenset({"schemaVersion", "today", "later", "plans", "edits"})
+
+
+def task_plan_day_v1(
+    core: SharedCoreDispatcher,
+    *,
+    today: str,
+    tasks: list[dict[str, Any]],
+    plans: list[dict[str, Any]],
+    change: dict[str, Any] | None,
+) -> DayPlanResult:
+    raw = core.dispatch(
+        "task.planDay.v1",
+        {
+            "today": today,
+            "tasks": tasks,
+            "plans": plans,
+            "change": change,
+        },
+    )
+    parsed = _exact_object(raw, _DAY_PLAN_KEYS, label="task.planDay.v1")
+    if parsed["schemaVersion"] != 1:
+        raise SharedCoreABIError("task.planDay.v1 schemaVersion is invalid")
+    for field in ("today", "later", "plans", "edits"):
+        if not isinstance(parsed[field], list):
+            raise SharedCoreABIError(f"task.planDay.v1 {field} is invalid")
+    return DayPlanResult(
+        today=deepcopy(parsed["today"]),
+        later=deepcopy(parsed["later"]),
+        plans=deepcopy(parsed["plans"]),
+        edits=deepcopy(parsed["edits"]),
+    )
+
+
+def task_plans_v1(
+    core: SharedCoreDispatcher,
+    *,
+    task_ids: list[str],
+    plans: list[dict[str, Any]],
+    changes: list[dict[str, Any]],
+    now_ms: int,
+) -> list[dict[str, Any]]:
+    raw = core.dispatch(
+        "task.plans.v1",
+        {
+            "taskIds": task_ids,
+            "plans": plans,
+            "changes": changes,
+            "nowMs": now_ms,
+        },
+    )
+    if not isinstance(raw, list):
+        raise SharedCoreABIError("task.plans.v1 output is invalid")
+    return deepcopy(raw)
+
+
+def start_parse_v1(
+    core: SharedCoreDispatcher,
+    *,
+    text: str,
+    tasks: list[dict[str, Any]],
+    selected_task_id: str | None,
+    next_break_phase: str,
+    timer_status: str,
+) -> StartParseResult:
+    raw = core.dispatch(
+        "start.parse.v1",
+        {
+            "text": text,
+            "tasks": tasks,
+            "selectedTaskId": selected_task_id,
+            "nextBreakPhase": next_break_phase,
+            "timerStatus": timer_status,
+        },
+    )
+    parsed = _exact_object(raw, _START_PARSE_KEYS, label="start.parse.v1")
+    if parsed["schemaVersion"] != 1 or parsed["action"] not in _START_PARSE_ACTIONS:
+        raise SharedCoreABIError("start.parse.v1 output is invalid")
+    if not isinstance(parsed["openEnded"], bool) or not isinstance(parsed["matches"], list):
+        raise SharedCoreABIError("start.parse.v1 output is invalid")
+    return StartParseResult(
+        action=parsed["action"],
+        reason=parsed["reason"] if isinstance(parsed["reason"], str) else None,
+        phase=parsed["phase"] if isinstance(parsed["phase"], str) else None,
+        planned_duration_ms=(
+            parsed["plannedDurationMs"]
+            if type(parsed["plannedDurationMs"]) is int
+            else None
+        ),
+        open_ended=parsed["openEnded"],
+        task=dict(parsed["task"]) if isinstance(parsed["task"], dict) else None,
+        position=parsed["position"] if isinstance(parsed["position"], str) else None,
+        matches=[str(item) for item in parsed["matches"]],
+    )
+
+
+def timer_break_length_v1(
+    core: SharedCoreDispatcher,
+    break_phase: str,
+    durations_ms: dict[str, int],
+    history: list[dict[str, Any]],
+) -> int:
+    raw = core.dispatch(
+        "timer.breakLength.v1",
+        {
+            "breakPhase": break_phase,
+            "durationsMs": durations_ms,
+            "history": history,
+        },
+    )
+    if not isinstance(raw, dict) or set(raw) != {"schemaVersion", "durationMs"}:
+        raise SharedCoreABIError("timer.breakLength.v1 output is invalid")
+    if raw["schemaVersion"] != 1:
+        raise SharedCoreABIError("timer.breakLength.v1 schemaVersion is invalid")
+    duration = raw["durationMs"]
+    if type(duration) is not int or not _MIN_DURATION_MS <= duration <= _MAX_DURATION_MS:
+        raise SharedCoreABIError("timer.breakLength.v1 durationMs is invalid")
+    return duration
+
+
+@dataclass(frozen=True)
+class LandscapeResult:
+    """Validated result from SharedCore ``history.landscape.v1``."""
+
+    window_start: str
+    window_end: str
+    near: tuple[tuple[int, int], ...]
+    far: tuple[tuple[int, int], ...]
+    peaks: tuple[dict[str, Any], ...]
+
+
+_LANDSCAPE_KEYS: Final = frozenset(
+    {"schemaVersion", "window", "near", "far", "peaks"}
+)
+_LANDSCAPE_WINDOW_KEYS: Final = frozenset({"start", "end"})
+
+
+def _validated_landscape_points(
+    raw: object, label: str
+) -> tuple[tuple[int, int], ...]:
+    if not isinstance(raw, list):
+        raise SharedCoreABIError(f"{label} is invalid")
+    points: list[tuple[int, int]] = []
+    prev_x = -1
+    for item in raw:
+        if not isinstance(item, list) or len(item) != 2:
+            raise SharedCoreABIError(f"{label} point is invalid")
+        x, y = item[0], item[1]
+        if (
+            type(x) is not int
+            or type(y) is not int
+            or not 0 <= x <= 10_000
+            or not 0 <= y <= 10_000
+            or x < prev_x
+        ):
+            raise SharedCoreABIError(f"{label} point out of range")
+        prev_x = x
+        points.append((x, y))
+    return tuple(points)
+
+
+def history_landscape_v1(
+    core: SharedCoreDispatcher,
+    *,
+    spans: list[dict[str, str]],
+    history: list[dict[str, Any]],
+) -> LandscapeResult:
+    raw = core.dispatch(
+        "history.landscape.v1",
+        {"spans": spans, "history": history},
+    )
+    parsed = _exact_object(raw, _LANDSCAPE_KEYS, label="history.landscape.v1")
+    if parsed["schemaVersion"] != 1:
+        raise SharedCoreABIError("history.landscape.v1 schemaVersion is invalid")
+    window = _exact_object(
+        parsed["window"], _LANDSCAPE_WINDOW_KEYS, label="history.landscape.v1.window"
+    )
+    start = _timestamp(window["start"], "history.landscape.v1.window.start")
+    end = _timestamp(window["end"], "history.landscape.v1.window.end")
+    near = _validated_landscape_points(parsed["near"], "history.landscape.v1.near")
+    far = _validated_landscape_points(parsed["far"], "history.landscape.v1.far")
+    raw_peaks = parsed["peaks"]
+    if not isinstance(raw_peaks, list) or not all(
+        isinstance(peak, dict) for peak in raw_peaks
+    ):
+        raise SharedCoreABIError("history.landscape.v1 peaks is invalid")
+    return LandscapeResult(
+        window_start=start,
+        window_end=end,
+        near=near,
+        far=far,
+        peaks=tuple(deepcopy(peak) for peak in raw_peaks),
+    )
+
+
 def _read_packaged_wasm() -> bytes:
     resources = files("pomodorough").joinpath("resources")
     try:
@@ -1193,6 +1462,8 @@ __all__ = [
     "CORE_COMMIT",
     "CORE_SHA256",
     "WASM_RESOURCE",
+    "DayPlanResult",
+    "LandscapeResult",
     "ProjectionApplyV2",
     "ProjectionWinningOperationIds",
     "SharedCore",
@@ -1201,7 +1472,13 @@ __all__ = [
     "SharedCoreError",
     "SharedCoreLoadError",
     "SharedCoreOperationError",
+    "StartParseResult",
     "TimerCompletionPlanV1",
     "apply_projection_v2",
+    "history_landscape_v1",
     "plan_timer_completion_v1",
+    "start_parse_v1",
+    "task_plan_day_v1",
+    "task_plans_v1",
+    "timer_break_length_v1",
 ]

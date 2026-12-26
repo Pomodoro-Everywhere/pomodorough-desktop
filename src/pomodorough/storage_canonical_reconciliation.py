@@ -317,11 +317,13 @@ def core_canonical_timer(timer: Any) -> dict[str, Any] | None:
             "anchorAt",
         )
     }
-    for key in ("taskId", "lastIntent"):
+    for key in ("taskId", "lastIntent", "startedAt"):
         if timer.get(key) is not None:
             normalized[key] = timer[key]
     if timer.get("startedByDeviceId"):
         normalized["startedByDeviceId"] = timer["startedByDeviceId"]
+    if timer.get("openEnded") is True:
+        normalized["openEnded"] = True
     return normalized
 
 
@@ -332,9 +334,18 @@ def core_history(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
             key: item[key]
             for key in ("id", "timerId", "phase", "status", "plannedDurationMs")
         }
-        for key in ("taskId", "commandId", "completedAt", "endedAt", "elapsedMs"):
+        for key in (
+            "taskId",
+            "commandId",
+            "completedAt",
+            "endedAt",
+            "elapsedMs",
+            "startedAt",
+        ):
             if item.get(key) is not None:
                 core_item[key] = item[key]
+        if item.get("openEnded") is True:
+            core_item["openEnded"] = True
         normalized.append(core_item)
     return normalized
 
@@ -592,7 +603,7 @@ class SharedCoreReconciliationAdapter:
         required = _CORE_QUEUE_OPERATION_FIELDS[domain]
         allowed = set(required)
         if domain == "commands":
-            allowed.add("taskId")
+            allowed.update({"taskId", "openEnded"})
         # Core 0.47 omits the empty title on delete task operations;
         # older bundles still send title "" (normalized away below).
         missing = required - set(value)

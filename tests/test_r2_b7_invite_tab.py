@@ -17,7 +17,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 from pomodorough.localization import Strings
 from pomodorough.network_screen import NetworkScreen
-from test_r52_d06_task_header_wrap import _process, _tasks_window
+from window_test_helpers import _process, _tasks_window
 
 LOCALES = ["en", "ar-XB"]
 ROOM = {"roomId": "room-12345678", "roomName": "Platform 9", "peerCount": 1}

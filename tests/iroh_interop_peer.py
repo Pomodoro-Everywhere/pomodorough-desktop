@@ -48,7 +48,7 @@ async def serve(ticket_file: Path) -> None:
         ):
             raise RuntimeError("Swift peer sent unexpected hello.")
         response = {
-            "protocolVersion": 1,
+            "protocolVersion": 2,
             "roomId": message["roomId"],
             "requestId": message["requestId"],
             "kind": "hello",

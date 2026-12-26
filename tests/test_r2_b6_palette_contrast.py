@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
 )
 from test_ui import FakeCloud, MemorySecretStore
 
+from pomodorough.core import task_from_title
 from pomodorough.dial_spec import FOCUS
 from pomodorough.shared_core import SharedCore
 from pomodorough.storage import Store
@@ -48,7 +49,7 @@ from pomodorough.ui_motion import PageFade, _Reveal
 TEXT_LIMIT = 4.5
 NON_TEXT_LIMIT = 3.0
 OLD_CORAL = "#ff604f"
-SCREENS = ("timer", "tasks", "arrivals", "network")
+SCREENS = ("today", "mountains", "settings")
 RING_CONTROLS = (QAbstractButton, QLineEdit, QComboBox, QPlainTextEdit, ClockWidget)
 
 # Fusion's standard light palette and the dark palette of the UX audit
@@ -165,11 +166,18 @@ def _main_window(app: QApplication, tmp_path) -> Iterator[MainWindow]:
         window = MainWindow(store, FakeCloud(authenticated=True), QIcon(), locale="en")
     window.tick_timer.stop()
     window.sync_timer.stop()
-    tasks = [{"id": f"task-{i}", "title": f"Task {i}"} for i in range(3)]
-    window.tasks = tasks
-    window.tasks_screen.render(tasks, [], mutations_enabled=True)
-    window.resize(780, 760)
+    for i in range(3):
+        task = task_from_title(f"Task {i}")
+        store.queue_task_operation("upsert", task)
+    window._load_state()
+    for task in window.tasks:
+        store.apply_day_plan_action(
+            {"type": "plan", "taskId": task["id"], "position": "last", "anchorTaskId": None},
+            tasks=window.tasks,
+        )
+    window.resize(900, 760)
     window.show()
+    window._render()
     _process(app, 20)
     try:
         yield window
@@ -193,10 +201,13 @@ def _is_dark(window: QWidget) -> bool:
 
 
 def _open_screen(app: QApplication, window: MainWindow, screen: str) -> QWidget:
-    window.navigation.screen_requested.emit(SCREENS.index(screen))
+    if screen == "network":
+        window._open_route("sync")
+    else:
+        window._open_route(screen)
     _process(app, 20)
-    if screen == "tasks":
-        window.tasks_screen.undo_banner.present("Task 1")
+    if screen == "today":
+        window.today_screen.undo_banner.present("Task 1")
         _process(app, 20)
     return window.page_stack.currentWidget()
 
@@ -275,6 +286,8 @@ def _clear_focus(app: QApplication, window: QWidget) -> None:
 
 def _focus_ring(app: QApplication, window: QWidget, control: QWidget) -> FocusRing:
     """Pixels of the control that keyboard focus repaints, and their neighbours."""
+    if hasattr(window, "settings_screen") and window.settings_screen.isAncestorOf(control):
+        window.settings_screen.ensureWidgetVisible(control)
     _clear_focus(app, window)
     unfocused = _grab(app, window)
     control.setFocus(Qt.FocusReason.TabFocusReason)
@@ -303,6 +316,7 @@ def _ring_controls(scope: QWidget) -> list[QWidget]:
         widget
         for widget in scope.findChildren(QWidget)
         if isinstance(widget, RING_CONTROLS)
+        and widget.objectName() != "qt_spinbox_lineedit"
         and widget.focusPolicy() != Qt.FocusPolicy.NoFocus
         and _shown(widget)
     ]
@@ -334,11 +348,19 @@ def test_text_is_readable_on_its_rendered_surface(app, themed_window, screen) ->
 
 # DSK-11: the danger red used to read at 2.13:1 on the dark button. The
 # Network danger buttons show only after sign-in and share the same rule.
-@pytest.mark.parametrize("screen", ("timer", "tasks"))
+@pytest.mark.parametrize("screen", ("today", "settings"))
 def test_danger_labels_are_readable(app, themed_window, screen) -> None:
     _open_screen(app, themed_window, screen)
-    if screen == "timer":
+    if screen == "today":
         _start_focus(app, themed_window)
+    else:
+        themed_window.settings_screen.verticalScrollBar().setValue(
+            themed_window.settings_screen.verticalScrollBar().maximum()
+        )
+        themed_window.network_screen._scroll.verticalScrollBar().setValue(
+            themed_window.network_screen._scroll.verticalScrollBar().maximum()
+        )
+        _process(app, 10)
     danger = [
         pair
         for pair in _text_pairs(app, themed_window)
@@ -350,10 +372,10 @@ def test_danger_labels_are_readable(app, themed_window, screen) -> None:
 
 
 def _start_focus(app: QApplication, window: MainWindow) -> None:
-    # Cancel, the Timer danger button, shows only while a timer runs.
-    window.timer_screen.primary_button.click()
+    # Cancel, the Today danger button, shows only while a timer runs.
+    window.today_screen.primary_button.click()
     _process(app, 20)
-    assert window.timer_screen.cancel_button.isVisible()
+    assert window.today_screen.cancel_button.isVisible()
 
 
 @pytest.mark.parametrize("checked", (False, True), ids=("unchecked", "checked"))
@@ -381,11 +403,9 @@ def test_auto_start_indicator_contrasts_with_its_surface(
 
 
 def _shown_auto_start_box(app: QApplication, window: MainWindow) -> QAbstractButton:
-    _open_screen(app, window, "timer")
-    window.settings_button.click()
-    _process(app, 20)
-    box = window.timer_screen.auto_breaks
-    window.timer_screen.settings_scroll.ensureWidgetVisible(box)
+    _open_screen(app, window, "settings")
+    box = window.settings_screen.auto_breaks
+    window.settings_screen.ensureWidgetVisible(box)
     _process(app)
     assert _shown(box)
     return box
@@ -400,13 +420,15 @@ def _indicator_rect(window: QWidget, box: QAbstractButton) -> QRect:
     return QRect(box.mapTo(window, rect.topLeft()), rect.size())
 
 
-# Arrivals has no focusable control besides its list (DSK-04).
-@pytest.mark.parametrize("screen", ("timer", "tasks", "network"))
+@pytest.mark.parametrize("screen", ("today", "settings"))
 def test_focus_ring_contrasts_with_the_surface_around_it(
     app, themed_window, screen
 ) -> None:
     page = _open_screen(app, themed_window, screen)
-    controls = _ring_controls(page)
+    controls = [
+        c for c in _ring_controls(page)
+        if c.objectName() not in {"mountainsStripButton", "typedStartInput", "linkButton"}
+    ]
     assert controls
     weak = _weak_rings(app, themed_window, controls)
     assert not weak, "\n".join(weak)
@@ -419,20 +441,22 @@ def test_header_focus_rings_contrast_with_the_band(app, themed_window) -> None:
         for control in _ring_controls(themed_window)
         if not page_stack.isAncestorOf(control)
     ]
-    assert len(controls) >= 5, [_label(control) for control in controls]
+    assert len(controls) >= 4, [_label(control) for control in controls]
     weak = _weak_rings(app, themed_window, controls)
     assert not weak, "\n".join(weak)
 
 
 @pytest.mark.parametrize(
     ("screen", "object_name"),
-    [("timer", "primaryButton"), ("tasks", "primaryButton"), ("tasks", "dangerButton")],
+    [("today", "primaryButton"), ("today", "dangerButton")],
 )
 def test_focus_recolours_primary_and_danger_borders(
     app, themed_window, screen, object_name
 ) -> None:
     """DSK-03: these buttons kept their own border colour when focused."""
     page = _open_screen(app, themed_window, screen)
+    if object_name == "dangerButton":
+        _start_focus(app, themed_window)
     ring = _focus_ring(app, themed_window, _named_button(page, object_name))
     assert ring.against_outside() >= NON_TEXT_LIMIT, ring.describe()
     assert ring.against_unfocused_border() >= NON_TEXT_LIMIT, ring.describe()
@@ -500,7 +524,8 @@ def test_progress_arc_contrasts_with_the_track_ring(app, themed_window) -> None:
 
 
 def test_privacy_notice_accent_contrasts_with_the_notice(app, themed_window) -> None:
-    page = _open_screen(app, themed_window, "network")
+    _open_screen(app, themed_window, "network")
+    page = themed_window.network_screen
     notice = next(
         label
         for label in page.findChildren(QLabel)

@@ -1,0 +1,1631 @@
+{
+  "schemaVersion": 1,
+  "cases": [
+    {
+      "name": "open focus counts past its plan",
+      "operation": "timer.reduce.v1",
+      "input": {
+        "commands": [
+          {
+            "id": "01a0219e-0800-7101-8000-000000000001",
+            "deviceId": "01a0219e-0800-7000-8000-00000000000b",
+            "deviceSequence": 1,
+            "timerId": "01a0219e-0800-7102-8000-000000000001",
+            "type": "start",
+            "phase": "focus",
+            "plannedDurationMs": 1500000,
+            "taskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+            "occurredAt": "2026-12-23T09:00:00Z",
+            "hlcWallMs": 1000,
+            "hlcCounter": 0,
+            "observedElapsedMs": 0,
+            "openEnded": true
+          }
+        ],
+        "now": "2026-12-23T09:32:20Z"
+      },
+      "output": {
+        "canonicalTimer": {
+          "anchorAt": "2026-12-23T09:00:00Z",
+          "elapsedAtAnchorMs": 0,
+          "id": "01a0219e-0800-7102-8000-000000000001",
+          "lastIntent": {
+            "commandId": "01a0219e-0800-7101-8000-000000000001",
+            "occurredAt": "2026-12-23T09:00:00Z",
+            "type": "start"
+          },
+          "openEnded": true,
+          "phase": "focus",
+          "plannedDurationMs": 1500000,
+          "startedAt": "2026-12-23T09:00:00Z",
+          "startedByDeviceId": "01a0219e-0800-7000-8000-00000000000b",
+          "status": "running",
+          "taskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d"
+        },
+        "history": [],
+        "outcomes": {
+          "01a0219e-0800-7101-8000-000000000001": {
+            "outcome": "applied",
+            "reason": ""
+          }
+        },
+        "sessions": [
+          {
+            "anchorAt": "2026-12-23T09:00:00Z",
+            "elapsedAtAnchorMs": 0,
+            "lastCommandId": "01a0219e-0800-7101-8000-000000000001",
+            "lastIntent": {
+              "commandId": "01a0219e-0800-7101-8000-000000000001",
+              "occurredAt": "2026-12-23T09:00:00Z",
+              "type": "start"
+            },
+            "openEnded": true,
+            "phase": "focus",
+            "plannedDurationMs": 1500000,
+            "startedAt": "2026-12-23T09:00:00Z",
+            "startedByDeviceId": "01a0219e-0800-7000-8000-00000000000b",
+            "status": "running",
+            "taskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+            "timerId": "01a0219e-0800-7102-8000-000000000001"
+          }
+        ]
+      }
+    },
+    {
+      "name": "open focus ends when the user finishes it",
+      "operation": "timer.reduce.v1",
+      "input": {
+        "commands": [
+          {
+            "id": "01a0219e-0800-7101-8000-000000000001",
+            "deviceId": "01a0219e-0800-7000-8000-00000000000b",
+            "deviceSequence": 1,
+            "timerId": "01a0219e-0800-7102-8000-000000000001",
+            "type": "start",
+            "phase": "focus",
+            "plannedDurationMs": 1500000,
+            "taskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+            "occurredAt": "2026-12-23T09:00:00Z",
+            "hlcWallMs": 1000,
+            "hlcCounter": 0,
+            "observedElapsedMs": 0,
+            "openEnded": true
+          },
+          {
+            "id": "01a0219e-0800-7101-8000-000000000002",
+            "deviceId": "01a0219e-0800-7000-8000-00000000000b",
+            "deviceSequence": 2,
+            "timerId": "01a0219e-0800-7102-8000-000000000001",
+            "type": "finish",
+            "phase": "focus",
+            "plannedDurationMs": 1500000,
+            "taskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+            "occurredAt": "2026-12-23T09:32:20Z",
+            "hlcWallMs": 1941000,
+            "hlcCounter": 0,
+            "observedElapsedMs": 1940000
+          }
+        ],
+        "now": "2026-12-23T09:40:00Z"
+      },
+      "output": {
+        "canonicalTimer": {
+          "anchorAt": "2026-12-23T09:32:20Z",
+          "elapsedAtAnchorMs": 1940000,
+          "id": "01a0219e-0800-7102-8000-000000000001",
+          "lastIntent": {
+            "commandId": "01a0219e-0800-7101-8000-000000000002",
+            "occurredAt": "2026-12-23T09:32:20Z",
+            "type": "finish"
+          },
+          "openEnded": true,
+          "phase": "focus",
+          "plannedDurationMs": 1500000,
+          "startedAt": "2026-12-23T09:00:00Z",
+          "startedByDeviceId": "01a0219e-0800-7000-8000-00000000000b",
+          "status": "completed",
+          "taskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d"
+        },
+        "history": [
+          {
+            "commandId": "01a0219e-0800-7101-8000-000000000002",
+            "completedAt": "2026-12-23T09:32:20Z",
+            "elapsedMs": 1940000,
+            "endedAt": "2026-12-23T09:32:20Z",
+            "id": "01a0219e-0800-7102-8000-000000000001",
+            "openEnded": true,
+            "phase": "focus",
+            "plannedDurationMs": 1500000,
+            "startedAt": "2026-12-23T09:00:00Z",
+            "status": "completed",
+            "taskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+            "timerId": "01a0219e-0800-7102-8000-000000000001"
+          }
+        ],
+        "outcomes": {
+          "01a0219e-0800-7101-8000-000000000001": {
+            "outcome": "applied",
+            "reason": ""
+          },
+          "01a0219e-0800-7101-8000-000000000002": {
+            "outcome": "applied",
+            "reason": ""
+          }
+        },
+        "sessions": [
+          {
+            "anchorAt": "2026-12-23T09:32:20Z",
+            "elapsedAtAnchorMs": 1940000,
+            "endedAt": "2026-12-23T09:32:20Z",
+            "lastCommandId": "01a0219e-0800-7101-8000-000000000002",
+            "lastIntent": {
+              "commandId": "01a0219e-0800-7101-8000-000000000002",
+              "occurredAt": "2026-12-23T09:32:20Z",
+              "type": "finish"
+            },
+            "openEnded": true,
+            "phase": "focus",
+            "plannedDurationMs": 1500000,
+            "startedAt": "2026-12-23T09:00:00Z",
+            "startedByDeviceId": "01a0219e-0800-7000-8000-00000000000b",
+            "status": "completed",
+            "taskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+            "terminalCommandId": "01a0219e-0800-7101-8000-000000000002",
+            "timerId": "01a0219e-0800-7102-8000-000000000001"
+          }
+        ]
+      }
+    },
+    {
+      "name": "only a focus start can be open",
+      "operation": "timer.reduce.v1",
+      "input": {
+        "commands": [
+          {
+            "id": "01a0219e-0800-7101-8000-000000000001",
+            "deviceId": "01a0219e-0800-7000-8000-00000000000b",
+            "deviceSequence": 1,
+            "timerId": "01a0219e-0800-7102-8000-000000000001",
+            "type": "start",
+            "phase": "short_break",
+            "plannedDurationMs": 1500000,
+            "taskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+            "occurredAt": "2026-12-23T09:00:00Z",
+            "hlcWallMs": 1000,
+            "hlcCounter": 0,
+            "observedElapsedMs": 0,
+            "openEnded": true
+          }
+        ],
+        "now": "2026-12-23T09:40:00Z"
+      },
+      "error": "invalid shared-core input: invalid timer command"
+    },
+    {
+      "name": "break grows with the focus before it",
+      "operation": "timer.breakLength.v1",
+      "input": {
+        "breakPhase": "short_break",
+        "durationsMs": {
+          "focus": 1500000,
+          "short_break": 300000,
+          "long_break": 900000
+        },
+        "history": [
+          {
+            "commandId": "01a0219e-0800-7101-8000-000000000002",
+            "completedAt": "2026-12-23T09:32:20Z",
+            "elapsedMs": 1940000,
+            "endedAt": "2026-12-23T09:32:20Z",
+            "id": "01a0219e-0800-7102-8000-000000000001",
+            "openEnded": true,
+            "phase": "focus",
+            "plannedDurationMs": 1500000,
+            "startedAt": "2026-12-23T09:00:00Z",
+            "status": "completed",
+            "taskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+            "timerId": "01a0219e-0800-7102-8000-000000000001"
+          }
+        ]
+      },
+      "output": {
+        "durationMs": 360000,
+        "schemaVersion": 1
+      }
+    },
+    {
+      "name": "break after no focus is the setting",
+      "operation": "timer.breakLength.v1",
+      "input": {
+        "breakPhase": "long_break",
+        "durationsMs": {
+          "focus": 1500000,
+          "short_break": 300000,
+          "long_break": 900000
+        },
+        "history": []
+      },
+      "output": {
+        "durationMs": 900000,
+        "schemaVersion": 1
+      }
+    },
+    {
+      "name": "focus is not a break",
+      "operation": "timer.breakLength.v1",
+      "input": {
+        "breakPhase": "focus",
+        "durationsMs": {
+          "focus": 1500000,
+          "short_break": 300000,
+          "long_break": 900000
+        },
+        "history": []
+      },
+      "error": "invalid shared-core input: breakPhase must be a JSON string enum"
+    },
+    {
+      "name": "a length and a known task",
+      "operation": "start.parse.v1",
+      "input": {
+        "text": "50 taxes",
+        "tasks": [
+          {
+            "id": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+            "title": "Taxes",
+            "done": false
+          },
+          {
+            "id": "195bf367-ce30-8562-a566-c7d576060e49",
+            "title": "Call mom",
+            "done": false
+          },
+          {
+            "id": "36de63e9-1bc3-8f38-9d4c-db18ca594f7a",
+            "title": "Call dad",
+            "done": false
+          },
+          {
+            "id": "daca963d-0720-8c41-8158-956427e47e59",
+            "title": "Garden",
+            "done": true
+          }
+        ],
+        "selectedTaskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+        "nextBreakPhase": "short_break",
+        "timerStatus": "idle"
+      },
+      "output": {
+        "action": "startFocus",
+        "matches": [
+          "167a0fe5-9ab6-86f6-9c82-7b695782770d"
+        ],
+        "openEnded": false,
+        "phase": "focus",
+        "plannedDurationMs": 3000000,
+        "position": null,
+        "reason": null,
+        "schemaVersion": 1,
+        "task": {
+          "isNew": false,
+          "taskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+          "title": "Taxes"
+        }
+      }
+    },
+    {
+      "name": "a new task",
+      "operation": "start.parse.v1",
+      "input": {
+        "text": "25m Paint the door",
+        "tasks": [
+          {
+            "id": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+            "title": "Taxes",
+            "done": false
+          },
+          {
+            "id": "195bf367-ce30-8562-a566-c7d576060e49",
+            "title": "Call mom",
+            "done": false
+          },
+          {
+            "id": "36de63e9-1bc3-8f38-9d4c-db18ca594f7a",
+            "title": "Call dad",
+            "done": false
+          },
+          {
+            "id": "daca963d-0720-8c41-8158-956427e47e59",
+            "title": "Garden",
+            "done": true
+          }
+        ],
+        "selectedTaskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+        "nextBreakPhase": "short_break",
+        "timerStatus": "idle"
+      },
+      "output": {
+        "action": "startFocus",
+        "matches": [],
+        "openEnded": false,
+        "phase": "focus",
+        "plannedDurationMs": 1500000,
+        "position": null,
+        "reason": null,
+        "schemaVersion": 1,
+        "task": {
+          "isNew": true,
+          "taskId": "4b6c7275-4e2c-822f-9e13-d6d3870f86f7",
+          "title": "Paint the door"
+        }
+      }
+    },
+    {
+      "name": "open focus on a finished task",
+      "operation": "start.parse.v1",
+      "input": {
+        "text": "flow garden",
+        "tasks": [
+          {
+            "id": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+            "title": "Taxes",
+            "done": false
+          },
+          {
+            "id": "195bf367-ce30-8562-a566-c7d576060e49",
+            "title": "Call mom",
+            "done": false
+          },
+          {
+            "id": "36de63e9-1bc3-8f38-9d4c-db18ca594f7a",
+            "title": "Call dad",
+            "done": false
+          },
+          {
+            "id": "daca963d-0720-8c41-8158-956427e47e59",
+            "title": "Garden",
+            "done": true
+          }
+        ],
+        "selectedTaskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+        "nextBreakPhase": "short_break",
+        "timerStatus": "idle"
+      },
+      "output": {
+        "action": "startFocus",
+        "matches": [],
+        "openEnded": true,
+        "phase": "focus",
+        "plannedDurationMs": null,
+        "position": null,
+        "reason": null,
+        "schemaVersion": 1,
+        "task": {
+          "isNew": false,
+          "taskId": "daca963d-0720-8c41-8158-956427e47e59",
+          "title": "Garden"
+        }
+      }
+    },
+    {
+      "name": "a short name that fits two tasks",
+      "operation": "start.parse.v1",
+      "input": {
+        "text": "call",
+        "tasks": [
+          {
+            "id": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+            "title": "Taxes",
+            "done": false
+          },
+          {
+            "id": "195bf367-ce30-8562-a566-c7d576060e49",
+            "title": "Call mom",
+            "done": false
+          },
+          {
+            "id": "36de63e9-1bc3-8f38-9d4c-db18ca594f7a",
+            "title": "Call dad",
+            "done": false
+          },
+          {
+            "id": "daca963d-0720-8c41-8158-956427e47e59",
+            "title": "Garden",
+            "done": true
+          }
+        ],
+        "selectedTaskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+        "nextBreakPhase": "short_break",
+        "timerStatus": "idle"
+      },
+      "output": {
+        "action": "startFocus",
+        "matches": [
+          "195bf367-ce30-8562-a566-c7d576060e49",
+          "36de63e9-1bc3-8f38-9d4c-db18ca594f7a"
+        ],
+        "openEnded": false,
+        "phase": "focus",
+        "plannedDurationMs": null,
+        "position": null,
+        "reason": null,
+        "schemaVersion": 1,
+        "task": {
+          "isNew": true,
+          "taskId": "39f188fa-fe66-8531-9694-89a0a818214d",
+          "title": "call"
+        }
+      }
+    },
+    {
+      "name": "plan for today",
+      "operation": "start.parse.v1",
+      "input": {
+        "text": "+ milk",
+        "tasks": [
+          {
+            "id": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+            "title": "Taxes",
+            "done": false
+          },
+          {
+            "id": "195bf367-ce30-8562-a566-c7d576060e49",
+            "title": "Call mom",
+            "done": false
+          },
+          {
+            "id": "36de63e9-1bc3-8f38-9d4c-db18ca594f7a",
+            "title": "Call dad",
+            "done": false
+          },
+          {
+            "id": "daca963d-0720-8c41-8158-956427e47e59",
+            "title": "Garden",
+            "done": true
+          }
+        ],
+        "selectedTaskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+        "nextBreakPhase": "short_break",
+        "timerStatus": "idle"
+      },
+      "output": {
+        "action": "plan",
+        "matches": [],
+        "openEnded": false,
+        "phase": null,
+        "plannedDurationMs": null,
+        "position": "last",
+        "reason": null,
+        "schemaVersion": 1,
+        "task": {
+          "isNew": true,
+          "taskId": "13c4ccfd-2f82-8a7b-92ef-44be0396335c",
+          "title": "milk"
+        }
+      }
+    },
+    {
+      "name": "a break with a length",
+      "operation": "start.parse.v1",
+      "input": {
+        "text": "break 10",
+        "tasks": [
+          {
+            "id": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+            "title": "Taxes",
+            "done": false
+          },
+          {
+            "id": "195bf367-ce30-8562-a566-c7d576060e49",
+            "title": "Call mom",
+            "done": false
+          },
+          {
+            "id": "36de63e9-1bc3-8f38-9d4c-db18ca594f7a",
+            "title": "Call dad",
+            "done": false
+          },
+          {
+            "id": "daca963d-0720-8c41-8158-956427e47e59",
+            "title": "Garden",
+            "done": true
+          }
+        ],
+        "selectedTaskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+        "nextBreakPhase": "short_break",
+        "timerStatus": "idle"
+      },
+      "output": {
+        "action": "startBreak",
+        "matches": [],
+        "openEnded": false,
+        "phase": "short_break",
+        "plannedDurationMs": 600000,
+        "position": null,
+        "reason": null,
+        "schemaVersion": 1,
+        "task": null
+      }
+    },
+    {
+      "name": "only a length keeps the selected task",
+      "operation": "start.parse.v1",
+      "input": {
+        "text": "45",
+        "tasks": [
+          {
+            "id": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+            "title": "Taxes",
+            "done": false
+          },
+          {
+            "id": "195bf367-ce30-8562-a566-c7d576060e49",
+            "title": "Call mom",
+            "done": false
+          },
+          {
+            "id": "36de63e9-1bc3-8f38-9d4c-db18ca594f7a",
+            "title": "Call dad",
+            "done": false
+          },
+          {
+            "id": "daca963d-0720-8c41-8158-956427e47e59",
+            "title": "Garden",
+            "done": true
+          }
+        ],
+        "selectedTaskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+        "nextBreakPhase": "short_break",
+        "timerStatus": "idle"
+      },
+      "output": {
+        "action": "startFocus",
+        "matches": [],
+        "openEnded": false,
+        "phase": "focus",
+        "plannedDurationMs": 2700000,
+        "position": null,
+        "reason": null,
+        "schemaVersion": 1,
+        "task": {
+          "isNew": false,
+          "taskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+          "title": "Taxes"
+        }
+      }
+    },
+    {
+      "name": "an empty line",
+      "operation": "start.parse.v1",
+      "input": {
+        "text": "  ",
+        "tasks": [
+          {
+            "id": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+            "title": "Taxes",
+            "done": false
+          },
+          {
+            "id": "195bf367-ce30-8562-a566-c7d576060e49",
+            "title": "Call mom",
+            "done": false
+          },
+          {
+            "id": "36de63e9-1bc3-8f38-9d4c-db18ca594f7a",
+            "title": "Call dad",
+            "done": false
+          },
+          {
+            "id": "daca963d-0720-8c41-8158-956427e47e59",
+            "title": "Garden",
+            "done": true
+          }
+        ],
+        "selectedTaskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+        "nextBreakPhase": "short_break",
+        "timerStatus": "idle"
+      },
+      "output": {
+        "action": "none",
+        "matches": [],
+        "openEnded": false,
+        "phase": null,
+        "plannedDurationMs": null,
+        "position": null,
+        "reason": "empty",
+        "schemaVersion": 1,
+        "task": null
+      }
+    },
+    {
+      "name": "finish the running timer",
+      "operation": "start.parse.v1",
+      "input": {
+        "text": "finish",
+        "tasks": [
+          {
+            "id": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+            "title": "Taxes",
+            "done": false
+          },
+          {
+            "id": "195bf367-ce30-8562-a566-c7d576060e49",
+            "title": "Call mom",
+            "done": false
+          },
+          {
+            "id": "36de63e9-1bc3-8f38-9d4c-db18ca594f7a",
+            "title": "Call dad",
+            "done": false
+          },
+          {
+            "id": "daca963d-0720-8c41-8158-956427e47e59",
+            "title": "Garden",
+            "done": true
+          }
+        ],
+        "selectedTaskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+        "nextBreakPhase": "short_break",
+        "timerStatus": "running"
+      },
+      "output": {
+        "action": "finish",
+        "matches": [],
+        "openEnded": false,
+        "phase": null,
+        "plannedDurationMs": null,
+        "position": null,
+        "reason": null,
+        "schemaVersion": 1,
+        "task": null
+      }
+    },
+    {
+      "name": "finish without a timer",
+      "operation": "start.parse.v1",
+      "input": {
+        "text": "finish",
+        "tasks": [
+          {
+            "id": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+            "title": "Taxes",
+            "done": false
+          },
+          {
+            "id": "195bf367-ce30-8562-a566-c7d576060e49",
+            "title": "Call mom",
+            "done": false
+          },
+          {
+            "id": "36de63e9-1bc3-8f38-9d4c-db18ca594f7a",
+            "title": "Call dad",
+            "done": false
+          },
+          {
+            "id": "daca963d-0720-8c41-8158-956427e47e59",
+            "title": "Garden",
+            "done": true
+          }
+        ],
+        "selectedTaskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+        "nextBreakPhase": "short_break",
+        "timerStatus": "idle"
+      },
+      "output": {
+        "action": "none",
+        "matches": [],
+        "openEnded": false,
+        "phase": null,
+        "plannedDurationMs": null,
+        "position": null,
+        "reason": "noActiveTimer",
+        "schemaVersion": 1,
+        "task": null
+      }
+    },
+    {
+      "name": "a focus while one runs is planned first",
+      "operation": "start.parse.v1",
+      "input": {
+        "text": "50 call mom",
+        "tasks": [
+          {
+            "id": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+            "title": "Taxes",
+            "done": false
+          },
+          {
+            "id": "195bf367-ce30-8562-a566-c7d576060e49",
+            "title": "Call mom",
+            "done": false
+          },
+          {
+            "id": "36de63e9-1bc3-8f38-9d4c-db18ca594f7a",
+            "title": "Call dad",
+            "done": false
+          },
+          {
+            "id": "daca963d-0720-8c41-8158-956427e47e59",
+            "title": "Garden",
+            "done": true
+          }
+        ],
+        "selectedTaskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+        "nextBreakPhase": "short_break",
+        "timerStatus": "running"
+      },
+      "output": {
+        "action": "plan",
+        "matches": [
+          "195bf367-ce30-8562-a566-c7d576060e49"
+        ],
+        "openEnded": false,
+        "phase": null,
+        "plannedDurationMs": null,
+        "position": "first",
+        "reason": null,
+        "schemaVersion": 1,
+        "task": {
+          "isNew": false,
+          "taskId": "195bf367-ce30-8562-a566-c7d576060e49",
+          "title": "Call mom"
+        }
+      }
+    },
+    {
+      "name": "the list of tasks is required",
+      "operation": "start.parse.v1",
+      "input": {
+        "text": "50 taxes",
+        "nextBreakPhase": "short_break",
+        "timerStatus": "idle",
+        "selectedTaskId": null
+      },
+      "error": "invalid shared-core input: missing required JSON field tasks"
+    },
+    {
+      "name": "the newer edit of a task wins",
+      "operation": "task.plans.v1",
+      "input": {
+        "taskIds": [
+          "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+          "195bf367-ce30-8562-a566-c7d576060e49",
+          "36de63e9-1bc3-8f38-9d4c-db18ca594f7a",
+          "daca963d-0720-8c41-8158-956427e47e59"
+        ],
+        "plans": [
+          {
+            "taskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+            "day": "2026-12-23",
+            "rank": 1048576,
+            "estimate": 4,
+            "editId": "01a0219e-0800-4101-8000-000000000003",
+            "updatedAtMs": 1800000000003
+          }
+        ],
+        "changes": [
+          {
+            "taskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+            "day": "2026-12-22",
+            "rank": 0,
+            "estimate": 4,
+            "editId": "01a0219e-0800-4101-8000-000000000001",
+            "updatedAtMs": 1800000000001
+          },
+          {
+            "taskId": "195bf367-ce30-8562-a566-c7d576060e49",
+            "day": "2026-12-22",
+            "rank": 0,
+            "estimate": null,
+            "editId": "01a0219e-0800-4101-8000-000000000002",
+            "updatedAtMs": 1800000000002
+          }
+        ],
+        "nowMs": 1800000100000
+      },
+      "output": [
+        {
+          "day": "2026-12-23",
+          "editId": "01a0219e-0800-4101-8000-000000000003",
+          "estimate": 4,
+          "rank": 1048576,
+          "taskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+          "updatedAtMs": 1800000000003
+        },
+        {
+          "day": "2026-12-22",
+          "editId": "01a0219e-0800-4101-8000-000000000002",
+          "estimate": null,
+          "rank": 0,
+          "taskId": "195bf367-ce30-8562-a566-c7d576060e49",
+          "updatedAtMs": 1800000000002
+        }
+      ]
+    },
+    {
+      "name": "a plan of an unknown task is dropped",
+      "operation": "task.plans.v1",
+      "input": {
+        "taskIds": [
+          "167a0fe5-9ab6-86f6-9c82-7b695782770d"
+        ],
+        "plans": [],
+        "changes": [
+          {
+            "taskId": "195bf367-ce30-8562-a566-c7d576060e49",
+            "day": "2026-12-22",
+            "rank": 0,
+            "estimate": null,
+            "editId": "01a0219e-0800-4101-8000-000000000002",
+            "updatedAtMs": 1800000000002
+          }
+        ],
+        "nowMs": 1800000100000
+      },
+      "output": []
+    },
+    {
+      "name": "a day that does not exist is refused",
+      "operation": "task.plans.v1",
+      "input": {
+        "taskIds": [
+          "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+          "195bf367-ce30-8562-a566-c7d576060e49",
+          "36de63e9-1bc3-8f38-9d4c-db18ca594f7a",
+          "daca963d-0720-8c41-8158-956427e47e59"
+        ],
+        "plans": [],
+        "changes": [
+          {
+            "taskId": "195bf367-ce30-8562-a566-c7d576060e49",
+            "day": "2026-02-30",
+            "rank": 0,
+            "estimate": null,
+            "editId": "01a0219e-0800-4101-8000-000000000002",
+            "updatedAtMs": 1800000000002
+          }
+        ],
+        "nowMs": 1800000100000
+      },
+      "error": "invalid shared-core input: invalid plan day"
+    },
+    {
+      "name": "an unfinished task of an earlier day comes first",
+      "operation": "task.planDay.v1",
+      "input": {
+        "today": "2026-12-23",
+        "tasks": [
+          {
+            "id": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+            "done": false
+          },
+          {
+            "id": "195bf367-ce30-8562-a566-c7d576060e49",
+            "done": false
+          },
+          {
+            "id": "36de63e9-1bc3-8f38-9d4c-db18ca594f7a",
+            "done": false
+          },
+          {
+            "id": "daca963d-0720-8c41-8158-956427e47e59",
+            "done": true
+          }
+        ],
+        "plans": [
+          {
+            "day": "2026-12-23",
+            "editId": "01a0219e-0800-4101-8000-000000000003",
+            "estimate": 4,
+            "rank": 1048576,
+            "taskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+            "updatedAtMs": 1800000000003
+          },
+          {
+            "day": "2026-12-22",
+            "editId": "01a0219e-0800-4101-8000-000000000002",
+            "estimate": null,
+            "rank": 0,
+            "taskId": "195bf367-ce30-8562-a566-c7d576060e49",
+            "updatedAtMs": 1800000000002
+          }
+        ],
+        "change": null
+      },
+      "output": {
+        "edits": [],
+        "later": [
+          {
+            "day": null,
+            "estimate": null,
+            "taskId": "36de63e9-1bc3-8f38-9d4c-db18ca594f7a"
+          }
+        ],
+        "plans": [
+          {
+            "day": "2026-12-23",
+            "editId": "01a0219e-0800-4101-8000-000000000003",
+            "estimate": 4,
+            "rank": 1048576,
+            "taskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+            "updatedAtMs": 1800000000003
+          },
+          {
+            "day": "2026-12-22",
+            "editId": "01a0219e-0800-4101-8000-000000000002",
+            "estimate": null,
+            "rank": 0,
+            "taskId": "195bf367-ce30-8562-a566-c7d576060e49",
+            "updatedAtMs": 1800000000002
+          }
+        ],
+        "schemaVersion": 1,
+        "today": [
+          {
+            "carried": true,
+            "estimate": null,
+            "taskId": "195bf367-ce30-8562-a566-c7d576060e49"
+          },
+          {
+            "carried": false,
+            "estimate": 4,
+            "taskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a drag puts a task between two others",
+      "operation": "task.planDay.v1",
+      "input": {
+        "today": "2026-12-23",
+        "tasks": [
+          {
+            "id": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+            "done": false
+          },
+          {
+            "id": "195bf367-ce30-8562-a566-c7d576060e49",
+            "done": false
+          },
+          {
+            "id": "36de63e9-1bc3-8f38-9d4c-db18ca594f7a",
+            "done": false
+          },
+          {
+            "id": "daca963d-0720-8c41-8158-956427e47e59",
+            "done": true
+          }
+        ],
+        "plans": [
+          {
+            "day": "2026-12-23",
+            "editId": "01a0219e-0800-4101-8000-000000000003",
+            "estimate": 4,
+            "rank": 1048576,
+            "taskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+            "updatedAtMs": 1800000000003
+          },
+          {
+            "day": "2026-12-22",
+            "editId": "01a0219e-0800-4101-8000-000000000002",
+            "estimate": null,
+            "rank": 0,
+            "taskId": "195bf367-ce30-8562-a566-c7d576060e49",
+            "updatedAtMs": 1800000000002
+          }
+        ],
+        "change": {
+          "changeId": "01a0219e-0800-4101-8000-000000000010",
+          "nowMs": 1800000200000,
+          "action": {
+            "type": "plan",
+            "taskId": "36de63e9-1bc3-8f38-9d4c-db18ca594f7a",
+            "position": "after",
+            "anchorTaskId": "195bf367-ce30-8562-a566-c7d576060e49"
+          }
+        }
+      },
+      "output": {
+        "edits": [
+          {
+            "day": "2026-12-23",
+            "editId": "89afb2a0-a8b3-4141-b882-743d0223ef49",
+            "estimate": null,
+            "rank": 0,
+            "taskId": "36de63e9-1bc3-8f38-9d4c-db18ca594f7a",
+            "updatedAtMs": 1800000200000
+          }
+        ],
+        "later": [],
+        "plans": [
+          {
+            "day": "2026-12-23",
+            "editId": "01a0219e-0800-4101-8000-000000000003",
+            "estimate": 4,
+            "rank": 1048576,
+            "taskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+            "updatedAtMs": 1800000000003
+          },
+          {
+            "day": "2026-12-22",
+            "editId": "01a0219e-0800-4101-8000-000000000002",
+            "estimate": null,
+            "rank": 0,
+            "taskId": "195bf367-ce30-8562-a566-c7d576060e49",
+            "updatedAtMs": 1800000000002
+          },
+          {
+            "day": "2026-12-23",
+            "editId": "89afb2a0-a8b3-4141-b882-743d0223ef49",
+            "estimate": null,
+            "rank": 0,
+            "taskId": "36de63e9-1bc3-8f38-9d4c-db18ca594f7a",
+            "updatedAtMs": 1800000200000
+          }
+        ],
+        "schemaVersion": 1,
+        "today": [
+          {
+            "carried": true,
+            "estimate": null,
+            "taskId": "195bf367-ce30-8562-a566-c7d576060e49"
+          },
+          {
+            "carried": false,
+            "estimate": null,
+            "taskId": "36de63e9-1bc3-8f38-9d4c-db18ca594f7a"
+          },
+          {
+            "carried": false,
+            "estimate": 4,
+            "taskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a task goes back to later and keeps its estimate",
+      "operation": "task.planDay.v1",
+      "input": {
+        "today": "2026-12-23",
+        "tasks": [
+          {
+            "id": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+            "done": false
+          },
+          {
+            "id": "195bf367-ce30-8562-a566-c7d576060e49",
+            "done": false
+          },
+          {
+            "id": "36de63e9-1bc3-8f38-9d4c-db18ca594f7a",
+            "done": false
+          },
+          {
+            "id": "daca963d-0720-8c41-8158-956427e47e59",
+            "done": true
+          }
+        ],
+        "plans": [
+          {
+            "day": "2026-12-23",
+            "editId": "01a0219e-0800-4101-8000-000000000003",
+            "estimate": 4,
+            "rank": 1048576,
+            "taskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+            "updatedAtMs": 1800000000003
+          },
+          {
+            "day": "2026-12-22",
+            "editId": "01a0219e-0800-4101-8000-000000000002",
+            "estimate": null,
+            "rank": 0,
+            "taskId": "195bf367-ce30-8562-a566-c7d576060e49",
+            "updatedAtMs": 1800000000002
+          }
+        ],
+        "change": {
+          "changeId": "01a0219e-0800-4101-8000-000000000011",
+          "nowMs": 1800000200000,
+          "action": {
+            "type": "unplan",
+            "taskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d"
+          }
+        }
+      },
+      "output": {
+        "edits": [
+          {
+            "day": null,
+            "editId": "086d3e40-9941-473c-a8a6-3a308e16a8f0",
+            "estimate": 4,
+            "rank": 0,
+            "taskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+            "updatedAtMs": 1800000200000
+          }
+        ],
+        "later": [
+          {
+            "day": null,
+            "estimate": 4,
+            "taskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d"
+          },
+          {
+            "day": null,
+            "estimate": null,
+            "taskId": "36de63e9-1bc3-8f38-9d4c-db18ca594f7a"
+          }
+        ],
+        "plans": [
+          {
+            "day": null,
+            "editId": "086d3e40-9941-473c-a8a6-3a308e16a8f0",
+            "estimate": 4,
+            "rank": 0,
+            "taskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+            "updatedAtMs": 1800000200000
+          },
+          {
+            "day": "2026-12-22",
+            "editId": "01a0219e-0800-4101-8000-000000000002",
+            "estimate": null,
+            "rank": 0,
+            "taskId": "195bf367-ce30-8562-a566-c7d576060e49",
+            "updatedAtMs": 1800000000002
+          }
+        ],
+        "schemaVersion": 1,
+        "today": [
+          {
+            "carried": true,
+            "estimate": null,
+            "taskId": "195bf367-ce30-8562-a566-c7d576060e49"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a renamed task takes its plan to its new ID",
+      "operation": "task.planDay.v1",
+      "input": {
+        "today": "2026-12-23",
+        "tasks": [
+          {
+            "id": "195bf367-ce30-8562-a566-c7d576060e49",
+            "done": false
+          },
+          {
+            "id": "36de63e9-1bc3-8f38-9d4c-db18ca594f7a",
+            "done": false
+          },
+          {
+            "id": "daca963d-0720-8c41-8158-956427e47e59",
+            "done": true
+          }
+        ],
+        "plans": [
+          {
+            "day": "2026-12-23",
+            "editId": "01a0219e-0800-4101-8000-000000000003",
+            "estimate": 4,
+            "rank": 1048576,
+            "taskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+            "updatedAtMs": 1800000000003
+          },
+          {
+            "day": "2026-12-22",
+            "editId": "01a0219e-0800-4101-8000-000000000002",
+            "estimate": null,
+            "rank": 0,
+            "taskId": "195bf367-ce30-8562-a566-c7d576060e49",
+            "updatedAtMs": 1800000000002
+          }
+        ],
+        "change": {
+          "changeId": "01a0219e-0800-4101-8000-000000000012",
+          "nowMs": 1800000200000,
+          "action": {
+            "type": "rename",
+            "taskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+            "newTaskId": "36de63e9-1bc3-8f38-9d4c-db18ca594f7a"
+          }
+        }
+      },
+      "output": {
+        "schemaVersion": 1,
+        "today": [
+          {
+            "taskId": "195bf367-ce30-8562-a566-c7d576060e49",
+            "estimate": null,
+            "carried": true
+          },
+          {
+            "taskId": "36de63e9-1bc3-8f38-9d4c-db18ca594f7a",
+            "estimate": 4,
+            "carried": false
+          }
+        ],
+        "later": [],
+        "plans": [
+          {
+            "taskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+            "day": null,
+            "rank": 0,
+            "estimate": null,
+            "editId": "dc024737-d583-4556-90a5-e34da203d7fd",
+            "updatedAtMs": 1800000200000
+          },
+          {
+            "taskId": "195bf367-ce30-8562-a566-c7d576060e49",
+            "day": "2026-12-22",
+            "rank": 0,
+            "estimate": null,
+            "editId": "01a0219e-0800-4101-8000-000000000002",
+            "updatedAtMs": 1800000000002
+          },
+          {
+            "taskId": "36de63e9-1bc3-8f38-9d4c-db18ca594f7a",
+            "day": "2026-12-23",
+            "rank": 1048576,
+            "estimate": 4,
+            "editId": "2d9f28eb-c714-429a-ade0-5dc4760c2cc7",
+            "updatedAtMs": 1800000200000
+          }
+        ],
+        "edits": [
+          {
+            "taskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+            "day": null,
+            "rank": 0,
+            "estimate": null,
+            "editId": "dc024737-d583-4556-90a5-e34da203d7fd",
+            "updatedAtMs": 1800000200000
+          },
+          {
+            "taskId": "36de63e9-1bc3-8f38-9d4c-db18ca594f7a",
+            "day": "2026-12-23",
+            "rank": 1048576,
+            "estimate": 4,
+            "editId": "2d9f28eb-c714-429a-ade0-5dc4760c2cc7",
+            "updatedAtMs": 1800000200000
+          }
+        ]
+      }
+    },
+    {
+      "name": "an unknown action is refused",
+      "operation": "task.planDay.v1",
+      "input": {
+        "today": "2026-12-23",
+        "tasks": [
+          {
+            "id": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+            "done": false
+          },
+          {
+            "id": "195bf367-ce30-8562-a566-c7d576060e49",
+            "done": false
+          },
+          {
+            "id": "36de63e9-1bc3-8f38-9d4c-db18ca594f7a",
+            "done": false
+          },
+          {
+            "id": "daca963d-0720-8c41-8158-956427e47e59",
+            "done": true
+          }
+        ],
+        "plans": [
+          {
+            "day": "2026-12-23",
+            "editId": "01a0219e-0800-4101-8000-000000000003",
+            "estimate": 4,
+            "rank": 1048576,
+            "taskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d",
+            "updatedAtMs": 1800000000003
+          },
+          {
+            "day": "2026-12-22",
+            "editId": "01a0219e-0800-4101-8000-000000000002",
+            "estimate": null,
+            "rank": 0,
+            "taskId": "195bf367-ce30-8562-a566-c7d576060e49",
+            "updatedAtMs": 1800000000002
+          }
+        ],
+        "change": {
+          "changeId": "01a0219e-0800-4101-8000-000000000012",
+          "nowMs": 1800000200000,
+          "action": {
+            "type": "postpone",
+            "taskId": "167a0fe5-9ab6-86f6-9c82-7b695782770d"
+          }
+        }
+      },
+      "error": "invalid shared-core input: change.action.type must be a JSON string enum"
+    },
+    {
+      "name": "a day has a mountain for each finished focus",
+      "operation": "history.landscape.v1",
+      "input": {
+        "spans": [
+          {
+            "start": "2026-12-22T19:00:00Z",
+            "end": "2026-12-23T19:00:00Z"
+          }
+        ],
+        "history": [
+          {
+            "id": "01a0219e-0800-7101-8000-000000000100",
+            "timerId": "01a0219e-0800-7101-8000-000000000100",
+            "commandId": "01a0219e-0800-7101-8000-000000000101",
+            "phase": "focus",
+            "status": "completed",
+            "plannedDurationMs": 1500000,
+            "elapsedMs": 1500000,
+            "startedAt": "2026-12-23T04:00:00Z",
+            "endedAt": "2026-12-23T04:25:00Z",
+            "completedAt": "2026-12-23T04:25:00Z"
+          },
+          {
+            "id": "01a0219e-0800-7101-8000-000000000102",
+            "timerId": "01a0219e-0800-7101-8000-000000000102",
+            "commandId": "01a0219e-0800-7101-8000-000000000103",
+            "phase": "short_break",
+            "status": "completed",
+            "plannedDurationMs": 1500000,
+            "elapsedMs": 300000,
+            "startedAt": "2026-12-23T04:25:00Z",
+            "endedAt": "2026-12-23T04:30:00Z",
+            "completedAt": "2026-12-23T04:30:00Z"
+          },
+          {
+            "id": "01a0219e-0800-7101-8000-000000000104",
+            "timerId": "01a0219e-0800-7101-8000-000000000104",
+            "commandId": "01a0219e-0800-7101-8000-000000000105",
+            "phase": "focus",
+            "status": "completed",
+            "plannedDurationMs": 1500000,
+            "elapsedMs": 3000000,
+            "startedAt": "2026-12-23T04:30:00Z",
+            "endedAt": "2026-12-23T05:20:00Z",
+            "completedAt": "2026-12-23T05:20:00Z",
+            "openEnded": true
+          },
+          {
+            "id": "01a0219e-0800-7101-8000-000000000106",
+            "timerId": "01a0219e-0800-7101-8000-000000000106",
+            "commandId": "01a0219e-0800-7101-8000-000000000107",
+            "phase": "focus",
+            "status": "completed",
+            "plannedDurationMs": 3000000,
+            "elapsedMs": 3000000,
+            "startedAt": "2026-12-21T06:00:00Z",
+            "endedAt": "2026-12-21T06:50:00Z",
+            "completedAt": "2026-12-21T06:50:00Z"
+          }
+        ]
+      },
+      "output": {
+        "far": [
+          [0, 1724], [125, 1934], [150, 1977], [175, 1978], [177, 1977], [200, 1966], [225, 1956], [250, 1944], [300, 1922], [325, 1921], [350, 1995], [400, 2141], [425, 2215], [450, 2288], [475, 2362], [575, 2654], [600, 2726], [625, 2712], [650, 2699], [675, 2685], [725, 2659], [750, 2692], [800, 2856], [825, 2939], [875, 3103], [900, 3186], [1000, 3514], [1015, 3564], [1025, 3533], [1050, 3454], [1100, 3300], [1125, 3221], [1150, 3144], [1225, 2910], [1250, 2877], [1300, 2889], [1350, 2903], [1375, 2978], [1400, 3055], [1475, 3283], [1500, 3358], [1525, 3435], [1550, 3437], [1575, 3422], [1625, 3396], [1650, 3381], [1675, 3367], [1700, 3354], [1725, 3349], [1750, 3435], [1800, 3605], [1825, 3691], [1850, 3776], [1875, 3860], [1900, 3947], [1925, 4031], [1950, 4117], [1975, 4201], [2000, 4287], [2050, 4457], [2075, 4543], [2100, 4627], [2109, 4659], [2125, 4607], [2150, 4526], [2175, 4446], [2200, 4365], [2250, 4205], [2275, 4123], [2300, 4043], [2325, 3962], [2375, 3802], [2400, 3721], [2401, 3717], [2425, 3664], [2450, 3670], [2475, 3677], [2525, 3689], [2550, 3697], [2600, 3709], [2625, 3716], [2650, 3722], [2675, 3729], [2700, 3703], [2725, 3637], [2750, 3570], [2800, 3438], [2825, 3371], [2875, 3239], [2900, 3172], [2950, 3040], [2975, 2973], [3000, 2907], [3025, 2840], [3125, 2576], [3150, 2509], [3175, 2451], [3250, 2433], [3275, 2426], [3375, 2402], [3400, 2395], [3425, 2390], [3450, 2383], [3475, 2351], [3500, 2296], [3525, 2240], [3575, 2130], [3600, 2074], [3675, 1909], [3700, 1853], [3800, 1633], [3850, 1521], [3950, 1301], [3975, 1245], [4000, 1190], [4025, 1134], [4041, 1100], [10000, 1100]
+        ],
+        "near": [
+          [0, 500], [520, 500], [525, 521], [550, 633], [575, 743], [600, 854], [625, 964], [725, 1408], [750, 1518], [775, 1629], [800, 1739], [825, 1818], [850, 1830], [875, 1843], [900, 1855], [925, 1868], [950, 1880], [975, 1938], [1175, 3002], [1200, 3134], [1225, 3197], [1250, 3183], [1300, 3157], [1325, 3143], [1350, 3130], [1375, 3281], [1400, 3443], [1425, 3604], [1450, 3766], [1475, 3927], [1500, 4089], [1510, 4153], [1525, 3828], [1550, 3286], [1575, 2810], [1600, 2898], [1625, 2497], [1650, 2014], [1675, 1731], [1700, 1805], [1725, 1575], [1750, 1298], [1775, 1020], [1800, 743], [1822, 500], [1825, 533], [1875, 1085], [1900, 1362], [1950, 1914], [1975, 2191], [2000, 2407], [2025, 2438], [2075, 2498], [2100, 2772], [2125, 3103], [2175, 3767], [2200, 4098], [2225, 4401], [2250, 4368], [2275, 4336], [2300, 4303], [2325, 4649], [2375, 5455], [2395, 5777], [2400, 5741], [2450, 5387], [2475, 5211], [2500, 5034], [2525, 4856], [2550, 4680], [2625, 4149], [2650, 3973], [2675, 3828], [2750, 3915], [2775, 3943], [2800, 3972], [2825, 3882], [2850, 3723], [2875, 3566], [2900, 3407], [2925, 3251], [3050, 2461], [3075, 2304], [3100, 2255], [3150, 2303], [3175, 2326], [3200, 2351], [3250, 2399], [3275, 2311], [3325, 2129], [3350, 2039], [3400, 1857], [3450, 1677], [3475, 1585], [3550, 1315], [3575, 1223], [3600, 1133], [3625, 1042], [3650, 952], [3675, 861], [3700, 771], [3725, 680], [3775, 500], [10000, 500]
+        ],
+        "peaks": [
+          {
+            "elapsedMs": 1500000,
+            "endedAt": "2026-12-23T04:25:00Z",
+            "historyId": "01a0219e-0800-7101-8000-000000000100",
+            "startedAt": "2026-12-23T04:00:00Z",
+            "x": 1510,
+            "y": 4153
+          },
+          {
+            "elapsedMs": 3000000,
+            "endedAt": "2026-12-23T05:20:00Z",
+            "historyId": "01a0219e-0800-7101-8000-000000000104",
+            "startedAt": "2026-12-23T04:30:00Z",
+            "x": 2395,
+            "y": 5777
+          }
+        ],
+        "schemaVersion": 1,
+        "window": {
+          "end": "2026-12-23T11:00:00Z",
+          "start": "2026-12-23T03:00:00Z"
+        }
+      }
+    },
+    {
+      "name": "several days have a mountain for each day",
+      "operation": "history.landscape.v1",
+      "input": {
+        "spans": [
+          {
+            "start": "2026-12-20T19:00:00Z",
+            "end": "2026-12-21T19:00:00Z"
+          },
+          {
+            "start": "2026-12-21T19:00:00Z",
+            "end": "2026-12-22T19:00:00Z"
+          },
+          {
+            "start": "2026-12-22T19:00:00Z",
+            "end": "2026-12-23T19:00:00Z"
+          }
+        ],
+        "history": [
+          {
+            "id": "01a0219e-0800-7101-8000-000000000100",
+            "timerId": "01a0219e-0800-7101-8000-000000000100",
+            "commandId": "01a0219e-0800-7101-8000-000000000101",
+            "phase": "focus",
+            "status": "completed",
+            "plannedDurationMs": 1500000,
+            "elapsedMs": 1500000,
+            "startedAt": "2026-12-23T04:00:00Z",
+            "endedAt": "2026-12-23T04:25:00Z",
+            "completedAt": "2026-12-23T04:25:00Z"
+          },
+          {
+            "id": "01a0219e-0800-7101-8000-000000000102",
+            "timerId": "01a0219e-0800-7101-8000-000000000102",
+            "commandId": "01a0219e-0800-7101-8000-000000000103",
+            "phase": "short_break",
+            "status": "completed",
+            "plannedDurationMs": 1500000,
+            "elapsedMs": 300000,
+            "startedAt": "2026-12-23T04:25:00Z",
+            "endedAt": "2026-12-23T04:30:00Z",
+            "completedAt": "2026-12-23T04:30:00Z"
+          },
+          {
+            "id": "01a0219e-0800-7101-8000-000000000104",
+            "timerId": "01a0219e-0800-7101-8000-000000000104",
+            "commandId": "01a0219e-0800-7101-8000-000000000105",
+            "phase": "focus",
+            "status": "completed",
+            "plannedDurationMs": 1500000,
+            "elapsedMs": 3000000,
+            "startedAt": "2026-12-23T04:30:00Z",
+            "endedAt": "2026-12-23T05:20:00Z",
+            "completedAt": "2026-12-23T05:20:00Z",
+            "openEnded": true
+          },
+          {
+            "id": "01a0219e-0800-7101-8000-000000000106",
+            "timerId": "01a0219e-0800-7101-8000-000000000106",
+            "commandId": "01a0219e-0800-7101-8000-000000000107",
+            "phase": "focus",
+            "status": "completed",
+            "plannedDurationMs": 3000000,
+            "elapsedMs": 3000000,
+            "startedAt": "2026-12-21T06:00:00Z",
+            "endedAt": "2026-12-21T06:50:00Z",
+            "completedAt": "2026-12-21T06:50:00Z"
+          }
+        ]
+      },
+      "output": {
+        "far": [
+          [0, 2317], [25, 2306], [50, 2297], [100, 2275], [125, 2265], [150, 2254], [175, 2244], [200, 2233], [250, 2213], [275, 2202], [300, 2192], [325, 2181], [350, 2171], [375, 2160], [400, 2150], [418, 2143], [425, 2140], [450, 2129], [475, 2119], [500, 2108], [525, 2102], [550, 2103], [575, 2103], [725, 2109], [750, 2109], [800, 2111], [825, 2111], [1025, 2119], [1050, 2119], [1250, 2127], [1275, 2127], [1325, 2129], [1350, 2123], [1375, 2115], [1425, 2097], [1450, 2089], [1500, 2071], [1525, 2063], [1550, 2054], [1600, 2038], [1650, 2020], [1675, 2012], [1700, 2003], [1725, 1995], [1775, 1977], [1800, 1969], [1875, 1942], [1900, 1934], [1925, 1925], [1975, 1909], [2000, 1900], [2025, 1892], [2075, 1874], [2100, 1866], [2150, 1848], [2175, 1840], [2225, 1822], [2250, 1814], [2275, 1805], [2300, 1797], [2350, 1779], [2400, 1763], [2425, 1754], [2450, 1746], [2475, 1737], [2500, 1736], [2550, 1752], [2575, 1759], [2600, 1767], [2625, 1774], [2650, 1776], [2875, 1758], [2900, 1755], [2925, 1754], [2975, 1750], [3000, 1747], [3025, 1746], [3075, 1742], [3100, 1739], [3125, 1738], [3175, 1734], [3200, 1731], [3225, 1730], [3275, 1726], [3300, 1723], [3325, 1722], [3350, 1730], [3400, 1756], [3425, 1770], [3475, 1796], [3500, 1810], [3550, 1836], [3575, 1850], [3675, 1902], [3700, 1916], [3750, 1942], [3775, 1957], [3800, 1970], [3825, 1982], [3850, 1996], [3900, 2022], [3925, 2036], [3975, 2062], [4000, 2076], [4025, 2089], [4050, 2103], [4100, 2129], [4125, 2143], [4175, 2169], [4200, 2183], [4250, 2209], [4275, 2223], [4325, 2249], [4350, 2263], [4400, 2289], [4425, 2303], [4475, 2329], [4500, 2343], [4550, 2337], [4575, 2336], [4625, 2330], [4675, 2326], [4700, 2323], [4750, 2319], [4800, 2313], [4850, 2309], [4875, 2306], [4925, 2302], [4950, 2299], [4975, 2297], [5000, 2294], [5025, 2292], [5050, 2289], [5075, 2287], [5100, 2296], [5200, 2356], [5225, 2370], [5250, 2386], [5300, 2416], [5325, 2430], [5415, 2484], [5425, 2491], [5450, 2505], [5675, 2640], [5700, 2654], [5725, 2669], [5750, 2685], [5775, 2700], [5800, 2714], [6025, 2849], [6050, 2863], [6075, 2879], [6125, 2909], [6150, 2923], [6200, 2953], [6225, 2969], [6250, 2984], [6275, 2969], [6350, 2927], [6375, 2912], [6425, 2884], [6450, 2871], [6475, 2856], [6550, 2814], [6575, 2799], [6625, 2771], [6650, 2758], [6675, 2743], [6750, 2701], [6775, 2686], [6800, 2672], [6825, 2659], [6850, 2645], [6875, 2630], [6950, 2588], [6975, 2573], [7000, 2559], [7025, 2546], [7050, 2532], [7075, 2517], [7150, 2475], [7175, 2460], [7200, 2457], [7250, 2459], [7275, 2459], [7300, 2461], [7350, 2463], [7375, 2465], [7525, 2471], [7550, 2473], [7700, 2479], [7725, 2481], [7850, 2486], [7875, 2488], [8000, 2493], [8025, 2482], [8050, 2470], [8075, 2459], [8125, 2435], [8150, 2424], [8175, 2412], [8200, 2401], [8275, 2365], [8300, 2354], [8350, 2330], [8375, 2319], [8400, 2307], [8425, 2296], [8450, 2284], [8475, 2273], [8525, 2249], [8550, 2238], [8575, 2226], [8600, 2215], [8625, 2202], [8650, 2191], [8675, 2179], [8700, 2168], [8750, 2144], [8775, 2133], [8800, 2121], [8825, 2110], [8850, 2098], [8875, 2087], [8925, 2063], [8950, 2052], [9025, 2016], [9050, 2005], [9100, 1981], [9125, 1970], [9150, 1958], [9175, 1947], [9200, 1935], [9225, 1924], [9250, 1912], [9275, 1901], [9375, 1853], [9400, 1842], [9425, 1830], [9450, 1819], [9475, 1814], [9525, 1812], [9550, 1812], [9575, 1810], [9675, 1806], [9700, 1804], [9725, 1803], [9750, 1803], [9775, 1802], [9800, 1800], [10000, 1792]
+        ],
+        "near": [
+          [0, 1730], [50, 1766], [75, 1783], [200, 1873], [225, 1890], [300, 1944], [325, 1963], [350, 1980], [400, 2016], [425, 2026], [500, 2020], [550, 2018], [725, 2004], [750, 2003], [775, 2001], [800, 2000], [925, 1990], [950, 1989], [975, 1987], [1000, 1986], [1050, 2030], [1075, 2051], [1125, 2095], [1150, 2116], [1175, 2138], [1200, 2159], [1300, 2247], [1350, 2289], [1450, 2377], [1500, 2419], [1600, 2507], [1625, 2528], [1650, 2550], [1666, 2564], [1675, 2555], [1700, 2533], [1775, 2464], [1800, 2440], [1825, 2418], [1925, 2326], [1950, 2304], [1975, 2281], [2000, 2257], [2050, 2211], [2075, 2189], [2300, 1982], [2325, 1960], [2475, 1822], [2500, 1800], [2550, 1808], [2600, 1814], [2700, 1830], [2725, 1833], [2825, 1849], [2850, 1851], [2900, 1859], [2925, 1854], [2950, 1833], [2975, 1813], [3000, 1792], [3025, 1773], [3050, 1752], [3075, 1732], [3100, 1711], [3125, 1691], [3150, 1670], [3175, 1650], [3225, 1608], [3250, 1588], [3275, 1567], [3300, 1547], [3325, 1526], [3350, 1507], [3375, 1486], [3400, 1466], [3425, 1445], [3450, 1425], [3475, 1404], [3500, 1384], [3525, 1363], [3550, 1343], [3575, 1322], [3600, 1302], [3625, 1281], [3700, 1221], [3725, 1200], [3750, 1181], [3775, 1184], [3800, 1186], [3825, 1190], [3900, 1199], [3925, 1203], [3950, 1205], [4000, 1211], [4025, 1215], [4075, 1221], [4100, 1223], [4125, 1227], [4150, 1230], [4167, 1232], [4175, 1233], [4200, 1236], [4225, 1240], [4250, 1241], [4300, 1219], [4325, 1206], [4350, 1195], [4400, 1171], [4425, 1160], [4450, 1147], [4500, 1125], [4525, 1112], [4550, 1101], [4600, 1077], [4625, 1066], [4675, 1042], [4700, 1031], [4775, 995], [4800, 1009], [5000, 1169], [5025, 1190], [5150, 1290], [5175, 1311], [5400, 1491], [5425, 1506], [5450, 1507], [5475, 1510], [5500, 1512], [5525, 1515], [5575, 1519], [5600, 1522], [5725, 1532], [5750, 1535], [5800, 1539], [5825, 1542], [5832, 1542], [5850, 1544], [5875, 1545], [5900, 1548], [5925, 1550], [5950, 1553], [6000, 1557], [6025, 1560], [6050, 1569], [6150, 1665], [6175, 1690], [6250, 1762], [6275, 1787], [6425, 1931], [6450, 1956], [6550, 2052], [6575, 2077], [6600, 2100], [6625, 2125], [6650, 2149], [6675, 2172], [6700, 2197], [6725, 2221], [6750, 2246], [6775, 2269], [6800, 2294], [6900, 2390], [6925, 2415], [6950, 2438], [6975, 2462], [7000, 2487], [7075, 2559], [7100, 2565], [7125, 2562], [7150, 2560], [7175, 2557], [7200, 2555], [7225, 2552], [7250, 2551], [7275, 2548], [7300, 2546], [7325, 2543], [7350, 2541], [7375, 2538], [7400, 2536], [7425, 2533], [7450, 2532], [7475, 2529], [7500, 2527], [7550, 2521], [7575, 2519], [7600, 2516], [7650, 2512], [7675, 2521], [7700, 2551], [7800, 2667], [7825, 2697], [7850, 2726], [7875, 2756], [7900, 2785], [7925, 2815], [8000, 2902], [8025, 2932], [8075, 2990], [8100, 3020], [8125, 3049], [8150, 3079], [8225, 3166], [8250, 3196], [8275, 3225], [8300, 3255], [8325, 3284], [8333, 3293], [8350, 3273], [8375, 3241], [8450, 3148], [8475, 3118], [8500, 3086], [8525, 3055], [8550, 3025], [8575, 2993], [8600, 2962], [8625, 2932], [8650, 2900], [8900, 2590], [8925, 2558], [8950, 2528], [8975, 2496], [9000, 2465], [9025, 2435], [9050, 2403], [9075, 2372], [9100, 2342], [9125, 2310], [9150, 2280], [9175, 2261], [9200, 2267], [9225, 2271], [9250, 2276], [9275, 2282], [9300, 2286], [9350, 2296], [9375, 2302], [9400, 2306], [9425, 2311], [9450, 2317], [9475, 2322], [9500, 2326], [9525, 2332], [9575, 2342], [9600, 2324], [9650, 2268], [9675, 2241], [9700, 2213], [9725, 2186], [9750, 2158], [9775, 2131], [9800, 2103], [9825, 2076], [9850, 2047], [9875, 2020], [9925, 1964], [9950, 1937], [9975, 1909], [10000, 1882]
+        ],
+        "peaks": [
+          {
+            "elapsedMs": 3000000,
+            "longestHistoryId": "01a0219e-0800-7101-8000-000000000106",
+            "sessions": 1,
+            "span": 0,
+            "x": 1666,
+            "y": 2564
+          },
+          {
+            "elapsedMs": 4500000,
+            "longestHistoryId": "01a0219e-0800-7101-8000-000000000104",
+            "sessions": 2,
+            "span": 2,
+            "x": 8333,
+            "y": 3293
+          }
+        ],
+        "schemaVersion": 1,
+        "window": {
+          "end": "2026-12-23T19:00:00Z",
+          "start": "2026-12-20T19:00:00Z"
+        }
+      }
+    },
+    {
+      "name": "a day off is flat land",
+      "operation": "history.landscape.v1",
+      "input": {
+        "spans": [
+          {
+            "start": "2026-12-21T19:00:00Z",
+            "end": "2026-12-22T19:00:00Z"
+          }
+        ],
+        "history": [
+          {
+            "id": "01a0219e-0800-7101-8000-000000000100",
+            "timerId": "01a0219e-0800-7101-8000-000000000100",
+            "commandId": "01a0219e-0800-7101-8000-000000000101",
+            "phase": "focus",
+            "status": "completed",
+            "plannedDurationMs": 1500000,
+            "elapsedMs": 1500000,
+            "startedAt": "2026-12-23T04:00:00Z",
+            "endedAt": "2026-12-23T04:25:00Z",
+            "completedAt": "2026-12-23T04:25:00Z"
+          },
+          {
+            "id": "01a0219e-0800-7101-8000-000000000102",
+            "timerId": "01a0219e-0800-7101-8000-000000000102",
+            "commandId": "01a0219e-0800-7101-8000-000000000103",
+            "phase": "short_break",
+            "status": "completed",
+            "plannedDurationMs": 1500000,
+            "elapsedMs": 300000,
+            "startedAt": "2026-12-23T04:25:00Z",
+            "endedAt": "2026-12-23T04:30:00Z",
+            "completedAt": "2026-12-23T04:30:00Z"
+          },
+          {
+            "id": "01a0219e-0800-7101-8000-000000000104",
+            "timerId": "01a0219e-0800-7101-8000-000000000104",
+            "commandId": "01a0219e-0800-7101-8000-000000000105",
+            "phase": "focus",
+            "status": "completed",
+            "plannedDurationMs": 1500000,
+            "elapsedMs": 3000000,
+            "startedAt": "2026-12-23T04:30:00Z",
+            "endedAt": "2026-12-23T05:20:00Z",
+            "completedAt": "2026-12-23T05:20:00Z",
+            "openEnded": true
+          },
+          {
+            "id": "01a0219e-0800-7101-8000-000000000106",
+            "timerId": "01a0219e-0800-7101-8000-000000000106",
+            "commandId": "01a0219e-0800-7101-8000-000000000107",
+            "phase": "focus",
+            "status": "completed",
+            "plannedDurationMs": 3000000,
+            "elapsedMs": 3000000,
+            "startedAt": "2026-12-21T06:00:00Z",
+            "endedAt": "2026-12-21T06:50:00Z",
+            "completedAt": "2026-12-21T06:50:00Z"
+          }
+        ]
+      },
+      "output": {
+        "far": [
+          [0, 1100], [10000, 1100]
+        ],
+        "near": [
+          [0, 500], [10000, 500]
+        ],
+        "peaks": [],
+        "schemaVersion": 1,
+        "window": {
+          "end": "2026-12-22T19:00:00Z",
+          "start": "2026-12-21T19:00:00Z"
+        }
+      }
+    },
+    {
+      "name": "spans are required",
+      "operation": "history.landscape.v1",
+      "input": {
+        "spans": [],
+        "history": []
+      },
+      "error": "invalid shared-core input: invalid landscape spans"
+    }
+  ]
+}

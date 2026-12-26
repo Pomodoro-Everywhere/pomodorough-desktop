@@ -19,7 +19,7 @@ from .sentry_monitoring import (
 )
 from .shared_core import SharedCoreError
 from .storage import Store
-from .terminal import InvalidAction, LocalTimer, normalize_phase
+from .terminal import PHASE_ALIASES, InvalidAction, LocalTimer, normalize_phase
 
 JSON_ERROR_VERSION = 1
 STORAGE_ERRORS = (OSError, sqlite3.Error, SharedCoreError)
@@ -59,12 +59,9 @@ def build_parser(strings: Strings | None = None) -> argparse.ArgumentParser:
     _add_json_argument(status, strings)
 
     start = commands.add_parser("start", help=strings.text("cli.start_help"))
-    start.add_argument(
-        "phase", nargs="?", type=phase_argument, help=strings.text("cli.phase_help")
-    )
-    start.add_argument(
-        "-m", "--minutes", type=int, help=strings.text("cli.minutes_help")
-    )
+    start.add_argument("target", nargs="*", help=strings.text("cli.phase_help"))
+    start.add_argument("-m", "--minutes", type=int, help=strings.text("cli.minutes_help"))
+    start.add_argument("--flow", action="store_true", help=strings.text("cli.flow_help"))
     _add_json_argument(start, strings)
 
     for action in ("pause", "resume", "finish", "cancel"):
@@ -102,12 +99,36 @@ def _add_json_argument(command: argparse.ArgumentParser, strings: Strings) -> No
     )
 
 
-def _print_state(state: dict[str, Any], stream: TextIO, strings: Strings) -> None:
+def _print_state(
+    state: dict[str, Any],
+    stream: TextIO,
+    strings: Strings,
+    *,
+    overview: dict[str, list[dict[str, Any]]] | None = None,
+) -> None:
+    if overview and overview.get("finished"):
+        for item in overview["finished"]:
+            title = item.get("taskTitle") or strings.text(f"phase.{item.get('phase', 'timer')}")
+            wording = arrival_minutes(item)
+            print(
+                strings.text(
+                    "cli.finished_row",
+                    when=arrival_ended_at(item, strings),
+                    task=title,
+                    minutes=wording.minutes,
+                ),
+                file=stream,
+            )
     display = state.get("display", state)
+    phase_text = (
+        strings.text("phase.flow")
+        if display.get("inFlow")
+        else strings.text(f"phase.{display['phase']}")
+    )
     print(
         strings.text(
             "cli.state",
-            phase=strings.text(f"phase.{display['phase']}"),
+            phase=phase_text,
             status=strings.text(f"status.{state['status']}"),
             remaining=display["remaining"],
         ),
@@ -124,6 +145,23 @@ def _print_state(state: dict[str, Any], stream: TextIO, strings: Strings) -> Non
             print(strings.plural(key, count), file=stream)
     if state["historyResolutionPending"]:
         print(strings.text("terminal.history_resolution_pending"), file=stream)
+    if overview and not (
+        display.get("phase") in BREAK_PHASES and state.get("status") in ("running", "paused")
+    ):
+        _print_plan_sections(overview, stream, strings)
+
+
+def _print_plan_sections(
+    overview: dict[str, list[dict[str, Any]]], stream: TextIO, strings: Strings
+) -> None:
+    if overview.get("today"):
+        print(strings.text("today.section_today"), file=stream)
+        for row in overview["today"]:
+            print(f"  {row['title']}", file=stream)
+    if overview.get("later"):
+        print(strings.text("today.section_later"), file=stream)
+        for row in overview["later"]:
+            print(f"  {row['title']}", file=stream)
 
 
 def _print_json_error(
@@ -150,10 +188,12 @@ def run(
         _print_history(args, timer, stream, strings)
         return
     state = _state_after_command(args, timer)
+    raw_overview = timer.day_overview() if hasattr(timer, "day_overview") else None
+    overview = raw_overview if isinstance(raw_overview, dict) else None
     if args.as_json:
         print(json.dumps(state, indent=2), file=stream)
     else:
-        _print_state(state, stream, strings)
+        _print_state(state, stream, strings, overview=overview)
 
 
 def _print_history(
@@ -209,10 +249,27 @@ def _state_after_command(
         or state["status"] != previous.get("status")
     )
     if args.command == "start" and not auto_transitioned:
-        timer.issue("start", phase=args.phase, minutes=args.minutes)
+        _run_cli_start(args, timer)
     elif args.command != "status" and not auto_transitioned:
         timer.issue(getattr(args, "timer_action", args.command))
     return timer.state(auto_finish=True)
+
+
+def _run_cli_start(args: argparse.Namespace, timer: LocalTimer) -> None:
+    targets = list(getattr(args, "target", []) or [])
+    flow = bool(getattr(args, "flow", False))
+    if not targets:
+        timer.issue("start", phase=None, minutes=args.minutes, open_ended=flow)
+        return
+    if len(targets) == 1 and targets[0].lower() in PHASE_ALIASES:
+        timer.issue(
+            "start",
+            phase=normalize_phase(targets[0]),
+            minutes=args.minutes,
+            open_ended=flow,
+        )
+        return
+    timer.typed_start(" ".join(targets), minutes=args.minutes, flow=flow)
 
 
 def _parse_arguments(

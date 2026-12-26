@@ -19,7 +19,6 @@ import pytest
 from PySide6.QtWidgets import QApplication, QMessageBox
 from test_replication_controller import ControllerHarness, FakeIroh
 
-from pomodorough.arrivals_screen import ArrivalsScreen
 from pomodorough.destructive_confirmation import confirm_destructive_action
 from pomodorough.localization import Strings
 from pomodorough.network_screen import NetworkScreen
@@ -244,43 +243,6 @@ def test_join_and_deletion_in_progress_have_their_own_reasons(app) -> None:
     assert reasons["refresh"][0] == reasons["sync"][0] == joining
     assert reasons["leave"] == ("", "")
     assert reasons["delete"][0] == strings.text("account.delete_disabled_in_progress")
-
-
-def _arrival(index: int, *, pending: bool) -> dict[str, Any]:
-    return {
-        "id": f"history-{index}",
-        "timerId": f"timer-{index}",
-        "taskId": None,
-        "phase": "focus",
-        "status": "completed",
-        "plannedDurationMs": 1_500_000,
-        "completedAt": "2026-01-01T12:00:00Z",
-        "pending": pending,
-    }
-
-
-@pytest.mark.parametrize(
-    ("pending", "sync_route_active", "hinted"),
-    [(True, False, True), (True, True, False), (False, False, False)],
-)
-def test_arrivals_say_what_starts_the_sync(app, pending, sync_route_active, hinted) -> None:
-    screen = ArrivalsScreen(Strings("en"), "device-12345678")
-    history = [_arrival(0, pending=False), _arrival(1, pending=pending)]
-    screen.render(history, {}, sync_route_active=sync_route_active)
-    assert screen.sync_hint.isVisibleTo(screen) is hinted
-    assert screen.sync_hint.text() == (
-        "Pending sessions sync after you sign in to Pomodorough Cloud or join an Iroh room."
-    )
-
-
-def test_arrivals_sync_hint_follows_the_route_between_identical_histories(app) -> None:
-    screen = ArrivalsScreen(Strings("en"), "device-12345678")
-    history = [_arrival(0, pending=True)]
-    screen.render(history, {}, sync_route_active=False)
-    assert screen.sync_hint.isVisibleTo(screen)
-    # Signing in changes no arrival, so the list itself is not rebuilt.
-    screen.render(history, {}, sync_route_active=True)
-    assert not screen.sync_hint.isVisibleTo(screen)
 
 
 @pytest.mark.parametrize(

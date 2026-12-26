@@ -77,6 +77,7 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
         self._load_state()
         self._activate_persisted_resolution()
         self._build_window()
+        self._adopt_legacy_board_once()
         self._connect_cloud()
         self._connect_iroh()
         self._render()
@@ -156,8 +157,8 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
     def _build_window(self) -> None:
         self.setWindowTitle(self.strings.text("window.title"))
         self.setWindowIcon(self.app_icon)
-        self.setMinimumSize(600, 340)
-        self.resize(640, 360)
+        self.setMinimumSize(390, 340)
+        self.resize(920, 700)
         app = QApplication.instance()
         if isinstance(app, QApplication):
             apply_railway_highlight(app)
@@ -176,7 +177,7 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
 
     def resizeEvent(self, event: Any) -> None:
         super().resizeEvent(event)
-        if hasattr(self, "arrivals_page"):
+        if hasattr(self, "today_screen"):
             self._apply_responsive_layout()
             self._schedule_nav_reflow()
 
@@ -189,6 +190,13 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
         if self._pending_font_refresh:
             self._pending_font_refresh = False
             self._refresh_font_dependent_content()
+        if not self._closed:
+            QTimer.singleShot(0, self.report_unfinished_task_delete)
+
+    def hideEvent(self, event: Any) -> None:
+        if not self._closed:
+            self.complete_pending_task_delete_unattended()
+        super().hideEvent(event)
 
     def changeEvent(self, event: Any) -> None:
         super().changeEvent(event)
@@ -228,11 +236,6 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
         self.clock.update()
         self.updateGeometry()
         self._schedule_nav_reflow()
-        schedule = getattr(
-            getattr(self, "tasks_screen", None), "_schedule_row_resize", None
-        )
-        if callable(schedule):
-            schedule()
         self._refresh_invite_minimums()
 
     def _refresh_invite_minimums(self) -> None:

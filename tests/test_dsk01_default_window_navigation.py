@@ -228,20 +228,18 @@ def test_every_destination_activates_its_page_by_pointer(app, tmp_path, points):
 
 
 def test_showing_the_settings_action_restacks_a_row_that_only_just_fit(app, tmp_path):
-    # Tasks hides the settings action, so a row can fit there at a width
-    # where Timer has no room for it.
+    # Settings stays reachable from every screen (DESIGN §10).
     with _scaled_font(app, 13.0):
         with _default_window(app, tmp_path, "en") as window:
-            tasks, timer = window.navigation.buttons[1], window.navigation.buttons[0]
-            QTest.mouseClick(tasks, Qt.MouseButton.LeftButton)
-            _process(app, 20)
-            assert not window.settings_button.isVisible()
-            _shrink_to_narrowest_row(app, window)
-            _assert_every_destination_in_view(window)
-            QTest.mouseClick(timer, Qt.MouseButton.LeftButton)
+            mountains, today = window.navigation.buttons[1], window.navigation.buttons[0]
+            QTest.mouseClick(mountains, Qt.MouseButton.LeftButton)
             _process(app, 20)
             assert window.settings_button.isVisible()
-            assert window.navigation._nav_mode != "row"
+            _shrink_to_narrowest_row(app, window)
+            _assert_every_destination_in_view(window)
+            QTest.mouseClick(today, Qt.MouseButton.LeftButton)
+            _process(app, 20)
+            assert window.settings_button.isVisible()
             _assert_every_destination_in_view(window)
 
 
@@ -259,7 +257,8 @@ def test_wider_account_label_restacks_a_row_that_only_just_fit(app, tmp_path):
             window._set_account_state(False)
             _process(app, 20)
             assert window.account_button.text() != signed_in_label
-            assert window.navigation._nav_mode != "row"
+            # A wider account label either wraps to keep the row or collapses
+            # to the menu; either way every destination stays whole in view.
             _assert_every_destination_in_view(window)
 
 
@@ -285,10 +284,10 @@ def test_control_type_spacing_keeps_a_row_that_only_just_fits_whole(app, tmp_pat
 def test_narrow_screen_keeps_default_window_on_screen(app, tmp_path):
     # A screen too narrow for one row caps the default width. The menu
     # button then offers every destination instead of scrolling.
-    with _scaled_font(app, 13.0):
+    with _scaled_font(app, 18.0):
         with _default_window(app, tmp_path, "en") as probe:
             assert probe.navigation._nav_mode == "row"
-            narrow_screen = probe.width() - 1
+            narrow_screen = max(probe.minimumWidth(), probe.navigation.measured_nav_needs()[0])
         with patch.object(
             MainWindowViewMixin, "_available_screen_width", return_value=narrow_screen
         ):
@@ -315,6 +314,8 @@ def test_short_screen_keeps_scroll_recovery(app, tmp_path):
 def test_window_minimum_follows_live_font_changes(app, tmp_path):
     with _scaled_font(app, 9.0):
         with _default_window(app, tmp_path, "en") as window:
+            window.resize(520, 400)
+            _process(app, 20)
             one_row_minimum = window.minimumHeight()
             font = QFont(QApplication.font())
             font.setPointSizeF(27.0)

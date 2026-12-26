@@ -23,7 +23,12 @@ from .controller_outcomes import (
 )
 from .destructive_confirmation import confirm_destructive_action
 from .failure_notice import describe_failure
-from .iroh_protocol import IrohProtocolError, parse_invite, room_id_for_secret
+from .iroh_protocol import (
+    IrohProtocolError,
+    UnsupportedInviteVersionError,
+    parse_invite,
+    room_id_for_secret,
+)
 from .sentry_monitoring import (
     add_domain_breadcrumb,
     capture_exception,
@@ -378,6 +383,10 @@ class ReplicationController:
             # IrohProtocolError subclasses ValueError and stays validation-only.
             capture_exception(error)
             return done(EmitFailure(error))
+        except UnsupportedInviteVersionError:
+            return done(
+                EmitNotice(context.strings.text("network.iroh_invite_update_required"))
+            )
         except (IrohProtocolError, ValueError):
             # The invite text is the user's own input; name what to change.
             return done(EmitNotice(context.strings.text("network.iroh_invite_invalid")))

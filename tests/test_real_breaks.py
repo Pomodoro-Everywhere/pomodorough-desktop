@@ -177,13 +177,12 @@ def test_a_running_break_shows_one_suggestion_and_asks_for_no_work(
         _task(window, "Write the report")
         _start(window, "short_break", None, 60_000)
         timer_id = window._current_timer()["id"]
-        suggestion = window.timer_screen.break_suggestion
+        suggestion = window.today_screen.break_suggestion
         key = break_suggestion(timer_id)
         assert not suggestion.isHidden()
         assert suggestion.text() == Strings().text(f"break.suggestion.{key}")
-        assert window.timer_screen.task_selector_panel.isHidden()
-        assert window.timer_screen.continue_task.isHidden()
-        assert window.timer_screen.back_to_it.isHidden()
+        assert window.today_screen.back_to_it.isHidden()
+        assert window.today_screen.day_column.property("dimmed") is True
 
 
 def test_an_ended_break_asks_back_to_it_and_starts_nothing_by_itself(
@@ -192,11 +191,12 @@ def test_an_ended_break_asks_back_to_it_and_starts_nothing_by_itself(
     del app
     with _window(tmp_path) as window:
         task_id = _task(window, "Write the report")
-        window._focus_board_task(task_id)
+        window.store.set_selected_task_id(task_id)
+        window._load_state()
         _end_break(window)
         for _ in range(3):
             window._render()
-        screen = window.timer_screen
+        screen = window.today_screen
         assert window._current_timer()["status"] == "completed"
         assert not screen.back_to_it.isHidden()
         assert screen.primary_button.isHidden()
@@ -212,20 +212,21 @@ def test_continue_starts_focus_on_the_same_task(app: QApplication, tmp_path: Pat
     del app
     with _window(tmp_path) as window:
         task_id = _task(window, "Write the report")
-        window._focus_board_task(task_id)
+        window.store.set_selected_task_id(task_id)
+        window._load_state()
         _end_break(window)
-        window.timer_screen.back_to_it.continue_button.click()
+        window.today_screen.back_to_it.continue_button.click()
         timer = window._current_timer()
         assert (timer["phase"], timer["status"], timer["taskId"]) == ("focus", "running", task_id)
-        assert window.timer_screen.back_to_it.isHidden()
+        assert window.today_screen.back_to_it.isHidden()
 
 
 def test_continue_without_a_task_starts_plain_focus(app: QApplication, tmp_path: Path) -> None:
     del app
     with _window(tmp_path) as window:
         _start(window, "short_break", None, 6 * 60_000)
-        assert window.timer_screen.back_to_it.continue_button.text() == "Continue"
-        window.timer_screen.back_to_it.continue_button.click()
+        assert window.today_screen.back_to_it.continue_button.text() == "Continue"
+        window.today_screen.back_to_it.continue_button.click()
         timer = window._current_timer()
         assert (timer["phase"], timer["status"], timer.get("taskId")) == ("focus", "running", None)
 
@@ -237,18 +238,15 @@ def test_switch_task_opens_the_choice_then_starts_the_chosen_task(
     with _window(tmp_path) as window:
         first = _task(window, "Write the report")
         second = _task(window, "Plan the trip")
-        window._focus_board_task(first)
+        window.store.set_selected_task_id(first)
+        window._load_state()
         _end_break(window)
-        screen = window.timer_screen
-        with patch.object(screen.task_combo, "showPopup") as popup:
+        screen = window.today_screen
+        with patch.object(window, "_open_switch_task_menu") as open_menu:
             screen.back_to_it.switch_button.click()
-        popup.assert_called_once_with()
-        window._render()
-        assert not screen.task_selector_panel.isHidden()
+        open_menu.assert_called_once_with()
         assert window._current_timer()["status"] == "completed"
-        index = screen.task_combo.findData(second)
-        screen.task_combo.setCurrentIndex(index)
-        screen.task_combo.activated.emit(index)
+        window._start_board_task(second)
         timer = window._current_timer()
         assert (timer["phase"], timer["status"], timer["taskId"]) == ("focus", "running", second)
 
@@ -261,11 +259,11 @@ def test_stop_for_now_clears_the_timer_without_a_warning(
         _start(window, "short_break", None, 6 * 60_000)
         notices: list[str] = []
         window.notice.connect(notices.append)
-        window.timer_screen.back_to_it.stop_button.click()
+        window.today_screen.back_to_it.stop_button.click()
         window._render()
         assert window._current_timer().get("status", "idle") not in {"running", "paused", "completed"}
-        assert window.timer_screen.back_to_it.isHidden()
-        assert not window.timer_screen.primary_button.isHidden()
+        assert window.today_screen.back_to_it.isHidden()
+        assert not window.today_screen.primary_button.isHidden()
         assert notices == []
 
 
@@ -276,8 +274,8 @@ def test_after_focus_the_completed_state_stays_as_it_was(
     with _window(tmp_path) as window:
         _start(window, "focus", None, 26 * 60_000)
         assert window._current_timer()["status"] == "completed"
-        assert window.timer_screen.back_to_it.isHidden()
-        assert not window.timer_screen.primary_button.isHidden()
+        assert window.today_screen.back_to_it.isHidden()
+        assert not window.today_screen.primary_button.isHidden()
         assert window._night_target is None
 
 

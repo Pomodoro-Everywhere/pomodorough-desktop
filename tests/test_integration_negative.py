@@ -44,7 +44,7 @@ def encoded_invite(document: object) -> str:
 class NegativeIntegrationTests(unittest.TestCase):
     def test_authenticated_frame_does_not_bypass_invite_room_binding(self) -> None:
         document = {
-            "v": 1,
+            "v": 2,
             "roomId": room_id_for_secret(bytes(reversed(range(32)))),
             "endpointTicket": "endpoint-integration-ticket",
             "roomSecret": b64url_encode(SECRET),
@@ -60,14 +60,15 @@ class NegativeIntegrationTests(unittest.TestCase):
 
     def test_invite_transport_rejects_malformed_payload_and_field_boundaries(self) -> None:
         valid = {
-            "v": 1,
+            "v": 2,
             "roomId": ROOM_ID,
             "endpointTicket": "endpoint-ticket",
             "roomSecret": b64url_encode(SECRET),
         }
         documents = (
             [],
-            {**valid, "v": 2},
+            {**valid, "v": 1},
+            {**valid, "v": 3},
             {**valid, "roomId": "bad"},
             {**valid, "endpointTicket": ""},
             {**valid, "endpointTicket": "\ud800"},
@@ -110,7 +111,8 @@ class NegativeIntegrationTests(unittest.TestCase):
             [],
             {"kind": "hello"},
             {**envelope("hello"), "protocolVersion": True},
-            {**envelope("hello"), "protocolVersion": 2},
+            {**envelope("hello"), "protocolVersion": 1},
+            {**envelope("hello"), "protocolVersion": 3},
             {**envelope("hello"), "roomId": "bad"},
             {**envelope("hello"), "requestId": "bad"},
             {**envelope("unknown")},

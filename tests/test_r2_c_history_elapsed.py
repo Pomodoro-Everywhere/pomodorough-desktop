@@ -24,7 +24,6 @@ import pytest
 from PySide6.QtWidgets import QApplication
 
 from pomodorough import shared_core
-from pomodorough.arrivals_screen import ArrivalsScreen
 from pomodorough.cli import _print_history
 from pomodorough.arrival_minutes_wording import arrival_minutes
 from pomodorough.core import recorded_elapsed_ms, task_from_title, task_summaries_today
@@ -34,7 +33,8 @@ from pomodorough.shared_core import SharedCore, SharedCoreABIError
 from pomodorough.storage import Store
 from pomodorough.storage_canonical_reconciliation import core_history
 from pomodorough.storage_replication_projection import ReplicatedStateProjection
-from pomodorough.timer_screen import TimerScreen
+from pomodorough.timer_state import build_timer_render_state
+from pomodorough.today_screen import TodayScreen
 from pomodorough.tui import _history_lines
 import test_storage
 from test_ui import MemorySecretStore
@@ -67,11 +67,6 @@ def _row(status: str = "completed", **changes: Any) -> dict[str, Any]:
     row["completedAt" if status == "completed" else "endedAt"] = stamp
     row.update(changes)
     return row
-
-
-def _rows(screen: ArrivalsScreen) -> list[str]:
-    widget = screen.history_list
-    return [widget.item(index).text() for index in range(widget.count())]
 
 
 def _catalog(locale: str) -> dict[str, str]:
@@ -112,11 +107,12 @@ def test_early_finish_records_the_real_elapsed_time_from_core(app, tmp_path):
     assert row["elapsedMs"] == SEVEN_MINUTES_MS
     totals = task_summaries_today(projection.tasks, projection.history)
     assert totals[TASK["id"]] == {"finished": 1, "timeMs": SEVEN_MINUTES_MS}
-    screen = ArrivalsScreen(Strings("en"), "device-12345678")
-    screen.render(projection.history, TASKS)
-    (text,) = _rows(screen)
-    assert "Finished early  7 min" in text
-    assert "25 min" not in text
+    shown = arrival_minutes(row)
+    assert (shown.status_key, shown.minutes, shown.reads_as_planned) == (
+        "arrivals.status.finished_early",
+        7,
+        False,
+    )
 
 
 def test_task_total_counts_elapsed_of_completed_rows_only():
@@ -135,54 +131,22 @@ def test_task_total_counts_elapsed_of_completed_rows_only():
     }
 
 
-@pytest.mark.parametrize("locale", LOCALES)
-def test_finished_early_row_shows_its_real_minutes(app, locale):
-    screen = ArrivalsScreen(Strings(locale), "device-12345678")
-    screen.render([_row(elapsedMs=SEVEN_MINUTES_MS)], TASKS)
-    (text,) = _rows(screen)
-    assert f"{FINISHED_EARLY[locale]}  {MINUTES[locale].format(7)}" in text
-    assert MINUTES[locale].format(25) not in text
-
-
-def test_rows_with_elapsed_show_the_time_that_ran(app):
-    screen = ArrivalsScreen(Strings("en"), "device-12345678")
-    screen.render(
-        [
-            _row("completed", id="a", timerId="ta", elapsedMs=PLANNED_MS),
-            _row("cancelled", id="b", timerId="tb", elapsedMs=629_999),
-            _row("superseded", id="c", timerId="tc", elapsedMs=630_000),
-        ],
-        TASKS,
-    )
-    texts = sorted(_rows(screen))
-    assert any("Completed  25 min" in text for text in texts)
-    assert any("Cancelled  10 min" in text for text in texts)
-    assert any("Superseded  11 min" in text for text in texts)
-    assert not any("planned" in text or "Finished early" in text for text in texts)
+def test_rows_with_elapsed_show_the_time_that_ran():
+    assert arrival_minutes(_row("completed", elapsedMs=PLANNED_MS)).minutes == 25
+    assert arrival_minutes(_row("cancelled", elapsedMs=629_999)).minutes == 10
+    assert arrival_minutes(_row("superseded", elapsedMs=630_000)).minutes == 11
 
 
 @pytest.mark.parametrize("elapsed", ["missing", None])
-def test_row_without_elapsed_keeps_the_planned_wording(app, elapsed):
+def test_row_without_elapsed_keeps_the_planned_wording(elapsed):
     def row(status: str) -> dict[str, Any]:
         item = _row(status, id=status, timerId=f"t-{status}")
         if elapsed is None:
             item["elapsedMs"] = None
         return item
 
-    screen = ArrivalsScreen(Strings("en"), "device-12345678")
-    screen.render([row("completed"), row("cancelled")], TASKS)
-    texts = sorted(_rows(screen))
-    assert any("Completed  25 min" in text for text in texts)
-    assert any("Cancelled  planned 25 min" in text for text in texts)
-    assert not any("Finished early" in text for text in texts)
-
-
-def test_arrivals_rerender_when_only_elapsed_changes(app):
-    screen = ArrivalsScreen(Strings("en"), "device-12345678")
-    screen.render([_row(elapsedMs=SEVEN_MINUTES_MS)], TASKS)
-    screen.render([_row(elapsedMs=600_000)], TASKS)
-    (text,) = _rows(screen)
-    assert "Finished early  10 min" in text
+    assert arrival_minutes(row("completed")).reads_as_planned is False
+    assert arrival_minutes(row("cancelled")).reads_as_planned is True
 
 
 def test_cli_history_row_shows_finished_early_minutes():
@@ -408,9 +372,8 @@ def _early_finished_timer() -> dict[str, Any]:
 def test_early_finished_timer_shows_as_ended(app, locale):
     strings = Strings(locale)
     durations = {"focus": PLANNED_MS, "short_break": 300_000, "long_break": 900_000}
-    screen = TimerScreen(strings, {"durations": {"focus": 25, "short_break": 5,
-                                                 "long_break": 15}})
-    state = screen.presentation(
+    screen = TodayScreen(strings)
+    state = build_timer_render_state(
         _early_finished_timer(), selected_phase="short_break",
         settings={"durationsMs": durations}, now_ms=0,
     )
@@ -427,11 +390,10 @@ def test_early_finished_timer_shows_as_ended(app, locale):
 
 def test_running_timer_still_reads_as_remaining(app):
     strings = Strings("en")
-    screen = TimerScreen(strings, {"durations": {"focus": 25, "short_break": 5,
-                                                 "long_break": 15}})
+    screen = TodayScreen(strings)
     running = dict(_early_finished_timer(), status="running", lastIntent=None,
                    elapsedAtAnchorMs=0, anchorAt="1970-01-01T00:00:00Z")
-    state = screen.presentation(
+    state = build_timer_render_state(
         running, selected_phase="focus",
         settings={"durationsMs": {"focus": PLANNED_MS, "short_break": 300_000,
                                   "long_break": 900_000}},

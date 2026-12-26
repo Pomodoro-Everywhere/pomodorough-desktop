@@ -48,12 +48,16 @@ class DeviceRoleWindowMixin:
             self._restore_settings = False
             self.settings_button.setChecked(False)
         self._display_screen(0)
-        screen = self.timer_screen
+        screen = self.today_screen
         self._header_band.setVisible(role == DEFAULT_ROLE)
         self.role_back_button.setVisible(role == "remote")
         self._leave_clock.setEnabled(role == "dial")
         screen.clock.setVisible(role != "remote")
         screen.controls_panel.setVisible(role != "dial")
+        screen.day_column.setVisible(role == DEFAULT_ROLE)
+        screen.strip_button.setVisible(role == DEFAULT_ROLE)
+        if hasattr(self, "typed_start_field"):
+            self.typed_start_field.setVisible(role == DEFAULT_ROLE)
         if role == "dial" and QApplication.focusWidget() is not None:
             QApplication.focusWidget().clearFocus()
         # The remote stacks its controls in one column; see
@@ -83,20 +87,20 @@ class DeviceRoleWindowMixin:
         """A tap on the clock shows its controls and the way back for a while."""
         if self._device_role != "dial":
             return
-        self.timer_screen.controls_panel.show()
+        self.today_screen.controls_panel.show()
         self.role_back_button.show()
         self._clock_controls_timer.start()
 
     def _hide_clock_controls(self: Any) -> None:
         if self._device_role != "dial":
             return
-        self.timer_screen.controls_panel.hide()
+        self.today_screen.controls_panel.hide()
         self.role_back_button.hide()
 
     def _render_device_role(self: Any, state: Any) -> None:
         clock = self._device_role == "dial"
-        task = self.timer_screen.clock_task
-        task.setVisible(clock and bool(task.text()))
+        task = self.today_screen.clock_task
+        task.setVisible(bool(task.text()) and (clock or self._device_role == DEFAULT_ROLE))
         if clock and state.active:
             self._screen_awake.hold()
         else:

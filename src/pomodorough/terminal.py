@@ -12,12 +12,23 @@ from .core import (
     TERMINAL_STATUSES,
     elapsed_ms,
     empty_timer,
+    flow_lap_progress,
+    format_flow_overtime,
     format_remaining,
+    in_flow_overtime,
+    is_open_ended,
     timer_for_display,
 )
 from .localization import Strings
+from .shared_core import StartParseResult
 from .storage import Store
+from .storage_model import _default_shared_core
 from .sync_route import sync_route_active
+from .typed_start import (
+    next_break_phase_for,
+    parse_start_text,
+    preview_start_result,
+)
 
 PHASE_ALIASES = {
     "focus": "focus",
@@ -116,11 +127,22 @@ class LocalTimer:
         )
         timer = self.current_timer()
         status = timer.get("status", "idle")
+        display_phase = self._display_phase(timer, status, projection_now_ms)
+        display_durations = dict(self.settings["durationsMs"])
+        if display_phase in BREAK_PHASES and status in {"idle", "completed"}:
+            display_durations[display_phase] = self.store.break_length_ms(
+                display_phase, display_durations, self.history
+            )
         display_timer = timer_for_display(
             timer,
-            self._display_phase(timer, status, projection_now_ms),
-            self.settings["durationsMs"],
+            display_phase,
+            display_durations,
         )
+        if status == "idle" and display_phase in BREAK_PHASES:
+            display_timer = {
+                **display_timer,
+                "plannedDurationMs": display_durations[display_phase],
+            }
         canonical_elapsed = elapsed_ms(timer, projection_now_ms)
         if status == "cancelled":
             canonical_elapsed = 0
@@ -235,20 +257,31 @@ class LocalTimer:
             else planned
         )
         remaining = max(0, planned - elapsed)
+        in_flow = in_flow_overtime(timer, elapsed)
         task_id = self._resolved_timer_task_id(timer)
         task = self.known_tasks.get(task_id) if isinstance(task_id, str) else None
         if timer.get("phase") in BREAK_PHASES:
             task_id, task = None, None
         return {
             "phase": timer["phase"],
-            "phaseLabel": PHASES[timer["phase"]]["label"],
+            "phaseLabel": "Flow" if in_flow else PHASES[timer["phase"]]["label"],
+            "openEnded": is_open_ended(timer),
+            "inFlow": in_flow,
             "taskId": task_id,
             "taskTitle": task.get("title") if task else None,
             "plannedDurationMs": planned,
             "elapsedMs": elapsed,
             "remainingMs": remaining,
-            "remaining": format_remaining(remaining),
-            "progress": min(1.0, elapsed / planned),
+            "remaining": (
+                format_flow_overtime(elapsed - planned)
+                if in_flow
+                else format_remaining(remaining)
+            ),
+            "progress": (
+                flow_lap_progress(elapsed, planned)
+                if in_flow
+                else min(1.0, elapsed / planned)
+            ),
         }
 
     @staticmethod
@@ -319,6 +352,9 @@ class LocalTimer:
         minutes: int | None = None,
         now_ms: int | None = None,
         automatic: bool = False,
+        *,
+        open_ended: bool = False,
+        planned_duration_ms: int | None = None,
     ) -> dict[str, Any] | None:
         self.reload(now_ms=now_ms)
         timer = self.current_timer()
@@ -331,6 +367,8 @@ class LocalTimer:
             durations_ms,
             now_ms,
             automatic,
+            open_ended=open_ended,
+            planned_duration_ms=planned_duration_ms,
         )
         self.reload(now_ms=now_ms)
         return command
@@ -390,6 +428,9 @@ class LocalTimer:
         durations_ms: dict[str, Any],
         now_ms: int | None,
         automatic: bool,
+        *,
+        open_ended: bool = False,
+        planned_duration_ms: int | None = None,
     ) -> dict[str, Any] | None:
         if command_type == "cancel":
             commands = self._store_action(
@@ -413,6 +454,8 @@ class LocalTimer:
                     now_ms=now_ms,
                     generate_auto_break=command_type == "finish",
                     automatic=automatic,
+                    open_ended=open_ended,
+                    planned_duration_ms=planned_duration_ms,
                 )
             )
         return command
@@ -439,6 +482,167 @@ class LocalTimer:
             )
             self.reload()
             return commands[-1]
+
+    def parse_typed_start(
+        self, text: str, *, done_ids: set[str] | frozenset[str] = frozenset()
+    ) -> tuple[StartParseResult, str]:
+        core = getattr(self.store, "_shared_core", None) or _default_shared_core()
+        timer = self.current_timer()
+        next_break = next_break_phase_for(self.selected_phase, self.history)
+        result = parse_start_text(
+            core,
+            text=text,
+            tasks=self.tasks,
+            done_ids=done_ids,
+            selected_task_id=self.settings.get("selectedTaskId"),
+            next_break_phase=next_break,
+            timer_status=str(timer.get("status", "idle")),
+        )
+        break_ms = self.store.break_length_ms(
+            result.phase or next_break, self.settings["durationsMs"], self.history
+        )
+        preview = preview_start_result(
+            self.strings,
+            result,
+            flow_preference=False,
+            durations_ms=self.settings["durationsMs"],
+            break_duration_ms=break_ms,
+        )
+        return result, preview
+
+    def typed_start(
+        self,
+        text: str,
+        *,
+        minutes: int | None = None,
+        flow: bool = False,
+        now_ms: int | None = None,
+        done_ids: set[str] | frozenset[str] = frozenset(),
+        on_reopen: Callable[[str], None] | None = None,
+        on_plan: Callable[[str, str], None] | None = None,
+    ) -> StartParseResult:
+        self.reload(now_ms=now_ms)
+        result, preview = self.parse_typed_start(text, done_ids=done_ids)
+        if result.action == "none":
+            raise InvalidAction(preview or self.strings.text("typed_start.reason_missing_title"))
+        self._execute_typed_action(
+            result, minutes=minutes, flow=flow, now_ms=now_ms,
+            done_ids=done_ids, on_reopen=on_reopen, on_plan=on_plan,
+        )
+        self.reload(now_ms=now_ms)
+        return result
+
+    def _execute_typed_action(
+        self,
+        result: StartParseResult,
+        *,
+        minutes: int | None,
+        flow: bool,
+        now_ms: int | None,
+        done_ids: set[str] | frozenset[str],
+        on_reopen: Callable[[str], None] | None,
+        on_plan: Callable[[str, str], None] | None,
+    ) -> None:
+        action = result.action
+        if action in {"pause", "resume", "finish", "cancel"}:
+            self.issue(action, now_ms=now_ms)
+            return
+        if action == "skip":
+            self._skip_typed_phase(now_ms)
+            return
+        task_id = self._prepare_typed_task(result.task, done_ids, on_reopen, now_ms)
+        if action == "plan":
+            if task_id is not None:
+                position = result.position if result.position in {"first", "last"} else "last"
+                if on_plan is not None:
+                    on_plan(task_id, position)
+                else:
+                    self._store_action(
+                        lambda: self.store.apply_day_plan_action(
+                            {
+                                "type": "plan",
+                                "taskId": task_id,
+                                "position": position,
+                                "anchorTaskId": None,
+                            },
+                            done_ids=done_ids,
+                            now_ms=now_ms,
+                        )
+                    )
+            return
+        self._start_typed_phase(result, task_id, minutes=minutes, flow=flow, now_ms=now_ms)
+
+    def _skip_typed_phase(self, now_ms: int | None) -> None:
+        effective = now_ms if now_ms is not None else int(time.time() * 1000)
+        destination = self.store.skip_destination(
+            self.selected_phase, self.history, effective
+        )
+        if destination in PHASES:
+            self.select_phase(destination)
+
+    def _prepare_typed_task(
+        self,
+        task: dict[str, Any] | None,
+        done_ids: set[str] | frozenset[str],
+        on_reopen: Callable[[str], None] | None,
+        now_ms: int | None,
+    ) -> str | None:
+        if task is None:
+            return None
+        task_id = str(task["taskId"])
+        if task.get("isNew"):
+            self._store_action(
+                lambda: self.store.queue_task_operation(
+                    "upsert", {"id": task_id, "title": str(task["title"])}, now_ms=now_ms
+                )
+            )
+        if task_id.lower() in {item.lower() for item in done_ids} and on_reopen is not None:
+            on_reopen(task_id)
+        return task_id
+
+    def _start_typed_phase(
+        self,
+        result: StartParseResult,
+        task_id: str | None,
+        *,
+        minutes: int | None,
+        flow: bool,
+        now_ms: int | None,
+    ) -> None:
+        is_focus = result.action == "startFocus"
+        phase = "focus" if is_focus else (result.phase or "short_break")
+        if is_focus and task_id is not None:
+            self._store_action(
+                lambda: self.store.set_selected_task_id(task_id, now_ms=now_ms)
+            )
+        planned_ms = result.planned_duration_ms
+        if planned_ms is None and minutes is not None:
+            planned_ms = minutes * 60_000
+        open_ended = bool(is_focus and (result.open_ended or flow))
+        self.reload(now_ms=now_ms)
+        status = self.current_timer().get("status", "idle")
+        if status in TERMINAL_STATUSES:
+            self._claim_unfinished_completion(now_ms)
+            self._select_start_phase("start", phase)
+            self._store_action(
+                lambda: self.store.queue_restart(
+                    self.timer,
+                    phase,
+                    self.settings["durationsMs"],
+                    task_id if is_focus else None,
+                    now_ms=now_ms,
+                    open_ended=open_ended,
+                    planned_duration_ms=planned_ms,
+                )
+            )
+            return
+        self.issue(
+            "start",
+            phase=phase,
+            now_ms=now_ms,
+            open_ended=open_ended,
+            planned_duration_ms=planned_ms,
+        )
 
     def _claim_unfinished_completion(self, now_ms: int | None) -> None:
         timer = self.current_timer()
@@ -479,6 +683,38 @@ class LocalTimer:
                 return "retained", str(task["title"])
             return "deleted", self.strings.text("task.deleted")
         return "unassigned", self.strings.text("task.unassigned")
+
+    def day_overview(
+        self,
+        *,
+        done_ids: set[str] | frozenset[str] = frozenset(),
+        now_ms: int | None = None,
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Today's day order for CLI/TUI: finished (oldest first), today, later."""
+        plan = self.store.day_plan(self.tasks, done_ids)
+        by_id = {str(t["id"]): str(t["title"]) for t in self.tasks if t.get("id")}
+        today_rows = [
+            {
+                "taskId": row["taskId"],
+                "title": by_id[row["taskId"]],
+                "estimate": row.get("estimate"),
+                "carried": bool(row.get("carried", False)),
+            }
+            for row in plan.today
+            if row["taskId"] in by_id
+        ]
+        later_rows = [
+            {
+                "taskId": row["taskId"],
+                "title": by_id[row["taskId"]],
+                "estimate": row.get("estimate"),
+                "day": row.get("day"),
+            }
+            for row in plan.later
+            if row["taskId"] in by_id
+        ]
+        finished = list(reversed(self.retained_history(20, now_ms=now_ms)))
+        return {"finished": finished, "today": today_rows, "later": later_rows}
 
     def retained_history(
         self, limit: int | None = None, *, now_ms: int | None = None

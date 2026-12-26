@@ -124,7 +124,7 @@ class IrohService(QObject):
         if sys.platform == "win32":
             return "windows"
         raise IrohProtocolError(
-            "Iroh synchronization protocol v1 is unavailable on this operating system."
+            "Iroh synchronization protocol v2 is unavailable on this operating system."
         )
 
     @property

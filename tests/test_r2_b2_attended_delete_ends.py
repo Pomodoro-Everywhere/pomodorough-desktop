@@ -22,20 +22,18 @@ from pomodorough.failure_notice import describe_failure
 from pomodorough.localization import Strings
 from pomodorough.pending_task_deletion import record_pending_task_deletion
 from pomodorough.storage import Store
-from pomodorough.timer_screen import TimerScreen
-from test_r2_a1_task_undo_window import _delete_row, _pending_delete, _populate
 from test_r2_a2_task_failure_notice import CAPTURE, RAW_DETAIL, _dialogs, _failing_store
 from test_r2_b2_pending_delete_durable import (
     MARKER_KEY,
     QUESTION,
+    _pending_delete,
+    _populate,
     _queued_changes,
     _queued_deletes,
     _stored,
     _task_ids,
 )
-from test_r52_d05_nav_reflow import _scaled_font
-from test_r52_d06_task_header_wrap import _process, _tasks_window
-from test_ux_timer_controls import SETTINGS, _render
+from window_test_helpers import _process, _tasks_window
 
 STRINGS = Strings("en")
 
@@ -67,7 +65,7 @@ def _cancel_a_failed_delete_now(app, window) -> str:
         _failing_store(window, OSError(RAW_DETAIL), failures=1),
         patch(CAPTURE),
     ):
-        window.tasks_screen.undo_banner.dismiss_button.click()
+        window.today_screen.undo_banner.dismiss_button.click()
         _process(app)
     assert dialogs.shown == [(STRINGS.text("task.error.delete_failed"), ["Retry", "Cancel"])]
     assert task_id in _task_ids(window)
@@ -107,7 +105,7 @@ def test_retry_on_a_shown_failure_still_deletes(app, tmp_path):
             _failing_store(window, OSError(RAW_DETAIL), failures=1),
             patch(CAPTURE),
         ):
-            window.tasks_screen.undo_banner.dismiss_button.click()
+            window.today_screen.undo_banner.dismiss_button.click()
             _process(app)
         assert dialogs.shown == [(STRINGS.text("task.error.delete_failed"), ["Retry", "Cancel"])]
         assert task_id not in _task_ids(window)
@@ -151,14 +149,16 @@ def test_cancel_on_the_unfinished_notice_withdraws_the_delete(app, tmp_path):
 def test_a_rejected_delete_lets_start_run_the_selected_task(app, tmp_path, store_after):
     with _tasks_window(app, tmp_path, "en", 640, 360) as window:
         _populate(app, window, 2)
-        task_id = window.task_table.cellWidget(0, 3).property("taskId")
-        window.task_combo.setCurrentIndex(window.task_combo.findData(task_id))
+        task_id = window.tasks[0]["id"]
+        window.store.set_selected_task_id(task_id)
+        window._load_state()
         _process(app)
         assert window.settings["selectedTaskId"] == task_id
-        assert _delete_row(app, window.task_table, 0) == task_id
+        window._today_request_delete(task_id)
+        _process(app)
         with _dialogs("en") as dialogs, ExitStack() as rejecting:
             rejecting.enter_context(_failing_store(window, ValueError(RAW_DETAIL)))
-            window.tasks_screen.undo_banner.dismiss_button.click()
+            window.today_screen.undo_banner.dismiss_button.click()
             _process(app)
             assert dialogs.shown == [(STRINGS.text("task.error.delete_rejected"), [])]
             if store_after == "recovers":
@@ -180,7 +180,7 @@ def test_a_delete_refused_in_view_ends_with_the_block_notice(app, tmp_path):
         task_id, requested = _pending_delete(app, window)
         window.replication.iroh_join_pending = True
         with _dialogs("en") as dialogs:
-            window.tasks_screen.undo_banner.dismiss_button.click()
+            window.today_screen.undo_banner.dismiss_button.click()
             _process(app)
         assert dialogs.shown == [(STRINGS.text("network.wait_join"), [])]
         assert requested == [task_id]
@@ -230,7 +230,7 @@ def _undo_while_the_marker_clear_fails(app, window) -> str:
         patch.object(window.store, "set_meta", failing),
         patch(CAPTURE),
     ):
-        window.tasks_screen.undo_button.click()
+        window.today_screen.undo_banner.undo_button.click()
         _process(app)
     assert dialogs.shown == [(STRINGS.text("failure.storage"), ["Retry", "Cancel"])]
     assert requested == []
@@ -265,7 +265,7 @@ def _undo_then_quit_while_the_marker_clear_fails(app, tmp_path) -> str:
             patch.object(window.store, "set_meta", failing),
             patch(CAPTURE),
         ):
-            window.tasks_screen.undo_button.click()
+            window.today_screen.undo_banner.undo_button.click()
             _process(app)
             window.quitting = True
             window.shutdown()
@@ -357,29 +357,3 @@ def test_a_same_owner_reset_clears_the_marker(app, tmp_path):
         record_pending_task_deletion(store, "task-a", None)
         store.reset_account_data()
         assert store.get_meta(MARKER_KEY) is None
-
-
-# --- L3: the Timer controls show a scroll bar on overflow ---------------------------
-
-
-@pytest.mark.parametrize("locale", ["en", "ar-XB"])
-def test_timer_controls_show_a_scroll_bar_when_they_overflow(app, locale):
-    with _scaled_font(app, 30.0):
-        screen = TimerScreen(Strings(locale), SETTINGS)
-        _render(screen, "idle", skip_destination="short_break")
-        screen.resize(screen.minimumSizeHint())
-        screen.show()
-        _process(app, 12)
-        try:
-            scroll = screen.controls_scroll
-            column = screen.controls_column
-            assert column.height() > scroll.viewport().height()
-            # A pointer without a wheel can reach the secondary row.
-            assert scroll.verticalScrollBar().isVisible()
-            # The shown bar never narrows the column below its minimum.
-            assert column.width() >= column.minimumSizeHint().width()
-            assert scroll.horizontalScrollBar().maximum() == 0
-        finally:
-            screen.close()
-            screen.deleteLater()
-            _process(app)

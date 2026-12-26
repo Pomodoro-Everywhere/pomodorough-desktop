@@ -49,7 +49,7 @@ class SyncAttentionWindowMixin:
         if self.cloud.authenticated:
             account.sign_in_expired = False
         now_ms = int(time.time() * 1000)
-        journal = self.tasks_screen.completions
+        journal = self.completions
         waiting = getattr(self, "_waiting", 0) if self._has_sync_destination() else 0
         return SyncSignals(
             sign_in_expired=(
@@ -85,7 +85,7 @@ class SyncAttentionWindowMixin:
             self._sync()
         else:
             self._sync_storage_failed = False
-            self._show_screen(self.page_stack.indexOf(self.network_screen))
+            self._open_route("sync")
         self._render_sync_attention()
 
     def _last_synced_text(self, key: str) -> str:

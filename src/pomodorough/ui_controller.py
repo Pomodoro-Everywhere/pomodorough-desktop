@@ -310,28 +310,31 @@ class ApplicationController:
                     **options
                 ),
                 notice=lambda message: self.notice.emit(message),
-                task_input_text=lambda: self.task_input.text(),
-                clear_task_input=lambda: self.task_input.clear(),
-                task_item_data=lambda index: self.task_combo.itemData(index),
-                invalidate_task_selector=lambda: (
-                    self.timer_screen.invalidate_task_selector()
-                ),
-                render_task_selector=lambda timer, active: self._render_task_selector(
-                    timer, active
-                ),
+                task_input_text=lambda: self.typed_start_field.text(),
+                clear_task_input=lambda: self.typed_start_field.clear_input(),
+                task_item_data=lambda index: index if isinstance(index, str) else None,
+                invalidate_task_selector=lambda: None,
+                render_task_selector=lambda _timer, _active: None,
                 refresh_duration_spins=lambda settings: (
-                    self.timer_screen.refresh_duration_spins(settings)
+                    self.settings_screen.refresh_durations(settings)
                 ),
                 refresh_auto_breaks=lambda settings: (
-                    self.timer_screen.refresh_auto_breaks(settings)
+                    self.settings_screen.refresh_auto_breaks(settings)
                 ),
                 stop_sound_timer=lambda: self.sound_timer.stop(),
                 stop_completion_sound=lambda: self.completion_sound.stop(),
                 set_stop_sound_control=self._set_stop_sound_control,
                 complete_pending_task_delete=lambda: (
-                    self.tasks_screen.flush_pending_delete()
+                    self._flush_today_pending_delete()
                 ),
                 task_delete_attended=self._task_delete_attended,
+                flow_enabled=lambda: bool(
+                    getattr(
+                        getattr(self, "desktop_settings", None),
+                        "keep_counting_after_zero",
+                        False,
+                    )
+                ),
             )
         )
 
@@ -358,9 +361,10 @@ class ApplicationController:
                 signed_in=lambda user: self._signed_in(user),
                 clear_sync_request=lambda: self.synchronization.clear_request(),
                 local_preview=lambda: dict(self.settings, tasks=self.tasks, history=self.history),
-                use_account_board=lambda: self.tasks_screen.clear_board_preferences(),
+                use_account_board=lambda: self._clear_board_completions(),
                 completion_count=lambda: (
-                    len(self.tasks_screen.completions.pending) if hasattr(self, "tasks_screen") else 0
+                    (len(self.completions.pending) if hasattr(self, "completions") else 0)
+                    + self.store.pending_task_plan_count()
                 ),
             )
         )
@@ -386,7 +390,8 @@ class ApplicationController:
         if (self._closed or self._history_resolution_active or not self.user
                 or self.replication_mode != "centralized"):
             return
-        journal = self.tasks_screen.completions
+        self._exchange_task_plans(snapshot)
+        journal = self.completions
         journal.local_only = not getattr(snapshot, "supports_completions", False)
         if journal.local_only:
             self._completion_error = ""
@@ -394,7 +399,7 @@ class ApplicationController:
             return
 
         def current() -> bool:
-            return (not self._closed and journal is self.tasks_screen.completions
+            return (not self._closed and journal is self.completions
                     and self.replication_mode == "centralized" and not self._history_resolution_active)
 
         def failed(error: Exception) -> None:
@@ -411,7 +416,6 @@ class ApplicationController:
                 failed(error)
                 return
             self._completion_error = ""
-            self.tasks_screen.refresh_completions()
             self._render()
             if more:
                 self._sync()
@@ -422,8 +426,52 @@ class ApplicationController:
             failed(error)
             return
         if batch:
-            self.tasks_screen.refresh_completions()
             self.cloud.exchange_completions(batch, ready, failed)
+
+    def _exchange_task_plans(self, snapshot: dict[str, Any]) -> None:
+        if (
+            self._closed
+            or self._history_resolution_active
+            or not self.user
+            or self.replication_mode != "centralized"
+        ):
+            return
+        if not getattr(snapshot, "supports_task_plans", False):
+            return
+
+        def current() -> bool:
+            return (
+                not self._closed
+                and self.replication_mode == "centralized"
+                and not self._history_resolution_active
+            )
+
+        def failed(_error: Exception) -> None:
+            if current():
+                self._render_network()
+
+        def ready(response: dict[str, Any]) -> None:
+            if not current():
+                return
+            try:
+                more = self.store.apply_task_plan_response(batch, response)
+            except (OSError, sqlite3.Error, SharedCoreError, ValueError) as error:
+                failed(error)
+                return
+            self._render()
+            if more:
+                self._sync()
+
+        try:
+            local_ids = {str(task["id"]) for task in self.tasks if task.get("id")}
+            batch = self.store.prepare_task_plan_batch(
+                snapshot, local_task_ids=local_ids
+            )
+        except (OSError, sqlite3.Error, SharedCoreError, ValueError) as error:
+            failed(error)
+            return
+        if batch and hasattr(self.cloud, "exchange_task_plans"):
+            self.cloud.exchange_task_plans(batch, ready, failed)
 
     def _build_replication_controller(self) -> ReplicationController:
         return ReplicationController(
@@ -492,12 +540,12 @@ class ApplicationController:
         outcome = timer.begin_pending_task_delete(task_id)
         if not outcome.value:
             # No durable record means no undo window: the row stays.
-            self.tasks_screen.undo_pending_delete()
+            self._today_undo_delete()
         self._apply_outcome(outcome)
 
     def complete_pending_task_delete_unattended(self) -> None:
         """Complete a pending task delete when no Retry dialog can be shown."""
-        self._run_task_delete_unattended(self.tasks_screen.flush_pending_delete)
+        self._run_task_delete_unattended(self._flush_today_pending_delete)
 
     def _replay_pending_task_delete(self) -> None:
         """Hand a delete the previous run recorded back to the user.
@@ -547,7 +595,7 @@ class ApplicationController:
         """
         if not self._window_can_ask():
             return
-        if self.tasks_screen.pending_delete_task_id() is not None:
+        if self._pending_delete_task_id() is not None:
             return
         timer = self._owned_controller("timer")
         # H1: the delete ends before the question, so Cancel withdraws it
@@ -688,12 +736,11 @@ class ApplicationController:
         }
         self.user = state["snapshot"].get("user")
         next_user_id = self.user.get("id") if isinstance(self.user, dict) else None
-        if hasattr(self, "tasks_screen") and self.replication_mode != "iroh" and (
+        if hasattr(self, "completions") and self.replication_mode != "iroh" and (
             self.account_resolution.deletion_pending
             or (previous_user_id is not None and previous_user_id != next_user_id)
         ):
-            self.tasks_screen.use_workspace(None, None)
-            self.tasks_screen.clear_board_preferences()
+            self._clear_board_completions()
             self._completion_error = ""
         self._waiting = sum(len(state.get(key, [])) for key in (
             "pending", "pendingTasks", "pendingDurations", "pendingAutoStarts", "pendingSelectedTasks",
@@ -729,9 +776,9 @@ class ApplicationController:
             self.known_tasks[task["id"]] = task
 
     def _refresh_loaded_controls(self) -> None:
-        if hasattr(self, "timer_screen"):
-            self.timer_screen.refresh_duration_spins(self.settings)
-            self.timer_screen.refresh_auto_breaks(self.settings)
+        if hasattr(self, "settings_screen"):
+            self.settings_screen.refresh_durations(self.settings)
+            self.settings_screen.refresh_auto_breaks(self.settings)
 
     def _connect_cloud(self) -> None:
         if isinstance(self.cloud, CloudService):

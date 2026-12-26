@@ -60,6 +60,7 @@ from .network_session import (
     SessionState,
     TimedDocument,
 )
+from .day_plan import PlanBatch
 from .task_completions import CompletionBatch
 from .secure_store import (
     PlatformSecretStore,
@@ -210,6 +211,22 @@ def _decode_http_error(body: bytes, status: int) -> ApiError:
     )
 
 
+def _annotate_sync_capabilities(
+    url: str, response: Any, result: dict[str, Any]
+) -> dict[str, Any]:
+    if not url.endswith("/api/v1/sync"):
+        return result
+    resp_headers = getattr(response, "headers", {}) or {}
+    supports_comp = resp_headers.get("X-Pomodorough-Task-Completions") == "1"
+    supports_plans = resp_headers.get("X-Pomodorough-Task-Plans") == "1"
+    if not (supports_comp or supports_plans):
+        return result
+    wrapped = TimedDocument(result, {})
+    wrapped.supports_completions = supports_comp
+    wrapped.supports_task_plans = supports_plans
+    return wrapped
+
+
 def _request(
     method: str,
     url: str,
@@ -235,13 +252,9 @@ def _request(
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
             body = _read_bounded_response_body(response)
-            result = _decode_success_document(body)
-            if url.endswith("/api/v1/sync") and getattr(response, "headers", {}).get(
-                "X-Pomodorough-Task-Completions"
-            ) == "1":
-                result = TimedDocument(result, {})
-                result.supports_completions = True
-            return result
+            return _annotate_sync_capabilities(
+                url, response, _decode_success_document(body)
+            )
     except urllib.error.HTTPError as error:
         with error:
             try:
@@ -1877,6 +1890,25 @@ class CloudService(QObject):
             token = self._session.ensure_access(generation)
             return self._request(
                 "POST", f"{self.api_base}/api/v1/task-completions",
+                {"changes": list(batch.changes.values())},
+                access_token=token, account_incarnation=batch.incarnation,
+            )
+
+        self._start(exchange, ready, failed)
+
+    def exchange_task_plans(
+        self, batch: PlanBatch, ready: Callable[[dict[str, Any]], None],
+        failed: Callable[[Exception], None],
+    ) -> None:
+        if not self._state.authenticated or self._state.shutting_down:
+            return
+        generation = self._state.account_generation
+
+        def exchange() -> dict[str, Any]:
+            self._accounts.require_authentication_ready()
+            token = self._session.ensure_access(generation)
+            return self._request(
+                "POST", f"{self.api_base}/api/v1/task-plans",
                 {"changes": list(batch.changes.values())},
                 access_token=token, account_incarnation=batch.incarnation,
             )

@@ -840,6 +840,9 @@ class AtomicCanonicalInstaller:
         self._dependencies._retire_delivery_proof(retired)
         self._dependencies.connection.execute("DELETE FROM pending_auto_breaks")
         self._dependencies.connection.execute("DELETE FROM pending_auto_break_starts")
+        self._dependencies.connection.execute("DELETE FROM task_plans")
+        self._dependencies.connection.execute("DELETE FROM pending_task_plan_edits")
+        self._dependencies._set_meta("taskPlansIncarnation", "")
 
     def _pending_ids(self, table: str) -> list[str]:
         return [

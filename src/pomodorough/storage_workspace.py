@@ -23,6 +23,8 @@ _METADATA_KEYS = (
     "deliveryProof",
     "canonicalHead",
     "canonicalDurationsMs",
+    "taskPlansIncarnation",
+    "taskPlansAdopted",
 )
 
 _TABLE_COLUMNS = {
@@ -36,6 +38,8 @@ _TABLE_COLUMNS = {
     "pending_duration_operations": ("id", "phase", "payload"),
     "pending_auto_start_operations": ("id", "payload"),
     "pending_selected_task_operations": ("id", "payload"),
+    "task_plans": ("task_id", "payload"),
+    "pending_task_plan_edits": ("task_id", "payload"),
     "pending_auto_breaks": (
         "finish_command_id",
         "timer_id",
@@ -126,6 +130,8 @@ class WorkspacePersistence:
             "deliveryProof": None,
             "canonicalHead": None,
             "canonicalDurationsMs": None,
+            "taskPlansIncarnation": "",
+            "taskPlansAdopted": False,
         }
         for key, value in {**defaults, **metadata}.items():
             if key in _METADATA_KEYS:
@@ -193,6 +199,7 @@ class WorkspacePersistence:
             "selectedTaskOperations": [],
         }
         metadata["canonicalHead"] = None
+        metadata["taskPlansIncarnation"] = ""
 
     @staticmethod
     def serialize(workspace: dict[str, Any]) -> str:

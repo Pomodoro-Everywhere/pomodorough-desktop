@@ -16,22 +16,30 @@ from platformdirs import user_data_path
 
 from .core import (
     ACTIVE_STATUSES,
+    BREAK_PHASES,
     PHASES,
+    elapsed_limit_ms,
     elapsed_ms,
     TASK_OPERATION_TYPES,
     parse_timestamp_ms,
     project_auto_start_breaks,
     titled_task,
 )
+from .day_plan import DayPlanStorage, PlanBatch
 from .pending_task_deletion import PENDING_TASK_DELETION_KEY
 from .secure_store import PlatformSecretStore, SecretMutationJournal
 from .shared_core import (
+    DayPlanResult,
+    LandscapeResult,
     ProjectionApplyV2,
     SharedCore as SharedCore,
     SharedCoreDispatcher,
     SharedCoreOperationError,
     apply_projection_v2,
+    history_landscape_v1,
+    timer_break_length_v1,
 )
+from .storage_canonical_reconciliation import core_history
 from .storage_projection_checkpoint import (
     ProjectionCheckpointDependencies,
     ProjectionCheckpointStorage,
@@ -146,6 +154,14 @@ CREATE TABLE IF NOT EXISTS projection_checkpoint (
     checkpoint_base TEXT NOT NULL,
     item_ids TEXT NOT NULL,
     items_sha256 TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS task_plans (
+    task_id TEXT PRIMARY KEY,
+    payload TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pending_task_plan_edits (
+    task_id TEXT PRIMARY KEY,
+    payload TEXT NOT NULL
 );
 """
 
@@ -315,6 +331,13 @@ class Store:
             self,
             self._workspace_storage,
             self._iroh_record_storage,
+        )
+        self._day_plans = DayPlanStorage(
+            self.connection,
+            self.get_meta,
+            self._set_meta,
+            lambda: self._shared_core,
+            self._immediate_transaction,
         )
 
     def _sync_dependencies(self) -> SyncStorageDependencies:
@@ -1263,6 +1286,7 @@ class Store:
             timer.get("anchorAt"),
             timer.get("elapsedAtAnchorMs"),
             timer.get("taskId"),
+            timer.get("openEnded") is True,
             intent.get("commandId") if isinstance(intent, dict) else None,
         )
 
@@ -1276,6 +1300,7 @@ class Store:
             timer.get("plannedDurationMs"),
             timer.get("elapsedAtAnchorMs"),
             timer.get("taskId"),
+            timer.get("openEnded") is True,
             intent.get("commandId") if isinstance(intent, dict) else None,
         )
 
@@ -1310,7 +1335,7 @@ class Store:
             }
             self._timer_time_anchor = timer_anchor
         projected_elapsed_ms = min(
-            int(timer["plannedDurationMs"]),
+            elapsed_limit_ms(timer),
             timer_anchor["elapsedMs"] + monotonic_ms - timer_anchor["monotonicMs"],
         )
         anchor_ms = parse_timestamp_ms(timer.get("anchorAt"))
@@ -1851,7 +1876,7 @@ class Store:
             command.get("deviceSequence"), "Pending timer command sequence", minimum=1
         )
         try:
-            planned_ms = self._duration_ms(
+            self._duration_ms(
                 command.get("plannedDurationMs"),
                 maximum=CANONICAL_DURATION_MAX_MS,
             )
@@ -1862,11 +1887,17 @@ class Store:
         command_type = command.get("type")
         if command_type == "retarget":
             self._validate_retarget_command(
-                command, row, sequence, planned_ms, observed_ms, task_id)
+                command, row, sequence, CANONICAL_DURATION_MAX_MS, observed_ms, task_id)
             self._operation_clock(command)
             return
+        invalid_open_ended = "openEnded" in command and (
+            command["openEnded"] is not True
+            or command_type != "start"
+            or command.get("phase") != "focus"
+        )
         if (
-            not self._valid_identity(command.get("id"))
+            invalid_open_ended
+            or not self._valid_identity(command.get("id"))
             or command["id"] != row["id"]
             or sequence != row["device_sequence"]
             or not self._valid_identity(command.get("timerId"))
@@ -1874,7 +1905,7 @@ class Store:
             or command.get("phase") not in PHASES
             or isinstance(observed_ms, bool)
             or not isinstance(observed_ms, int)
-            or not 0 <= observed_ms <= planned_ms
+            or not 0 <= observed_ms <= CANONICAL_DURATION_MAX_MS
             or command_type == "start"
             and observed_ms != 0
             or not isinstance(task_id, (str, type(None)))
@@ -1892,7 +1923,8 @@ class Store:
     ) -> None:
         """Retarget requires explicit task attribution, including null."""
         if (
-            not self._valid_identity(command.get("id"))
+            "openEnded" in command
+            or not self._valid_identity(command.get("id"))
             or command["id"] != row["id"]
             or sequence != row["device_sequence"]
             or not self._valid_identity(command.get("timerId"))
@@ -2234,20 +2266,44 @@ class Store:
             observed = round(elapsed_ms(timer, now_ms))
         except (TypeError, ValueError, KeyError):
             observed = 0
-        return max(0, min(int(observed), planned_ms))
+        limit = elapsed_limit_ms(timer) or planned_ms
+        return max(0, min(int(observed), limit))
+
+    def break_length_ms(
+        self,
+        break_phase: str,
+        durations_ms: dict[str, int],
+        history: list[dict[str, Any]] | None = None,
+        *,
+        now_ms: int | None = None,
+    ) -> int:
+        if break_phase not in BREAK_PHASES:
+            return self._duration_ms(durations_ms[break_phase])
+        rows = history
+        if rows is None:
+            effective_ms = int(time.time() * 1000) if now_ms is None else now_ms
+            state = self.load(projection=True)
+            rows = self.projected_state(now_ms=effective_ms, state=state).history
+        core = self._shared_core or _default_shared_core()
+        try:
+            return timer_break_length_v1(core, break_phase, durations_ms, core_history(rows))
+        except SharedCoreOperationError as error:
+            raise ValueError(str(error)) from error
 
     def queue_command(
         self, command_type: str, timer: dict[str, Any] | None, selected_phase: str,
         durations_ms: dict[str, int], selected_task_id: str | None = None,
         now_ms: int | None = None, generate_auto_break: bool = False,
-        automatic: bool = False,
+        automatic: bool = False, *, open_ended: bool = False,
+        planned_duration_ms: int | None = None,
     ) -> dict[str, Any] | None:
         use_server_clock = now_ms is None
         physical_ms = now_ms if now_ms is not None else int(time.time() * 1000)
         with self._immediate_transaction():
             return self._queue_command_transaction(
                 command_type, timer, selected_phase, durations_ms, selected_task_id,
-                physical_ms, generate_auto_break, automatic, use_server_clock)
+                physical_ms, generate_auto_break, automatic, use_server_clock,
+                open_ended=open_ended, planned_duration_ms=planned_duration_ms)
 
     def _queue_command_transaction(
         self,
@@ -2260,6 +2316,9 @@ class Store:
         generate_auto_break: bool = False,
         automatic: bool = False,
         use_server_clock: bool = False,
+        *,
+        open_ended: bool = False,
+        planned_duration_ms: int | None = None,
     ) -> dict[str, Any] | None:
         context = self._prepare_command_queue(
             command_type,
@@ -2279,6 +2338,8 @@ class Store:
             durations_ms,
             now_ms,
             use_server_clock,
+            open_ended=open_ended,
+            planned_duration_ms=planned_duration_ms,
         )
         self._refresh_timer_after_queue(context.effective_now_ms, use_server_clock)
         return command
@@ -2320,7 +2381,8 @@ class Store:
     def _queue_prepared_timer_command(
         self, command_type: str, context: _CommandQueueContext,
         selected_phase: str, durations_ms: dict[str, int], now_ms: int,
-        use_server_clock: bool,
+        use_server_clock: bool, *, open_ended: bool = False,
+        planned_duration_ms: int | None = None,
     ) -> dict[str, Any]:
         count = 2 if context.generates_break else 1
         trusted_ms, sequences, clocks = self._reserve_generation(
@@ -2336,6 +2398,7 @@ class Store:
             context.selected_task_id, now_ms,
             timer_now_ms=context.effective_now_ms, trusted_ms=trusted_ms,
             sequence=sequences[0], clock=clocks[0], command_id=command_ids[0],
+            open_ended=open_ended, planned_duration_ms=planned_duration_ms,
         )
         if context.generates_break:
             self._queue_generated_auto_break(
@@ -2369,6 +2432,9 @@ class Store:
         durations_ms: dict[str, int],
         selected_task_id: str | None = None,
         now_ms: int | None = None,
+        *,
+        open_ended: bool = False,
+        planned_duration_ms: int | None = None,
     ) -> list[dict[str, Any]]:
         use_server_clock = now_ms is None
         now_ms = now_ms if now_ms is not None else int(time.time() * 1000)
@@ -2394,7 +2460,8 @@ class Store:
             cleared, started = self._queue_reserved_pair(
                 ("clear", current_timer), ("start", None), selected_phase,
                 durations_ms, selected_task_id, now_ms, effective_now_ms, trusted_ms,
-                sequences, clocks, command_ids)
+                sequences, clocks, command_ids,
+                open_ended=open_ended, planned_duration_ms=planned_duration_ms)
             self._after_local_mutation_locked()
         return [cleared, started]
 
@@ -2502,12 +2569,16 @@ class Store:
                              second: tuple[str, dict[str, Any] | None], phase: str,
                              durations: dict[str, int], task_id: str | None, now_ms: int,
                              timer_now_ms: int, trusted_ms: int, sequences: list[int],
-                             clocks: list[tuple[int, int]], ids: list[str]
+                             clocks: list[tuple[int, int]], ids: list[str], *,
+                             open_ended: bool = False,
+                             planned_duration_ms: int | None = None,
                              ) -> tuple[dict[str, Any], dict[str, Any]]:
         commands = [self._queue_command(
             kind, timer, phase, durations, task_id, now_ms, timer_now_ms=timer_now_ms,
             trusted_ms=trusted_ms, sequence=sequences[index], clock=clocks[index],
-            command_id=ids[index])
+            command_id=ids[index],
+            open_ended=open_ended if kind == "start" else False,
+            planned_duration_ms=planned_duration_ms if kind == "start" else None)
             for index, (kind, timer) in enumerate((first, second))]
         return commands[0], commands[1]
 
@@ -2517,12 +2588,14 @@ class Store:
         depends_on_command_id: str | None = None, *, timer_now_ms: int | None = None,
         trusted_ms: int | None = None, sequence: int | None = None,
         clock: tuple[int, int] | None = None, command_id: str | None = None,
+        open_ended: bool = False, planned_duration_ms: int | None = None,
     ) -> dict[str, Any]:
         generation = self._command_generation(
             now_ms, timer_now_ms, trusted_ms, sequence, clock, command_id)
         return self._persist_timer_command(
             command_type, timer, selected_phase, durations_ms, selected_task_id,
-            now_ms, depends_on_command_id, *generation)
+            now_ms, depends_on_command_id, *generation,
+            open_ended=open_ended, planned_duration_ms=planned_duration_ms)
 
     def _persist_timer_command(
         self,
@@ -2535,11 +2608,13 @@ class Store:
         depends_on_command_id: str | None,
         timer_now_ms: int, trusted_ms: int, sequence: int,
         clock: tuple[int, int], command_id: str,
+        *, open_ended: bool = False, planned_duration_ms: int | None = None,
     ) -> dict[str, Any]:
         command, depends_on_command_id = self._prepare_timer_command(
             command_type, timer, selected_phase, durations_ms, selected_task_id,
             timer_now_ms, trusted_ms, sequence, clock, command_id,
             depends_on_command_id,
+            open_ended=open_ended, planned_duration_ms=planned_duration_ms,
         )
         projection_settings = self._normalize_settings(self.get_meta("settings", {}))
         self._project_timer_command(command, projection_settings)
@@ -2562,12 +2637,28 @@ class Store:
         )
         return command
 
+    def _start_duration_ms(
+        self,
+        phase: str,
+        durations_ms: dict[str, int],
+        planned_duration_ms: int | None,
+        timer_now_ms: int,
+    ) -> int:
+        if planned_duration_ms is not None:
+            return self._duration_ms(
+                planned_duration_ms, maximum=CANONICAL_DURATION_MAX_MS
+            )
+        if phase in BREAK_PHASES:
+            return self.break_length_ms(phase, durations_ms, now_ms=timer_now_ms)
+        return self._duration_ms(durations_ms[phase])
+
     def _prepare_timer_command(
         self, command_type: str, timer: dict[str, Any] | None,
         selected_phase: str, durations_ms: dict[str, int],
         selected_task_id: str | None, timer_now_ms: int, trusted_ms: int,
         sequence: int, clock: tuple[int, int], command_id: str,
-        dependency: str | None,
+        dependency: str | None, *, open_ended: bool = False,
+        planned_duration_ms: int | None = None,
     ) -> tuple[dict[str, Any], str | None]:
         if command_type not in COMMAND_TYPES or command_type == "retarget":
             raise ValueError("Unsupported timer command.")
@@ -2576,7 +2667,9 @@ class Store:
         if starting:
             phase = selected_phase if selected_phase in PHASES else "focus"
             timer_id = str(uuid.uuid4())
-            planned_ms = self._duration_ms(durations_ms[phase])
+            planned_ms = self._start_duration_ms(
+                phase, durations_ms, planned_duration_ms, timer_now_ms
+            )
             observed_ms = 0
         else:
             if not timer or not timer.get("id"):
@@ -2585,16 +2678,8 @@ class Store:
             timer_id = str(timer["id"])
             planned_ms = int(timer["plannedDurationMs"])
             observed_ms = round(elapsed_ms(timer, timer_now_ms))
-            if dependency is None:
-                for row in self.connection.execute(
-                    "SELECT depends_on_command_id, payload FROM pending_commands "
-                    "WHERE depends_on_command_id IS NOT NULL"
-                ):
-                    pending_command = json.loads(row["payload"])
-                    if pending_command.get("timerId") == timer_id:
-                        dependency = str(row["depends_on_command_id"])
-                        break
-        command = {
+            dependency = self._pending_timer_dependency(timer_id, dependency)
+        command: dict[str, Any] = {
             "id": command_id,
             "deviceSequence": sequence,
             "timerId": timer_id,
@@ -2608,7 +2693,22 @@ class Store:
         }
         if starting and phase == "focus" and selected_task_id:
             command["taskId"] = selected_task_id
+        if starting and phase == "focus" and open_ended:
+            command["openEnded"] = True
         return command, dependency
+
+    def _pending_timer_dependency(
+        self, timer_id: str, dependency: str | None
+    ) -> str | None:
+        if dependency is not None:
+            return dependency
+        for row in self.connection.execute(
+            "SELECT depends_on_command_id, payload FROM pending_commands "
+            "WHERE depends_on_command_id IS NOT NULL"
+        ):
+            if json.loads(row["payload"]).get("timerId") == timer_id:
+                return str(row["depends_on_command_id"])
+        return None
 
     def _apply_timer_command_side_effects(
         self, command: dict[str, Any], timer: dict[str, Any] | None
@@ -2766,24 +2866,51 @@ class Store:
         renamed_title: str | None = None,
     ) -> dict[str, Any]:
         use_server_clock = now_ms is None
-        now_ms = now_ms if now_ms is not None else int(time.time() * 1000)
+        stamp = now_ms if now_ms is not None else int(time.time() * 1000)
         with self._immediate_transaction():
-            self._ensure_no_pending_resolution()
-            operation = self._create_task_operation(
-                operation_type, normalized, now_ms, use_server_clock)
-            if renamed_title is not None:
-                operation["title"] = renamed_title
-            settings = self._normalize_settings(self.get_meta("settings", {}))
-            self._project_task_operation(operation, settings)
-            self.connection.execute(
-                "INSERT INTO pending_task_operations(id, payload) VALUES (?, ?)",
-                (operation["id"], json.dumps(operation, separators=(",", ":"))),
+            operation = self._queue_task_operation_locked(
+                operation_type,
+                normalized,
+                stamp,
+                use_server_clock,
+                renamed_title=renamed_title,
             )
-            self._mark_never_sent_locked("taskOperations", operation["id"])
-            self._remember_known_task(normalized)
-            self._set_meta("hlc", {"wallMs": operation["hlcWallMs"],
-                                   "counter": operation["hlcCounter"]})
             self._after_local_mutation_locked()
+        return operation
+
+    def _queue_task_operation_locked(
+        self,
+        operation_type: str,
+        normalized: dict[str, str],
+        now_ms: int,
+        use_server_clock: bool,
+        *,
+        renamed_title: str | None = None,
+        select_task: bool = False,
+    ) -> dict[str, Any]:
+        self._ensure_no_pending_resolution()
+        operation = self._create_task_operation(
+            operation_type, normalized, now_ms, use_server_clock
+        )
+        if renamed_title is not None:
+            operation["title"] = renamed_title
+        settings = self._normalize_settings(self.get_meta("settings", {}))
+        self._project_task_operation(operation, settings)
+        self.connection.execute(
+            "INSERT INTO pending_task_operations(id, payload) VALUES (?, ?)",
+            (operation["id"], json.dumps(operation, separators=(",", ":"))),
+        )
+        self._mark_never_sent_locked("taskOperations", operation["id"])
+        self._remember_known_task(normalized)
+        self._set_meta(
+            "hlc",
+            {"wallMs": operation["hlcWallMs"], "counter": operation["hlcCounter"]},
+        )
+        if select_task:
+            self._queue_selected_task_operation(
+                normalized["id"], settings, now_ms, use_server_clock=use_server_clock
+            )
+            self._queue_retarget_for_active_focus_locked(normalized["id"], now_ms)
         return operation
 
     def queue_task_operation_with_selection(
@@ -3790,10 +3917,145 @@ class Store:
         )
         self._restore_workspace(current)
 
+    def history_landscape(
+        self,
+        spans: list[dict[str, str]],
+        history: list[dict[str, Any]],
+    ) -> LandscapeResult:
+        core = self._shared_core or _default_shared_core()
+        cleaned = core_history(history)
+        return history_landscape_v1(core, spans=spans, history=cleaned)
+
+    def day_plan(
+        self,
+        tasks: list[dict[str, Any]],
+        done_ids: set[str] | frozenset[str] = frozenset(),
+        *,
+        today: str | None = None,
+    ) -> DayPlanResult:
+        return self._day_plans.day_plan(tasks, done_ids, today=today)
+
+    def apply_day_plan_action(
+        self,
+        action: dict[str, Any],
+        *,
+        tasks: list[dict[str, Any]] | None = None,
+        done_ids: set[str] | frozenset[str] = frozenset(),
+        today: str | None = None,
+        now_ms: int | None = None,
+        change_id: str | None = None,
+        before_plan: Any | None = None,
+    ) -> DayPlanResult:
+        def _tasks() -> list[dict[str, Any]]:
+            if tasks is not None and before_plan is None:
+                return tasks
+            effective = int(time.time() * 1000) if now_ms is None else now_ms
+            state = self.load(projection=True)
+            return self.projected_state(now_ms=effective, state=state).tasks
+
+        return self._day_plans.apply_action(
+            action,
+            tasks_provider=_tasks,
+            done_ids=done_ids,
+            today=today,
+            now_ms=now_ms,
+            change_id=change_id,
+            before_plan=before_plan,
+        )
+
+    def adopt_local_day_plan(
+        self,
+        planned_ids: list[str],
+        estimates: dict[str, int],
+        *,
+        tasks: list[dict[str, Any]],
+        done_ids: set[str] | frozenset[str] = frozenset(),
+        today: str | None = None,
+        now_ms: int | None = None,
+    ) -> DayPlanResult | None:
+        return self._day_plans.adopt_local_board(
+            planned_ids,
+            estimates,
+            tasks=tasks,
+            done_ids=done_ids,
+            today=today,
+            now_ms=now_ms,
+        )
+
+    def prepare_task_plan_batch(
+        self,
+        snapshot: dict[str, Any],
+        *,
+        local_task_ids: set[str] | frozenset[str] = frozenset(),
+    ) -> PlanBatch | None:
+        return self._day_plans.prepare_batch(snapshot, local_task_ids=local_task_ids)
+
+    def apply_task_plan_response(
+        self,
+        batch: PlanBatch,
+        response: dict[str, Any],
+        *,
+        now_ms: int | None = None,
+    ) -> bool:
+        return self._day_plans.apply_response(batch, response, now_ms=now_ms)
+
+    def pending_task_plan_count(self) -> int:
+        return self._day_plans.pending_count()
+
+    def stored_task_plans(self) -> list[dict[str, Any]]:
+        return self._day_plans.load_plans()
+
+    def pending_task_plan_edits(self) -> dict[str, dict[str, Any]]:
+        return self._day_plans.load_pending_edits()
+
+    def rename_task_with_day_plan(
+        self,
+        old_task: dict[str, str],
+        new_task: dict[str, str],
+        *,
+        target_exists: bool,
+        was_selected: bool,
+        done_ids: set[str] | frozenset[str] = frozenset(),
+        now_ms: int | None = None,
+    ) -> DayPlanResult:
+        stamp = int(time.time() * 1000) if now_ms is None else now_ms
+
+        def _do_task_ops() -> None:
+            if target_exists:
+                if was_selected:
+                    self._queue_selected_task_operation(
+                        new_task["id"],
+                        self._normalize_settings(self.get_meta("settings", {})),
+                        stamp,
+                        use_server_clock=now_ms is None,
+                    )
+                    self._queue_retarget_for_active_focus_locked(new_task["id"], stamp)
+            else:
+                normalized_new = self._normalized_task_identity(new_task)
+                self._queue_task_operation_locked(
+                    "upsert", normalized_new, stamp, now_ms is None,
+                    select_task=was_selected,
+                )
+            normalized_old = self._normalized_task_identity(old_task)
+            normalized_new = self._normalized_task_identity(new_task)
+            self._queue_task_operation_locked(
+                "rename", normalized_old, stamp, now_ms is None,
+                renamed_title=normalized_new["title"],
+            )
+            self._after_local_mutation_locked()
+
+        return self.apply_day_plan_action(
+            {"type": "rename", "taskId": old_task["id"], "newTaskId": new_task["id"]},
+            done_ids=done_ids,
+            now_ms=stamp,
+            before_plan=_do_task_ops,
+        )
+
     def _clear_account_queues(self) -> None:
         for table in ("pending_commands", "pending_task_operations",
                       "pending_duration_operations", "pending_auto_start_operations",
                       "pending_selected_task_operations", "pending_auto_breaks",
                       "pending_auto_break_starts", "pending_phase_advances"):
             self.connection.execute(f"DELETE FROM {table}")
+        self._day_plans.clear_all_locked()
         delete_projection_checkpoint(self.connection)
