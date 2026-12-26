@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+from pathlib import Path
 
 from pomodorough.event_log_sync import CompactionPolicy, EventLogSyncStore
 from pomodorough.shared_core import SharedCore
@@ -13,6 +14,33 @@ def _make_core() -> SharedCore:
 def _make_store(device_id: str, core: SharedCore) -> EventLogSyncStore:
     conn = sqlite3.connect(":memory:")
     return EventLogSyncStore(conn, device_id, core.dispatch)
+
+
+def test_ack_before_delta_survives_restart(tmp_path: Path) -> None:
+    core = _make_core()
+    path = tmp_path / "events.db"
+    now = 1_766_728_800_000
+    conn = sqlite3.connect(path)
+    store = EventLogSyncStore(conn, "desktop", core.dispatch)
+    event = store.record_local_action({"type": "pref.autoStart", "enabled": True}, now)
+    other = {**event, "id": "other", "deviceId": "phone", "atMs": now - 1, "seq": 1,
+             "action": {"type": "pref.autoStart", "enabled": False}}
+    store.apply_sync_response({
+        "logEpoch": 1, "headSeq": 2, "hasMore": True, "events": [other],
+        "acks": [{"id": event["id"], "status": "accepted", "seq": 2}],
+    })
+    conn.close()
+    conn = sqlite3.connect(path)
+    store = EventLogSyncStore(conn, "desktop", core.dispatch)
+    assert store.build_sync_request()["afterSeq"] == 1
+    assert store.reduce(now)["autoStartBreaks"] is True
+    store.apply_sync_response({
+        "logEpoch": 1, "headSeq": 2, "hasMore": False, "events": [{**event, "seq": 2}],
+        "acks": [{"id": event["id"], "status": "duplicate", "seq": 2}],
+    })
+    assert store.pending_events() == []
+    assert store.reduce(now)["autoStartBreaks"] is True
+    conn.close()
 
 
 def test_desktop_sync_v2_server_delta_and_compaction_roundtrip() -> None:
