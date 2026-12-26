@@ -44,6 +44,7 @@ def test_offline_next_session_keeps_exact_retry(tmp_path, finish):
     running = dict(_running_break(store, start), phase="focus", plannedDurationMs=DURATIONS["focus"])
     request = store.sync_payload()
     store.apply_sync(_response(request, 1, running, [], start, (start, 0)), request)
+    running = _timer(store, start + 5_000)
     if finish:
         store.queue_command("finish", running, "focus", DURATIONS, None)
     else:
