@@ -116,6 +116,7 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
         self._iroh_join_pending = False
         self.quitting = False
         self._closed = False
+        self._session_started_ms = int(time.time() * 1000)
         self._notified_timer_id: str | None = None
         self._sound_active = False
         self._alert_timer_identity: tuple[object, object, object] | None = None
@@ -182,6 +183,8 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
             self._schedule_nav_reflow()
 
     def showEvent(self, event: Any) -> None:
+        if hasattr(self, "today_screen"):
+            self._apply_responsive_layout()
         super().showEvent(event)
         self._shown_once = True
         if self._pending_palette_refresh:
@@ -235,6 +238,8 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
             return
         self.clock.update()
         self.updateGeometry()
+        if hasattr(self, "today_screen"):
+            self._apply_responsive_layout()
         self._schedule_nav_reflow()
         self._refresh_invite_minimums()
 

@@ -167,6 +167,7 @@ class _ClockRenderer:
         progress: float,
         tick_count: int = 25,
         dots: int = 0,
+        task_text: str = "",
     ) -> None:
         self.painter = painter
         self.geometry = geometry
@@ -183,6 +184,7 @@ class _ClockRenderer:
         self.progress = progress
         self.tick_count = max(1, int(tick_count))
         self.dots = max(0, min(4, int(dots)))
+        self.task_text = task_text.strip()
 
     def _has_drawable_size(self) -> bool:
         dial = self.geometry.dial
@@ -219,6 +221,7 @@ class _ClockRenderer:
         self._paint_display(board)
         self._paint_labels(board)
         self._paint_dots()
+        self._paint_task()
 
     def _paint_handoff(self, _background: QPixmap, handoff: _SkyHandoff) -> _ClockRenderer:
         outgoing = _ClockRenderer(
@@ -298,6 +301,28 @@ class _ClockRenderer:
             self.painter.setPen(QPen(ink, radius * 0.007))
             self.painter.setBrush(ink if index < self.dots else Qt.BrushStyle.NoBrush)
             self.painter.drawEllipse(point, dot_radius, dot_radius)
+
+    def _paint_task(self) -> None:
+        if not self.task_text:
+            return
+        radius = self.geometry.radius
+        rect = QRectF(0, 0, radius * 0.72, radius * 0.13)
+        rect.moveCenter(self.geometry.center + QPointF(0, radius * 0.70))
+        if rect.width() <= 0 or rect.height() <= 0:
+            return
+        font = QFont(self.painter.font())
+        font.setWeight(QFont.Weight.DemiBold)
+        font.setPixelSize(max(1, round(self.geometry.side * 0.044)))
+        self.painter.setFont(font)
+        elided = self.painter.fontMetrics().elidedText(
+            self.task_text, Qt.TextElideMode.ElideRight, max(1, int(rect.width()))
+        )
+        self.painter.setPen(QColor(self.theme.tick_on_land))
+        self.painter.drawText(
+            rect,
+            Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextSingleLine,
+            elided,
+        )
 
     def _paint_land(self, opacity: float) -> None:
         """Peaks, snow, valley, foothills and the rim, in spec order."""
@@ -553,12 +578,14 @@ class ClockWidget(QWidget):
         self.tick_count = 25
         self.dots = 0
         self.open_ended = False
+        self.task_text = ""
+        self._ended = False
         self.setAccessibleName(self.strings.text("status.timer_accessible"))
         # Med: keyboard/screen-reader reachable; Tab focuses the dial and
         # assistive tech announces name + description.
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._compact_readout = False
-        self._natural_size_cache: tuple[QFont, str, QSizeF] | None = None
+        self._natural_size_cache: tuple[QFont, str, bool, QSizeF] | None = None
         self._accessible_desc_key: tuple[Any, ...] | None = None
         self._visual_state_key: tuple[Any, ...] | None = None
         self._dial_bg_cache: tuple[tuple[int, int, float, str, bool], QPixmap] | None = None
@@ -592,11 +619,17 @@ class ClockWidget(QWidget):
 
     def _natural_readout_size(self) -> QSizeF:
         font = self.font()
+        has_task = bool(self.task_text)
         cached = self._natural_size_cache
-        if cached is not None and cached[0] == font and cached[1] == self.time_text:
-            return QSizeF(cached[2])
+        if (
+            cached is not None
+            and cached[0] == font
+            and cached[1] == self.time_text
+            and cached[2] == has_task
+        ):
+            return QSizeF(cached[3])
         natural = self._readout_face().natural_size()
-        self._natural_size_cache = (QFont(font), self.time_text, QSizeF(natural))
+        self._natural_size_cache = (QFont(font), self.time_text, has_task, QSizeF(natural))
         return natural
 
     def sizeHint(self) -> QSize:
@@ -645,7 +678,11 @@ class ClockWidget(QWidget):
 
     def _readout_face(self) -> ReadoutFace:
         state = ReadoutState(
-            self.time_text, *self._dial_labels(), self.progress, self.dots
+            self.time_text,
+            *self._dial_labels(),
+            self.progress,
+            self.dots,
+            self.task_text,
         )
         return ReadoutFace(self.font(), state, self.layoutDirection())
 
@@ -656,8 +693,9 @@ class ClockWidget(QWidget):
         status: str,
         dots: int,
         ended: bool,
+        task_text: str = "",
     ) -> None:
-        desc_key = (time_text, phase, status, dots, ended)
+        desc_key = (time_text, phase, status, dots, ended, task_text)
         if desc_key == self._accessible_desc_key:
             return
         self._accessible_desc_key = desc_key
@@ -669,14 +707,15 @@ class ClockWidget(QWidget):
             time=time_text,
             status=status.lower(),
         )
-        self.setAccessibleDescription(
-            self.strings.text(
-                "status.timer_description_with_progress",
-                description=description,
-                progress=self.strings.text("status.pomodoro_progress_value", count=dots)
-                + ". " + self.strings.plural("timer.until_break", 4 - dots % 4),
-            )
+        full = self.strings.text(
+            "status.timer_description_with_progress",
+            description=description,
+            progress=self.strings.text("status.pomodoro_progress_value", count=dots)
+            + ". " + self.strings.plural("timer.until_break", 4 - dots % 4),
         )
+        if task_text:
+            full = f"{full}. {self.strings.text('task.active_context', task=task_text)}"
+        self.setAccessibleDescription(full)
 
     def _sunrise_frame(self, value: float) -> None:
         self.sunrise = value
@@ -732,6 +771,26 @@ class ClockWidget(QWidget):
         self._sky_fade.start()
         self._sky_fade.setCurrentTime(start)
 
+    def set_task_text(self, text: str) -> None:
+        cleaned = text.strip()
+        if cleaned == self.task_text:
+            return
+        had_task = bool(self.task_text)
+        self.task_text = cleaned
+        self._update_accessible_description(
+            self.time_text,
+            self.phase_text,
+            self.status_text,
+            self.dots,
+            self._ended,
+            self.task_text,
+        )
+        if self._compact_readout and had_task != bool(cleaned):
+            self._natural_size_cache = None
+            self.updateGeometry()
+        self._visual_state_key = None
+        self.update()
+
     def set_state(
         self,
         time_text: str,
@@ -744,9 +803,11 @@ class ClockWidget(QWidget):
         phase_id: str = "focus",
         ended: bool = False,
         open_ended: bool = False,
+        task_text: str | None = None,
     ) -> None:
         self._animate_dial(phase_id, dots)
         digits_changed = len(time_text) != len(self.time_text)
+        had_task = bool(self.task_text)
         self.time_text = time_text
         self.phase_id = phase_id
         self.phase_text = phase.upper()
@@ -758,9 +819,24 @@ class ClockWidget(QWidget):
         self.sky_progress = self.progress if ended or self._visible_status() else 0.5
         self.tick_count = max(1, int(tick_count))
         self.dots = max(0, min(4, int(dots)))
-        self._update_accessible_description(time_text, phase, status, self.dots, ended)
-        if digits_changed:
+        self._ended = ended
+        if task_text is not None:
+            self.task_text = task_text.strip()
+        self._update_accessible_description(
+            time_text, phase, status, self.dots, ended, self.task_text
+        )
+        self._commit_visual_state(
+            digits_changed=digits_changed,
+            task_presence_changed=had_task != bool(self.task_text),
+            ended=ended,
+        )
+
+    def _commit_visual_state(
+        self, *, digits_changed: bool, task_presence_changed: bool, ended: bool
+    ) -> None:
+        if digits_changed or (self._compact_readout and task_presence_changed):
             # The readout is as wide as its countdown.
+            self._natural_size_cache = None
             self.updateGeometry()
         visual_key = (
             self.time_text,
@@ -771,6 +847,7 @@ class ClockWidget(QWidget):
             self.open_ended,
             self.tick_count,
             self.dots,
+            self.task_text,
             round(self.progress * 5760),
         )
         if digits_changed or visual_key != self._visual_state_key:
@@ -838,4 +915,5 @@ class ClockWidget(QWidget):
             progress=self.progress,
             tick_count=self.tick_count,
             dots=self.dots,
+            task_text=self.task_text,
         ).paint(background=background, handoff=handoff)

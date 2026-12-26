@@ -506,6 +506,7 @@
   "settings.sync_queue.one": "{count} change waiting to sync",
   "settings.sync_queue.other": "{count} changes waiting to sync",
   "settings.sync_caught_up": "All changes synced",
+  "sync.notice.finish_superseded_by_cancel": "Your offline finish was superseded by a remote cancel.",
   "settings.shortcuts_button": "Global shortcuts...",
   "mountains.title": "Mountains",
   "mountains.prev": "Previous",

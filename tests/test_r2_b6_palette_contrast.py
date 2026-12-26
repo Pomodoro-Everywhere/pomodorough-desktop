@@ -424,7 +424,7 @@ def test_focus_ring_contrasts_with_the_surface_around_it(
     page = _open_screen(app, themed_window, screen)
     controls = [
         c for c in _ring_controls(page)
-        if c.objectName() not in {"mountainsStripButton", "typedStartInput", "linkButton"}
+        if c.objectName() not in {"typedStartInput", "linkButton"}
     ]
     assert controls
     weak = _weak_rings(app, themed_window, controls)

@@ -1,11 +1,11 @@
-"""Today screen: mountains strip, dial + typed start, finished, now, today, later."""
+"""Today screen: dial + controls, collapsible typed start, finished, now, today, later."""
 
 from __future__ import annotations
 
 from datetime import datetime
 from typing import Any
 
-from PySide6.QtCore import QDateTime, QEvent, QLocale, QObject, Qt, Signal
+from PySide6.QtCore import QDateTime, QEvent, QLocale, QObject, QSize, Qt, Signal
 from PySide6.QtWidgets import (
     QBoxLayout,
     QFrame,
@@ -41,7 +41,7 @@ from .timer_view import ClockWidget, ceiling_minutes
 from .today_rows import TASK_MIME_TYPE, ElidingLabel, TaskRowData, TodayTaskRow
 from .wrapping_push_button import WrappingPushButton
 
-_WIDE_BREAKPOINT_PX = 840
+_WIDE_BREAKPOINT_PX = 960
 _DEFAULT_NARROW_FINISHED = 2
 
 
@@ -96,7 +96,7 @@ class TodayScreen(QWidget):
     command_requested = Signal(str)
     stop_sound_requested = Signal()
     skip_requested = Signal()
-    mountains_requested = Signal()
+    typed_start_requested = Signal()
     task_start_requested = Signal(str)
     task_plan_toggled = Signal(str, str)
     task_done_toggled = Signal(str)
@@ -113,6 +113,8 @@ class TodayScreen(QWidget):
         self.strings = strings
         self._wide: bool | None = None
         self._device_role = "full"
+        self._side_controls: bool | None = None
+        self._last_viewport: tuple[int, int] = (0, 0)
         self._show_earlier = False
         self._show_done = False
         self._selected_row_id: str | None = None
@@ -121,8 +123,6 @@ class TodayScreen(QWidget):
         ] | None = None
         self._secondary_command = "finish"
         self._observed_focus: str | None = None
-        self._clock_sync_key: tuple[Any, ...] | None = None
-        self._clock_seen_widths: set[int] = set()
         self._status_labels = status_labels_for(strings)
         self._row_widgets: dict[str, TodayTaskRow] = {}
         self.setObjectName("todayScreen")
@@ -138,35 +138,15 @@ class TodayScreen(QWidget):
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.scroll.installEventFilter(self)
+        self.scroll.viewport().installEventFilter(self)
         outer.addWidget(self.scroll, 1)
 
         self._body = QWidget()
         self._body_layout = QVBoxLayout(self._body)
         self._body_layout.setContentsMargins(14, 4, 14, 14)
         self._body_layout.setSpacing(6)
-        self._build_strip_header(self._body_layout)
         self._build_split_columns(self._body_layout)
         self.scroll.setWidget(self._body)
-
-    def _build_strip_header(self, layout: QVBoxLayout) -> None:
-        self.strip_button = QPushButton()
-        self.strip_button.setObjectName("mountainsStripButton")
-        self.strip_button.setAccessibleName(self.strings.text("today.open_mountains"))
-        self.strip_button.setFlat(True)
-        self.strip_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.strip_button.clicked.connect(self.mountains_requested.emit)
-        self.strip_layout = QVBoxLayout(self.strip_button)
-        self.strip_layout.setContentsMargins(0, 0, 0, 0)
-        self.strip_layout.setSpacing(0)
-        layout.addWidget(self.strip_button)
-
-    def set_mountains_strip_widget(self, widget: QWidget) -> None:
-        while self.strip_layout.count():
-            item = self.strip_layout.takeAt(0)
-            if item.widget() is not None:
-                item.widget().setParent(None)
-        self.strip_layout.addWidget(widget)
 
     def _build_split_columns(self, layout: QVBoxLayout) -> None:
         self._split = QBoxLayout(QBoxLayout.Direction.LeftToRight)
@@ -184,76 +164,93 @@ class TodayScreen(QWidget):
         self._clock_col_layout = col
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(6)
-        self._clock_top_spacer = QSpacerItem(
-            0, 0, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
-        )
-        col.addItem(self._clock_top_spacer)
-        self.clock = ClockWidget(self.strings)
-        self.clock.setMinimumWidth(0)
-        self.clock_column.installEventFilter(self)
+        self._clock_top_spacer: QSpacerItem | None = None
+        self._build_remote_labels()
+        self._build_hero_panel()
+        self.break_suggestion = BreakSuggestion(self.strings)
+        self.break_suggestion.hide()
+        self.back_to_it = BackToItPrompt(self.strings)
+        self.back_to_it.hide()
+        self.typed_start_slot = QVBoxLayout()
+        self.typed_start_slot.setContentsMargins(0, 2, 0, 2)
+        self.typed_start_slot.setSpacing(0)
+        col.addWidget(self.remote_summary)
+        col.addWidget(self.remote_task)
+        col.addWidget(self.hero_panel, 0, Qt.AlignmentFlag.AlignHCenter)
+        col.addWidget(self.break_suggestion)
+        col.addWidget(self.back_to_it)
+        col.addLayout(self.typed_start_slot)
+        col.addStretch(0)
+
+    def _build_remote_labels(self) -> None:
         self.remote_summary = QLabel()
         self.remote_summary.setObjectName("clockTask")
         self.remote_summary.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.remote_summary.setTextFormat(Qt.TextFormat.PlainText)
         self.remote_summary.setWordWrap(True)
         self.remote_summary.hide()
-        self.clock_task = QLabel()
-        self.clock_task.setObjectName("activeTaskTitle")
-        self.clock_task.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.clock_task.setTextFormat(Qt.TextFormat.PlainText)
-        self.clock_task.setWordWrap(True)
-        self.active_task_context = self.clock_task
-        self.break_suggestion = BreakSuggestion(self.strings)
-        self.break_suggestion.hide()
-        self.back_to_it = BackToItPrompt(self.strings)
-        self.back_to_it.hide()
-        self.controls_panel = QWidget()
-        self._controls_layout = QVBoxLayout(self.controls_panel)
-        self._controls_layout.setContentsMargins(0, 0, 0, 0)
-        self._controls_layout.setSpacing(6)
-        self._build_controls(self._controls_layout)
-        self.typed_start_slot = QVBoxLayout()
-        self.typed_start_slot.setContentsMargins(0, 2, 0, 2)
-        self.typed_start_slot.setSpacing(0)
-        col.addWidget(self.clock, 1)
-        col.addWidget(self.remote_summary)
-        col.addWidget(self.clock_task)
-        col.addWidget(self.break_suggestion)
-        col.addWidget(self.back_to_it)
-        col.addWidget(self.controls_panel)
-        col.addLayout(self.typed_start_slot)
-        col.addStretch(0)
+        self.remote_task = QLabel()
+        self.remote_task.setObjectName("activeTaskTitle")
+        self.remote_task.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.remote_task.setTextFormat(Qt.TextFormat.PlainText)
+        self.remote_task.setWordWrap(True)
+        self.remote_task.hide()
+
+    def _sync_now_divider_visibility(self) -> None:
+        self.now_divider.setVisible(self._device_role == "full" and bool(self._wide))
 
     def set_device_role(self, role: str) -> None:
         self._device_role = role
         is_remote = role == "remote"
         is_dial = role == "dial"
-        self._clock_top_spacer.changeSize(
-            0,
-            0,
-            QSizePolicy.Policy.Minimum,
-            QSizePolicy.Policy.Expanding if is_remote else QSizePolicy.Policy.Fixed,
-        )
-        self._clock_col_layout.setStretch(0, 1 if is_remote else 0)
+        centered = is_remote or is_dial
+        if centered and self._clock_top_spacer is None:
+            self._clock_top_spacer = QSpacerItem(
+                0, 0, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Expanding
+            )
+            self._clock_col_layout.insertSpacerItem(0, self._clock_top_spacer)
+            self._clock_col_layout.setStretch(0, 1)
+        elif not centered and self._clock_top_spacer is not None:
+            self._clock_col_layout.removeItem(self._clock_top_spacer)
+            self._clock_top_spacer = None
         self._clock_col_layout.setStretch(
-            self._clock_col_layout.count() - 1, 1 if is_remote else 0
+            self._clock_col_layout.count() - 1, 1 if centered else 0
         )
         self._clock_col_layout.invalidate()
         self.remote_summary.setVisible(is_remote)
+        self.remote_task.setVisible(is_remote and bool(self.remote_task.text()))
+        self._sync_now_divider_visibility()
         if is_dial or is_remote:
             self.finished_container.hide()
-            self.now_divider.hide()
+        elif self._last_finished_args is not None:
+            self._render_finished(*self._last_finished_args)
 
     def render_remote_summary(self, phase_label: str, time_text: str) -> None:
         text = f"{phase_label} · {time_text}"
         if self.remote_summary.text() != text:
             self.remote_summary.setText(text)
 
-    def _build_controls(self, layout: QVBoxLayout) -> None:
-        row = QHBoxLayout()
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(8)
-        row.addStretch(1)
+    def _build_hero_panel(self) -> None:
+        self.hero_panel = QWidget()
+        self._hero_layout = QBoxLayout(QBoxLayout.Direction.TopToBottom, self.hero_panel)
+        self._hero_layout.setContentsMargins(0, 0, 0, 0)
+        self._hero_layout.setSpacing(12)
+        self.clock = ClockWidget(self.strings)
+        self.controls_panel = QWidget()
+        self._controls_layout = QBoxLayout(
+            QBoxLayout.Direction.TopToBottom, self.controls_panel
+        )
+        self._controls_layout.setContentsMargins(0, 0, 0, 0)
+        self._controls_layout.setSpacing(6)
+        self._action_row = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self._action_row.setContentsMargins(0, 0, 0, 0)
+        self._action_row.setSpacing(8)
+        self._controls_layout.addLayout(self._action_row)
+        self._build_controls()
+        self._hero_layout.addWidget(self.clock, 0, Qt.AlignmentFlag.AlignCenter)
+        self._hero_layout.addWidget(self.controls_panel, 0, Qt.AlignmentFlag.AlignHCenter)
+
+    def _build_controls(self) -> None:
         self.primary_button = WrappingPushButton(
             primary_label(self.strings, "idle", "focus")
         )
@@ -263,25 +260,24 @@ class TodayScreen(QWidget):
         self.finish_button.clicked.connect(
             lambda: self.command_requested.emit(self._secondary_command)
         )
+        self.finish_button.hide()
         self.cancel_button = WrappingPushButton(self.strings.text("status.cancel"))
         self.cancel_button.setObjectName("dangerButton")
         self.cancel_button.clicked.connect(lambda: self.command_requested.emit("cancel"))
+        self.cancel_button.hide()
         self.skip_button = WrappingPushButton(skip_label(self.strings, None))
         self.skip_button.setObjectName("skipButton")
         self.skip_button.clicked.connect(self.skip_requested.emit)
         self.stop_sound_button = WrappingPushButton(self.strings.text("status.stop_sound"))
         self.stop_sound_button.clicked.connect(self.stop_sound_requested.emit)
         self.stop_sound_button.hide()
-        for btn in (
-            self.primary_button,
-            self.finish_button,
-            self.cancel_button,
-            self.skip_button,
-            self.stop_sound_button,
-        ):
-            row.addWidget(btn)
-        row.addStretch(1)
-        layout.addLayout(row)
+        typed_label = self.strings.text("typed_start.accessible_name")
+        self.type_to_start_button = WrappingPushButton(typed_label)
+        self.type_to_start_button.setObjectName("typeToStartButton")
+        self.type_to_start_button.setAccessibleName(typed_label)
+        self.type_to_start_button.clicked.connect(self.typed_start_requested.emit)
+        for btn in self._control_buttons():
+            self._action_row.addWidget(btn)
 
     def _build_day_column(self) -> None:
         self.day_column = QWidget()
@@ -372,73 +368,184 @@ class TodayScreen(QWidget):
         return self._status_labels
 
     def apply_responsive_layout(self, viewport_width: int, viewport_height: int) -> None:
-        wide = viewport_width >= _WIDE_BREAKPOINT_PX or viewport_width > viewport_height
-        self._size_strip(viewport_height, wide)
-        if wide == self._wide:
-            return
-        self._wide = wide
-        self._split.setStretch(0, 2 if wide else 1)
-        self._split.setStretch(1, 3 if wide else 1)
-        if wide:
-            self._arrange_wide()
-        else:
-            self._arrange_narrow()
-        if self._last_finished_args is not None:
-            self._render_finished(*self._last_finished_args)
+        self._last_viewport = (viewport_width, viewport_height)
+        wide = viewport_width >= _WIDE_BREAKPOINT_PX
+        side_controls = viewport_width > viewport_height
+        if wide != self._wide:
+            self._wide = wide
+            if wide:
+                self._arrange_wide()
+            else:
+                self._arrange_narrow()
+            if self._last_finished_args is not None:
+                self._render_finished(*self._last_finished_args)
+        if side_controls != self._side_controls:
+            self._side_controls = side_controls
+            self._arrange_hero(side_controls)
+        self._sync_now_divider_visibility()
+        self._apply_proportional_sizes(
+            viewport_width, viewport_height, wide, side_controls
+        )
+
+    def showEvent(self, event: Any) -> None:
+        win = self.window()
+        w = win.width() if win is not None and win.width() > 0 else self.width()
+        h = win.height() if win is not None and win.height() > 0 else self.height()
+        if w > 0 and h > 0:
+            self.apply_responsive_layout(w, h)
+        super().showEvent(event)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if (
-            watched is self.clock_column
-            and event.type() in (QEvent.Type.Resize, QEvent.Type.LayoutRequest)
-        ) or (watched is self.scroll and event.type() == QEvent.Type.Resize):
-            self._sync_clock_height()
+            watched is self.scroll.viewport()
+            and event.type() == QEvent.Type.Resize
+            and self._last_viewport[0] > 0
+        ):
+            w, h = self._last_viewport
+            self._apply_proportional_sizes(
+                w, h, w >= _WIDE_BREAKPOINT_PX, w > h
+            )
         return super().eventFilter(watched, event)
 
-    def _sync_clock_height(self) -> None:
-        width = self.clock_column.contentsRect().width()
-        if width <= 0:
-            return
-        if self.day_column.isHidden():
-            self._clock_sync_key = None
-            self._clock_seen_widths.clear()
-            self._set_clock_vertical_policy(QSizePolicy.Policy.Ignored)
-            if self.clock.minimumHeight() != 0:
-                self.clock.setMinimumHeight(0)
-            if self.clock.maximumHeight() != width:
-                self.clock.setMaximumHeight(width)
-            return
-        self._set_clock_vertical_policy(QSizePolicy.Policy.Expanding)
-        day_hint = self.day_column.sizeHint()
-        key = (
-            self.scroll.width(),
-            self.scroll.height(),
-            self._wide,
-            day_hint.width(),
-            day_hint.height(),
-            self.finished_container.sizeHint().height(),
+    def _arrange_hero(self, side_controls: bool) -> None:
+        self._hero_layout.setDirection(
+            QBoxLayout.Direction.LeftToRight
+            if side_controls
+            else QBoxLayout.Direction.TopToBottom
         )
-        if key != self._clock_sync_key:
-            self._clock_sync_key = key
-            self._clock_seen_widths.clear()
-        if width in self._clock_seen_widths and width > self.clock.minimumHeight():
-            # Scrollbar hide/show oscillated between two widths; keep the shorter
-            # height that fits without the scrollbar so layout converges.
+        self._action_row.setDirection(
+            QBoxLayout.Direction.TopToBottom
+            if side_controls
+            else QBoxLayout.Direction.LeftToRight
+        )
+        self._hero_layout.setAlignment(
+            self.clock,
+            Qt.AlignmentFlag.AlignCenter
+            if side_controls
+            else Qt.AlignmentFlag.AlignHCenter,
+        )
+        self._hero_layout.setAlignment(
+            self.controls_panel,
+            Qt.AlignmentFlag.AlignVCenter
+            if side_controls
+            else Qt.AlignmentFlag.AlignHCenter,
+        )
+
+    def _available_hero_width(self, viewport_width: int, wide: bool) -> int:
+        scroll_w = self.scroll.viewport().width()
+        usable_w = min(viewport_width, scroll_w) if scroll_w > 0 else viewport_width
+        margins = self._body_layout.contentsMargins()
+        body_w = max(1, usable_w - margins.left() - margins.right())
+        if wide and not self.day_column.isHidden():
+            return max(1, (body_w - self._split.spacing()) // 2)
+        return body_w
+
+    def _control_buttons(self) -> tuple[WrappingPushButton, ...]:
+        return (
+            self.primary_button,
+            self.finish_button,
+            self.cancel_button,
+            self.skip_button,
+            self.stop_sound_button,
+            self.type_to_start_button,
+        )
+
+    def _place_portrait_controls(self, hero_width: int) -> None:
+        visible = [b for b in self._control_buttons() if not b.isHidden()]
+        total_w = sum(b.one_line_size_hint().width() for b in visible)
+        total_w += self._action_row.spacing() * max(0, len(visible) - 1)
+        split_typed = total_w > hero_width and not self.type_to_start_button.isHidden()
+        self._action_row.removeWidget(self.type_to_start_button)
+        self._controls_layout.removeWidget(self.type_to_start_button)
+        if split_typed:
+            self._controls_layout.addWidget(
+                self.type_to_start_button, 0, Qt.AlignmentFlag.AlignHCenter
+            )
+        else:
+            self._action_row.addWidget(self.type_to_start_button)
+
+    def _fit_control_buttons(self, hero_width: int, side_controls: bool) -> int:
+        buttons = self._control_buttons()
+        if self.controls_panel.isHidden():
+            for btn in buttons:
+                btn.set_width_budget(None)
+            return 0
+        if side_controls:
+            self._controls_layout.removeWidget(self.type_to_start_button)
+            if self._action_row.indexOf(self.type_to_start_button) < 0:
+                self._action_row.addWidget(self.type_to_start_button)
+            natural_w = max(
+                (b.one_line_size_hint().width() for b in buttons if not b.isHidden()),
+                default=0,
+            )
+            max_w = max(1, round(hero_width * 0.42))
+            budget = max_w if natural_w > max_w else None
+            for btn in buttons:
+                btn.set_width_budget(budget)
+            return min(natural_w, max_w)
+        self._place_portrait_controls(hero_width)
+        row_btns = [
+            b for b in buttons if not b.isHidden() and self._action_row.indexOf(b) >= 0
+        ]
+        per_btn = max(
+            1,
+            (hero_width - self._action_row.spacing() * max(0, len(row_btns) - 1))
+            // max(1, len(row_btns)),
+        )
+        for btn in buttons:
+            if btn in row_btns:
+                btn.set_width_budget(
+                    per_btn if btn.one_line_size_hint().width() > per_btn else None
+                )
+            else:
+                cap = max(1, round(hero_width * 0.92))
+                btn.set_width_budget(
+                    cap if btn.one_line_size_hint().width() > cap else None
+                )
+        return hero_width
+
+    def _dial_height_cap(
+        self, viewport_height: int, side_controls: bool
+    ) -> int:
+        if not self.day_column.isHidden():
+            return round(viewport_height * (0.78 if side_controls else 0.64))
+        scroll_h = self.scroll.viewport().height()
+        usable_h = min(viewport_height, scroll_h) if scroll_h > 0 else viewport_height
+        margins = self._body_layout.contentsMargins()
+        cap = usable_h - margins.top() - margins.bottom() - 8
+        if not side_controls and not self.controls_panel.isHidden():
+            cap -= self.controls_panel.sizeHint().height() + self._hero_layout.spacing()
+        return max(1, cap)
+
+    def _apply_proportional_sizes(
+        self,
+        viewport_width: int,
+        viewport_height: int,
+        wide: bool,
+        side_controls: bool,
+    ) -> None:
+        hero_width = self._available_hero_width(viewport_width, wide)
+        controls_w = self._fit_control_buttons(hero_width, side_controls)
+        if self.clock.compact_readout:
             return
-        self._clock_seen_widths.add(width)
-        if self.clock.minimumHeight() != width or self.clock.maximumHeight() != width:
-            self.clock.setFixedHeight(width)
-
-    def _set_clock_vertical_policy(self, vertical: QSizePolicy.Policy) -> None:
-        policy = self.clock.sizePolicy()
-        if policy.verticalPolicy() != vertical:
-            policy.setVerticalPolicy(vertical)
-            self.clock.setSizePolicy(policy)
-
-    def _size_strip(self, viewport_height: int, wide: bool) -> None:
-        strip_ratio = 0.13 if wide else 0.064
-        strip_h = max(44, min(120, round(viewport_height * strip_ratio)))
-        self.strip_button.setMaximumHeight(strip_h)
-        self.strip_button.setMinimumHeight(strip_h)
+        min_side = min(
+            ClockWidget.round_minimum().width(),
+            ClockWidget.round_minimum().height(),
+        )
+        height_cap = self._dial_height_cap(viewport_height, side_controls)
+        if side_controls:
+            gap = self._hero_layout.spacing() if controls_w > 0 else 0
+            available_w = max(min_side, hero_width - controls_w - gap)
+            dial_side = max(min_side, min(available_w, height_cap))
+        else:
+            dial_side = max(min_side, min(hero_width, height_cap))
+        max_size = QSize(dial_side, dial_side)
+        min_size = max_size if self.isVisible() else QSize(0, 0)
+        if self.clock.minimumSize() != min_size or self.clock.maximumSize() != max_size:
+            self.clock.setMinimumSize(min_size)
+            self.clock.setMaximumSize(max_size)
+            self._hero_layout.invalidate()
+            self._hero_layout.activate()
 
     def _arrange_wide(self) -> None:
         self._split.setDirection(QBoxLayout.Direction.LeftToRight)
@@ -446,16 +553,16 @@ class TodayScreen(QWidget):
         day_layout = self.day_column.layout()
         assert isinstance(day_layout, QVBoxLayout)
         day_layout.insertWidget(0, self.finished_container)
-        self.now_divider.show()
+        self._sync_now_divider_visibility()
 
     def _arrange_narrow(self) -> None:
         self._split.setDirection(QBoxLayout.Direction.TopToBottom)
         day_layout = self.day_column.layout()
         assert isinstance(day_layout, QVBoxLayout)
         day_layout.removeWidget(self.finished_container)
-        # Narrow order: strip -> finished -> dial + controls -> typed start -> Today -> Later -> Done
-        self._body_layout.insertWidget(1, self.finished_container)
-        self.now_divider.hide()
+        # Narrow order: finished -> dial + controls -> typed start -> Today -> Later -> Done
+        self._body_layout.insertWidget(0, self.finished_container)
+        self._sync_now_divider_visibility()
 
     def render_clock(
         self,
@@ -535,6 +642,7 @@ class TodayScreen(QWidget):
         self.skip_button.setText(skip_label(self.strings, skip_destination))
         self.skip_button.setEnabled(mutations_enabled and skip_destination in PHASES)
         self.stop_sound_button.setVisible(sound_active)
+        self.type_to_start_button.setEnabled(mutations_enabled)
 
     def render_day(
         self,

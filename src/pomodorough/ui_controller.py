@@ -33,7 +33,7 @@ from .controller_outcomes import (
     Synchronize,
     TaskChange,
 )
-from .core import TERMINAL_STATUSES
+from .core import TERMINAL_STATUSES, parse_timestamp_ms
 from .network import CloudService
 from .replication_controller import (
     ReplicationContext,
@@ -826,10 +826,44 @@ class ApplicationController:
         timer_id = self.timer.get("id")
         if not timer_id:
             return
-        if kind == "bootstrap" or (
-            previous_timer is None or previous_timer.get("id") != timer_id
+        if kind == "bootstrap":
+            self._notified_timer_id = timer_id
+            return
+        if previous_timer is not None and previous_timer.get("id") == timer_id:
+            return
+        completed_ms = self._completed_timer_timestamp_ms(self.timer)
+        session_started_ms = getattr(self, "_session_started_ms", 0)
+        now_ms = getattr(self, "_projection_now_ms", 0) or int(time.time() * 1000)
+        if (
+            completed_ms is None
+            or completed_ms < session_started_ms
+            or (now_ms - completed_ms) > 60_000
         ):
             self._notified_timer_id = timer_id
+
+    def _completed_timer_timestamp_ms(self, timer: dict[str, Any]) -> int | None:
+        timer_id = timer.get("id")
+        last_intent = timer.get("lastIntent")
+        candidates: list[Any] = [
+            timer.get("completedAt"),
+            timer.get("endedAt"),
+            last_intent.get("occurredAt") if isinstance(last_intent, dict) else None,
+        ]
+        for item in getattr(self, "history", ()):
+            if isinstance(item, dict) and item.get("timerId") == timer_id:
+                candidates.extend((item.get("completedAt"), item.get("endedAt")))
+                break
+        for raw in candidates:
+            ms = parse_timestamp_ms(raw if isinstance(raw, str) else None)
+            if ms is not None:
+                return ms
+        anchor_ms = parse_timestamp_ms(
+            timer.get("anchorAt") if isinstance(timer.get("anchorAt"), str) else None
+        )
+        planned = timer.get("plannedDurationMs")
+        if anchor_ms is not None and isinstance(planned, int):
+            return anchor_ms + max(0, planned - int(timer.get("elapsedBeforeAnchorMs", 0)))
+        return None
 
     def _install_projected_tasks(self, projection: ProjectionApplyV2) -> None:
         self.tasks = projection.tasks

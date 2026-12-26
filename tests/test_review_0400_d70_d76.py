@@ -170,6 +170,7 @@ class D71SpaceShortcutTests(unittest.TestCase):
         self.window.primary_button.setFocus()
         QApplication.processEvents()
         self.assertTrue(self.window._focused_widget_consumes_space())
+        self.window.today_screen.type_to_start_button.click()
         self.window.typed_start_field.input.setFocus()
         QApplication.processEvents()
         self.assertTrue(self.window._focused_widget_consumes_space())
@@ -178,6 +179,7 @@ class D71SpaceShortcutTests(unittest.TestCase):
         self.assertTrue(self.window._focused_widget_consumes_space())
 
     def test_space_shortcut_skips_when_consumed(self) -> None:
+        self.window.today_screen.type_to_start_button.click()
         self.window.typed_start_field.input.setFocus()
         QApplication.processEvents()
         with patch.object(self.window, "_primary_action") as primary:
@@ -200,6 +202,7 @@ class D71SpaceShortcutTests(unittest.TestCase):
             primary.assert_called_once()
 
     def test_space_keyclick_respects_focus(self) -> None:
+        self.window.today_screen.type_to_start_button.click()
         self.window.typed_start_field.input.setFocus()
         QApplication.processEvents()
         with patch.object(self.window, "_primary_action") as primary:
@@ -248,6 +251,7 @@ class D75CtrlDigitTests(unittest.TestCase):
         self.temporary.cleanup()
 
     def test_text_input_detection(self) -> None:
+        self.window.today_screen.type_to_start_button.click()
         self.window.typed_start_field.input.setFocus()
         QApplication.processEvents()
         self.assertTrue(self.window._focused_widget_is_text_input())
@@ -259,6 +263,7 @@ class D75CtrlDigitTests(unittest.TestCase):
         self.assertFalse(self.window._focused_widget_is_text_input())
 
     def test_ctrl_digit_skipped_in_text_input(self) -> None:
+        self.window.today_screen.type_to_start_button.click()
         self.window.typed_start_field.input.setFocus()
         QApplication.processEvents()
         emitted: list[int] = []
@@ -279,6 +284,7 @@ class D75CtrlDigitTests(unittest.TestCase):
             self.window.navigation.screen_requested.disconnect(emitted.append)
 
     def test_ctrl_digit_keyclick_in_input_skips_nav(self) -> None:
+        self.window.today_screen.type_to_start_button.click()
         self.window.typed_start_field.input.setFocus()
         QApplication.processEvents()
         emitted: list[int] = []

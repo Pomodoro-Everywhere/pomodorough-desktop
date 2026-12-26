@@ -8,12 +8,14 @@ from typing import Any
 from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import (
+    QApplication,
     QDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QPushButton,
     QVBoxLayout,
     QWidget,
 )
@@ -26,22 +28,35 @@ class TypedStartField(QWidget):
     """Single-line typed start input with live Core preview and match picks."""
 
     submitted = Signal(str)
+    cancelled = Signal()
 
     def __init__(
         self,
         strings: Strings,
         parse_callback: Callable[[str], tuple[StartParseResult | None, str, dict[str, str]]],
         parent: QWidget | None = None,
+        *,
+        show_close_button: bool = False,
     ) -> None:
         super().__init__(parent)
         self.strings = strings
         self._parse = parse_callback
         self._last_result: StartParseResult | None = None
+        self.close_button: QPushButton | None = None
         self.setObjectName("typedStartField")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(4)
+        outer.addLayout(self._build_bar(strings, show_close_button))
+        self.matches_list = QListWidget()
+        self.matches_list.setObjectName("typedStartMatches")
+        self.matches_list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.matches_list.itemClicked.connect(self._choose_match)
+        self.matches_list.hide()
+        outer.addWidget(self.matches_list)
+
+    def _build_bar(self, strings: Strings, show_close_button: bool) -> QHBoxLayout:
         bar = QHBoxLayout()
         bar.setContentsMargins(12, 6, 12, 6)
         bar.setSpacing(8)
@@ -59,13 +74,15 @@ class TypedStartField(QWidget):
         self.preview.hide()
         bar.addWidget(self.input, 1)
         bar.addWidget(self.preview)
-        outer.addLayout(bar)
-        self.matches_list = QListWidget()
-        self.matches_list.setObjectName("typedStartMatches")
-        self.matches_list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.matches_list.itemClicked.connect(self._choose_match)
-        self.matches_list.hide()
-        outer.addWidget(self.matches_list)
+        if show_close_button:
+            self.close_button = QPushButton("×")
+            self.close_button.setObjectName("typedStartClose")
+            label = strings.text("dialog.cancel")
+            self.close_button.setAccessibleName(label)
+            self.close_button.setToolTip(label)
+            self.close_button.clicked.connect(self.cancelled.emit)
+            bar.addWidget(self.close_button)
+        return bar
 
     @property
     def last_result(self) -> StartParseResult | None:
@@ -149,9 +166,15 @@ class TypedStartField(QWidget):
         return super().eventFilter(watched, event)
 
     def _handle_navigation_key(self, event: QKeyEvent) -> bool:
+        key = event.key()
+        if key == Qt.Key.Key_Escape:
+            if self.matches_list.isVisible():
+                self.matches_list.hide()
+            else:
+                self.cancelled.emit()
+            return True
         if not self.matches_list.isVisible() or self.matches_list.count() == 0:
             return False
-        key = event.key()
         if key == Qt.Key.Key_Down:
             row = (self.matches_list.currentRow() + 1) % self.matches_list.count()
             self.matches_list.setCurrentRow(row)
@@ -159,9 +182,6 @@ class TypedStartField(QWidget):
         if key == Qt.Key.Key_Up:
             row = (self.matches_list.currentRow() - 1) % self.matches_list.count()
             self.matches_list.setCurrentRow(row)
-            return True
-        if key == Qt.Key.Key_Escape:
-            self.matches_list.hide()
             return True
         return False
 
@@ -182,6 +202,7 @@ class TypedStartDialog(QDialog):
         layout = QVBoxLayout(self)
         self.field = TypedStartField(strings, parse_callback, self)
         self.field.submitted.connect(self._on_submit)
+        self.field.cancelled.connect(self.reject)
         layout.addWidget(self.field)
         self._update_minimum_width()
 
@@ -190,7 +211,19 @@ class TypedStartDialog(QDialog):
         placeholder_w = self.field.input.fontMetrics().horizontalAdvance(
             self.field.input.placeholderText()
         )
-        self.setMinimumWidth(max(char_w * 52, placeholder_w + char_w * 14))
+        preferred = max(char_w * 52, placeholder_w + char_w * 14)
+        screen = self.screen()
+        if screen is None and self.parentWidget() is not None:
+            screen = self.parentWidget().screen()
+        if screen is None:
+            screen = QApplication.primaryScreen()
+        avail_w = screen.availableGeometry().width() if screen is not None else 0
+        if avail_w > 0:
+            max_w = max(char_w * 20, avail_w - char_w * 4)
+            target = min(preferred, max_w)
+        else:
+            target = preferred
+        self.setMinimumWidth(target)
 
     def open_prompt(self) -> None:
         self.field.clear_input()

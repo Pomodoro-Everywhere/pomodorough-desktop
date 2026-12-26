@@ -99,8 +99,76 @@ class TodayScreenTests(unittest.TestCase):
                 for _ in range(6):
                     app.processEvents()
                 screen = window.today_screen
-                for control in (screen.primary_button, window.typed_start_field):
+                for control in (screen.primary_button, screen.type_to_start_button):
                     self.assertFalse(control.visibleRegion().isEmpty())
+
+    def test_buttons_beside_dial_in_landscape_and_below_in_portrait(
+        self,
+    ) -> None:
+        app = _app()
+        with tempfile.TemporaryDirectory() as tmp:
+            with _window(Path(tmp)) as window:
+                window.show()
+                screen = window.today_screen
+                # Landscape (width > height): buttons stack vertically beside dial.
+                for width, height in ((800, 480), (1080, 760)):
+                    window.resize(width, height)
+                    for _ in range(4):
+                        app.processEvents()
+                    clock_pos = screen.clock.mapTo(window, QPoint(0, 0))
+                    controls_pos = screen.controls_panel.mapTo(window, QPoint(0, 0))
+                    self.assertGreaterEqual(
+                        controls_pos.x(),
+                        clock_pos.x() + screen.clock.width(),
+                        f"Controls should sit beside dial in landscape {width}x{height}",
+                    )
+                    p_y = screen.primary_button.mapTo(window, QPoint(0, 0)).y()
+                    s_y = screen.skip_button.mapTo(window, QPoint(0, 0)).y()
+                    t_y = screen.type_to_start_button.mapTo(window, QPoint(0, 0)).y()
+                    self.assertLess(p_y, s_y)
+                    self.assertLess(s_y, t_y)
+
+                # Portrait (width <= height, including 640x760 and 390x844): buttons below dial.
+                for width, height in ((640, 760), (390, 844)):
+                    window.resize(width, height)
+                    for _ in range(4):
+                        app.processEvents()
+                    clock_pos = screen.clock.mapTo(window, QPoint(0, 0))
+                    controls_pos = screen.controls_panel.mapTo(window, QPoint(0, 0))
+                    self.assertGreaterEqual(
+                        controls_pos.y(),
+                        clock_pos.y() + screen.clock.height(),
+                        f"Controls should sit below dial in portrait {width}x{height}",
+                    )
+                    if (width, height) == (640, 760):
+                        self.assertGreaterEqual(screen.clock.width(), 460)
+
+    def test_active_task_renders_inside_dial_with_no_below_dial_caption_or_strip(
+        self,
+    ) -> None:
+        app = _app()
+        with tempfile.TemporaryDirectory() as tmp:
+            with _window(Path(tmp)) as window:
+                task = _upsert(window.store, "Write quarterly report")
+                window._load_state()
+                window.resize(640, 760)
+                window.show()
+                window._render()
+                app.processEvents()
+
+                self.assertFalse(hasattr(window.today_screen, "clock_task"))
+                self.assertFalse(hasattr(window.today_screen, "strip_button"))
+                self.assertFalse(hasattr(window, "today_landscape_strip"))
+                self.assertEqual(window.clock.task_text, "")
+
+                window._start_board_task(task["id"])
+                app.processEvents()
+                self.assertEqual(window.clock.task_text, "Write quarterly report")
+                self.assertIn("Write quarterly report", window.clock.accessibleDescription())
+
+                window._issue("cancel")
+                app.processEvents()
+                self.assertEqual(window.clock.task_text, "")
 
     def test_row_rest_vs_focus_actions_and_keyboard_reorder(self) -> None:
         app = _app()

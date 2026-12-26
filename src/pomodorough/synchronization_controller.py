@@ -187,12 +187,20 @@ class SynchronizationController:
 
     def _observe_open_ended_capability(
         self, store: Any, response: dict[str, Any]
-    ) -> None:
+    ) -> Exception | None:
         supported = getattr(response, "supports_open_ended", None)
-        if isinstance(supported, bool) and hasattr(
+        if not isinstance(supported, bool) or not hasattr(
             store, "set_server_supports_open_ended"
         ):
+            return None
+        try:
             store.set_server_supports_open_ended(supported)
+        except (OSError, sqlite3.Error, SharedCoreError) as error:
+            capture_exception(error)
+            return error
+        except ValueError as error:
+            return error
+        return None
 
     def apply_sync(self, response: dict[str, Any]) -> ControllerOutcome[None]:
         context = self._context()
@@ -221,7 +229,9 @@ class SynchronizationController:
                 self.cloud_failure(describe_failure(context.strings, error).sentence)
             )
             return done(EmitFailure(error))
-        self._observe_open_ended_capability(context.store, response)
+        capability_error = self._observe_open_ended_capability(
+            context.store, response
+        )
         self._last_rejected_error = None
         self._ports.apply_outcome(
             done(
@@ -238,20 +248,29 @@ class SynchronizationController:
             self._deferred_remote_revision = None
         if self._ports.exchange_completions:
             self._ports.exchange_completions(response)
-        return self._final_sync_effects(context, notices)
+        return self._final_sync_effects(context, notices, capability_error)
 
     def _final_sync_effects(
-        self, context: SynchronizationContext, notices: list[str]
+        self,
+        context: SynchronizationContext,
+        notices: list[str],
+        capability_error: Exception | None = None,
     ) -> ControllerOutcome[None]:
         try:
             has_pending = context.store.has_sendable_sync_operations()
         except (OSError, sqlite3.Error, SharedCoreError) as error:
             # D50: bare read guarded; infra reports, fail-closed unsynced.
             capture_exception(error)
-            return self._sendable_fallback(context, notices, error)
+            return self._sendable_fallback(
+                context, notices, error, capability_error
+            )
         except (ValueError, KeyError) as error:
-            return self._sendable_fallback(context, notices, error)
+            return self._sendable_fallback(
+                context, notices, error, capability_error
+            )
         effects: list[Any] = [SetAccountState(not has_pending)]
+        if capability_error is not None:
+            effects.append(EmitFailure(capability_error))
         if has_pending:
             effects.append(Synchronize())
         if notices:
@@ -259,9 +278,15 @@ class SynchronizationController:
         return done(*effects)
 
     def _sendable_fallback(
-        self, context: SynchronizationContext, notices: list[str], error: Exception
+        self,
+        context: SynchronizationContext,
+        notices: list[str],
+        error: Exception,
+        capability_error: Exception | None = None,
     ) -> ControllerOutcome[None]:
         effects: list[Any] = [SetAccountState(False), EmitFailure(error)]
+        if capability_error is not None:
+            effects.append(EmitFailure(capability_error))
         if notices:
             effects.append(NoteRefusedChanges(tuple(notices)))
         return done(*effects)

@@ -382,6 +382,7 @@
   "sync.completion_retry": "⟦‼ Cøüld nøt sync tåsk prøgrëss. Rëtryïng åütømåtïcålly. ‼⟧",
   "sync.last_synced": "⟦‼ Låst syncëd åt {time} ‼⟧",
   "sync.local": "⟦‼ Såvëd øn thïs dëvïcë ‼⟧",
+  "sync.notice.finish_superseded_by_cancel": "⟦‼ Yøür øfflïnë fïnïsh wås süpërsëdëd by å rëmøtë cåncël. ‼⟧",
   "sync.saved": "⟦‼ Syncëd jüst nøw ‼⟧",
   "sync.saved_at": "⟦‼ Syncëd åt {time} ‼⟧",
   "sync.waiting.one": "⟦‼ Ønë chångë wåïtïng ‼⟧",

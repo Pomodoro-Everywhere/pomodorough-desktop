@@ -330,12 +330,12 @@ class MountainsScreenTests(unittest.TestCase):
             screen.close()
 
 
-class TodayStripIntegrationTests(unittest.TestCase):
+class MountainsNavigationIntegrationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_today_strip_renders_landscape_opens_mountains_and_follows_break_theme(
+    def test_today_has_no_mountains_strip_and_header_tab_opens_mountains_with_theme(
         self,
     ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -348,21 +348,23 @@ class TodayStripIntegrationTests(unittest.TestCase):
                 window.show()
                 self.app.processEvents()
 
-                self.assertIsNotNone(window.today_landscape_strip._landscape)
-                self.assertEqual(window.today_landscape_strip._theme, FOCUS)
+                # Mountains strip is no longer rendered on Today.
+                self.assertFalse(hasattr(window, "today_landscape_strip"))
+                self.assertFalse(hasattr(window.today_screen, "strip_button"))
+                self.assertEqual(window.mountains_screen.canvas._theme, FOCUS)
 
-                # Clicking the strip on Today opens Mountains.
-                window.today_screen.strip_button.click()
+                # Header navigation tab opens Mountains and renders its landscape.
+                window.navigation.buttons[1].click()
                 self.app.processEvents()
                 self.assertEqual(window.page_stack.currentIndex(), 1)
                 self.assertIs(window.page_stack.currentWidget(), window.mountains_screen)
+                self.assertIsNotNone(window.mountains_screen.canvas._landscape)
 
-                # Starting a short break shifts both landscapes to the break theme.
+                # Starting a short break shifts Mountains to the break theme.
                 window._show_screen(0, sync=False)
                 window._select_phase("short_break")
                 window._issue("start")
                 self.app.processEvents()
-                self.assertEqual(window.today_landscape_strip._theme, SHORT_BREAK)
                 self.assertEqual(window.mountains_screen.canvas._theme, SHORT_BREAK)
             finally:
                 window.quitting = True

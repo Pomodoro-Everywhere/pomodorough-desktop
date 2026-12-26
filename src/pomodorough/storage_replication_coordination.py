@@ -172,7 +172,7 @@ class ReplicationTransactionCoordinator:
                 self._dependencies.workspace.capture(),
             )
             return False
-        self._dependencies.records.insert_locked(room_id, publishable)
+        self._insert_records_in_batches_locked(room_id, publishable)
         self._clear_captured_queues(publishable)
         capture = self._dependencies.workspace.capture()
         projection = self._dependencies.projection.project_room(room_id)
@@ -183,6 +183,16 @@ class ReplicationTransactionCoordinator:
         self._dependencies.workspace.save_room(room_id, workspace)
         self._dependencies.workspace.restore(workspace)
         return True
+
+    def _insert_records_in_batches_locked(
+        self, room_id: str, records: list[dict[str, Any]]
+    ) -> None:
+        from .iroh_protocol import MAX_OPERATION_REFS
+
+        for offset in range(0, len(records), MAX_OPERATION_REFS):
+            self._dependencies.records.insert_locked(
+                room_id, records[offset : offset + MAX_OPERATION_REFS]
+            )
 
     def _publishable_records(
         self, records: list[dict[str, Any]], room_id: str

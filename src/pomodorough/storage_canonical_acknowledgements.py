@@ -383,6 +383,9 @@ class CanonicalAcknowledgementStorage:
         return notices
 
 
+SUPERSEDED_FINISH_NOTICE_KEY = "sync.notice.finish_superseded_by_cancel"
+
+
 def superseded_finish_notices(
     canonical: dict[str, Any],
     request: dict[str, Any],
@@ -413,8 +416,5 @@ def superseded_finish_notices(
             continue
         timer_id = str(command.get("timerId", ""))
         if ended_status.get(timer_id) in {"cancelled", "superseded"}:
-            notices.append(
-                ack.get("reason")
-                or "Your offline finish was superseded by a remote cancel."
-            )
+            notices.append(ack.get("reason") or SUPERSEDED_FINISH_NOTICE_KEY)
     return notices

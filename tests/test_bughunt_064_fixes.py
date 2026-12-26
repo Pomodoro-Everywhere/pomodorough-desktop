@@ -11,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
 from PySide6.QtGui import QColor, QIcon, QImage, QMouseEvent, QPainter
 from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
@@ -31,6 +31,9 @@ from pomodorough.network_session import TimedDocument
 from pomodorough.railway_palette import TICKET
 from pomodorough.shared_core import SharedCore
 from pomodorough.storage import Store, utc_timestamp
+from pomodorough.storage_canonical_acknowledgements import (
+    SUPERSEDED_FINISH_NOTICE_KEY,
+)
 from pomodorough.sync_attention import SyncAttention
 from pomodorough.ui import MainWindow
 from test_immutable_reconcile_v2 import MemorySecretStore
@@ -205,6 +208,44 @@ class IrohInteropAndTaskPlansTests(unittest.TestCase):
 
         asyncio.run(scenario())
 
+    def test_iroh_capture_batches_more_than_255_pending_task_plan_edits(self) -> None:
+        import uuid
+
+        room_id = self.store.create_iroh_room(bytes(range(32)))
+        now_ms = int(time.time() * 1000)
+        # Seed 270 pending task-plan edits (> MAX_OPERATION_REFS = 255) directly
+        # so capture_local_records_locked must split inserts across batches.
+        with self.store._immediate_transaction():
+            for idx in range(270):
+                task_id = task_from_title(f"Batch task {idx}")["id"]
+                edit_id = str(uuid.uuid4())
+                payload = (
+                    '{"editId":"'
+                    + edit_id
+                    + '","taskId":"'
+                    + task_id
+                    + '","day":"2026-12-26","rank":'
+                    + str(idx + 1)
+                    + ',"estimate":null,"updatedAtMs":'
+                    + str(now_ms + idx)
+                    + "}"
+                )
+                self.store.connection.execute(
+                    "INSERT INTO pending_task_plan_edits(task_id, payload) VALUES (?, ?)",
+                    (task_id, payload),
+                )
+        captured = self.store.capture_local_iroh_records()
+        self.assertTrue(captured)
+        remaining = self.store.connection.execute(
+            "SELECT COUNT(*) AS count FROM pending_task_plan_edits"
+        ).fetchone()["count"]
+        self.assertEqual(remaining, 0)
+        total_records = self.store.connection.execute(
+            "SELECT COUNT(*) AS count FROM iroh_records WHERE room_id = ? AND domain = 'taskPlan'",
+            (room_id,),
+        ).fetchone()["count"]
+        self.assertEqual(total_records, 270)
+
 
 class CloudSyncCapabilityAndBehaviorTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -286,8 +327,22 @@ class CloudSyncCapabilityAndBehaviorTests(unittest.TestCase):
             "selectedTaskAcknowledgements": [],
         }
         notices = self.store.apply_sync(response, request)
-        self.assertTrue(notices)
-        self.assertIn("cancel", notices[0].lower())
+        self.assertEqual(notices, [SUPERSEDED_FINISH_NOTICE_KEY])
+        _app()
+        for locale in ("en", "ar-XB"):
+            cloud = FakeCloud(authenticated=True)
+            with patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=False):
+                window = MainWindow(self.store, cloud, QIcon(), locale=locale)
+            try:
+                window.tick_timer.stop()
+                window.sync_timer.stop()
+                window._note_refused_changes((SUPERSEDED_FINISH_NOTICE_KEY, "Raw server detail"))
+                expected = Strings(locale).text(SUPERSEDED_FINISH_NOTICE_KEY)
+                self.assertIn(expected, window.sync_attention_banner.label.text())
+                self.assertIn("Raw server detail", window.sync_attention_banner.label.text())
+            finally:
+                window.quitting = True
+                window.close()
 
     def test_http_400_uses_deduplicated_banner_not_modal_messagebox(self) -> None:
         _app()
@@ -373,6 +428,102 @@ class CloudSyncCapabilityAndBehaviorTests(unittest.TestCase):
             notify.assert_not_called()
             cloud.exchange_completions.assert_called_once()
             cloud.exchange_task_plans.assert_called_once()
+        finally:
+            window.quitting = True
+            window.close()
+
+    def test_bootstrap_capability_persistence_error_does_not_abort_resolution(self) -> None:
+        import sqlite3
+
+        _app()
+        cloud = FakeCloud(authenticated=True)
+        cloud.exchange_completions = MagicMock()
+        cloud.exchange_task_plans = MagicMock()
+        with patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=False):
+            window = MainWindow(self.store, cloud, QIcon())
+        try:
+            window.tick_timer.stop()
+            window.sync_timer.stop()
+            user = {"id": "user-1", "email": "u@example.com"}
+            self.store.prepare_resolution(user, 0, "keep_remote")
+            window._begin_history_resolution(user, "resolve", paused=False)
+            now_ms = int(time.time() * 1000)
+            durations = self.store.load()["settings"]["durationsMs"]
+            response = TimedDocument(
+                {
+                    "revision": 4,
+                    "accountIncarnation": "b" * 64,
+                    "serverTime": utc_timestamp(now_ms),
+                    "serverHlcWallMs": now_ms,
+                    "serverHlcCounter": 1,
+                    "canonicalTimer": None,
+                    "history": [],
+                    "tasks": [],
+                    "durationsMs": durations,
+                    "autoStartBreaks": False,
+                    "selectedTaskId": None,
+                    "acknowledgements": [],
+                    "taskAcknowledgements": [],
+                    "durationAcknowledgements": [],
+                    "autoStartAcknowledgements": [],
+                    "selectedTaskAcknowledgements": [],
+                },
+                {},
+            )
+            response.supports_open_ended = True
+            response.supports_completions = True
+            response.supports_task_plans = True
+            with (
+                patch.object(
+                    self.store,
+                    "set_server_supports_open_ended",
+                    side_effect=sqlite3.OperationalError("disk locked"),
+                ),
+                patch.object(window, "_show_failure") as show_failure,
+            ):
+                window._apply_resolution(response)
+            self.assertFalse(window._history_resolution_active)
+            show_failure.assert_called_once()
+            cloud.exchange_completions.assert_called_once()
+            cloud.exchange_task_plans.assert_called_once()
+        finally:
+            window.quitting = True
+            window.close()
+
+    def test_remote_sync_suppresses_historical_but_alerts_fresh_completion(self) -> None:
+        _app()
+        cloud = FakeCloud(authenticated=True)
+        with patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=False):
+            window = MainWindow(self.store, cloud, QIcon())
+        try:
+            window.tick_timer.stop()
+            window.sync_timer.stop()
+            now_ms = int(time.time() * 1000)
+            window._session_started_ms = now_ms - 30_000
+            window._projection_now_ms = now_ms
+            window._historical_sync_kind = "remote"
+
+            # Historical completion before session start -> suppressed.
+            window.timer = {
+                "id": "old-remote-timer",
+                "phase": "focus",
+                "status": "completed",
+                "endedAt": utc_timestamp(now_ms - 3_600_000),
+            }
+            window._notified_timer_id = None
+            window._suppress_historical_completion_alert(None)
+            self.assertEqual(window._notified_timer_id, "old-remote-timer")
+
+            # Fresh remote completion during current session -> NOT suppressed.
+            window.timer = {
+                "id": "fresh-remote-timer",
+                "phase": "focus",
+                "status": "completed",
+                "endedAt": utc_timestamp(now_ms - 5_000),
+            }
+            window._notified_timer_id = None
+            window._suppress_historical_completion_alert(None)
+            self.assertIsNone(window._notified_timer_id)
         finally:
             window.quitting = True
             window.close()
@@ -473,6 +624,10 @@ class DesktopUiAndPolishTests(unittest.TestCase):
                 window.typed_start_dialog.minimumWidth(),
                 window.typed_start_dialog.fontMetrics().averageCharWidth() * 52,
             )
+            tiny_screen = SimpleNamespace(availableGeometry=lambda: QRect(0, 0, 320, 480))
+            with patch.object(window.typed_start_dialog, "screen", return_value=tiny_screen):
+                window.typed_start_dialog._update_minimum_width()
+                self.assertLess(window.typed_start_dialog.minimumWidth(), 320)
             window.typed_start_dialog.close()
             self.assertTrue(window.settings_button.icon().isNull())
             window.settings_button.setChecked(True)
@@ -495,11 +650,25 @@ class DesktopUiAndPolishTests(unittest.TestCase):
             self.assertFalse(window.today_screen.finished_container.isVisibleTo(window))
             self.assertTrue(window.today_screen.remote_summary.isVisibleTo(window))
             self.assertIn("Focus", window.today_screen.remote_summary.text())
-            self.assertEqual(window.today_screen.clock_task.text(), "Focus on report")
+            self.assertEqual(window.today_screen.remote_task.text(), "Focus on report")
 
             window.role_back_button.click()
             QApplication.processEvents()
             self.assertEqual(window.settings_screen.role_choice.currentData(), "full")
+
+            # Returning from dial/remote in wide mode restores now_divider even
+            # when wide layout doesn't change; narrow keeps now_divider hidden.
+            window.today_screen.apply_responsive_layout(1100, 720)
+            self.assertTrue(window.today_screen.now_divider.isVisibleTo(window))
+            window.today_screen.set_device_role("dial")
+            self.assertFalse(window.today_screen.now_divider.isVisibleTo(window))
+            window.today_screen.set_device_role("full")
+            self.assertTrue(window.today_screen.now_divider.isVisibleTo(window))
+            window.today_screen.apply_responsive_layout(700, 720)
+            self.assertFalse(window.today_screen.now_divider.isVisibleTo(window))
+            window.today_screen.set_device_role("remote")
+            window.today_screen.set_device_role("full")
+            self.assertFalse(window.today_screen.now_divider.isVisibleTo(window))
 
             window.desktop_settings.set_role("dial")
             QApplication.processEvents()
@@ -515,6 +684,19 @@ class DesktopUiAndPolishTests(unittest.TestCase):
             )
             window.eventFilter(window.today_screen, move)
             self.assertTrue(window.role_back_button.isVisibleTo(window))
+
+    def test_open_route_sync_keeps_sync_section_focused_without_scrolling_to_top(self) -> None:
+        _app()
+        with _window(Path(self._tmp())) as window:
+            window.resize(760, 420)
+            window.show()
+            window._open_route("sync")
+            QApplication.processEvents()
+            self.assertEqual(window.page_stack.currentIndex(), 2)
+            self.assertTrue(window.replication_mode_combo.hasFocus())
+            bar = window.settings_screen.verticalScrollBar()
+            if bar.maximum() > 0:
+                self.assertGreater(bar.value(), 0)
 
     def _tmp(self) -> str:
         import tempfile
