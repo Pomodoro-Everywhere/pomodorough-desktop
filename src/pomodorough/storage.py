@@ -2714,6 +2714,7 @@ class Store:
         self, command: dict[str, Any], timer: dict[str, Any] | None
     ) -> None:
         if command["type"] == "start" and self.replication_mode != "iroh":
+            self._set_meta("automaticPhaseAdvance", None)
             self._set_meta(
                 "centralizedTimerOwnership",
                 {
@@ -2738,6 +2739,12 @@ class Store:
             raise ValueError("SharedCore omitted completed timer phase advance.")
         settings["selectedPhase"] = advanced_phase
         self._set_meta("settings", settings)
+        if self.replication_mode != "iroh":
+            self._set_meta("automaticPhaseAdvance", {
+                "timer_id": command["timerId"], "source_phase": command["phase"],
+                "advanced_phase": advanced_phase,
+                "selected_phase_version": int(self.get_meta("selectedPhaseVersion", 0)),
+            })
         self.connection.execute(
             "INSERT INTO pending_phase_advances("
             "finish_command_id, timer_id, source_phase, advanced_phase, "

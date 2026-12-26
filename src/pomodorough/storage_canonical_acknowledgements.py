@@ -192,6 +192,7 @@ class CanonicalAcknowledgementStorage:
         }
         discarded_command_ids = discarded_command_ids or set()
         canonical_timer = canonical["canonicalTimer"]
+        self._reconcile_cancelled_advance(canonical)
         rows = self._dependencies.connection.execute(
             "SELECT finish_command_id, timer_id, source_phase, advanced_phase, "
             "selected_phase_version FROM pending_phase_advances"
@@ -237,7 +238,25 @@ class CanonicalAcknowledgementStorage:
             and canonical_timer["lastIntent"].get("commandId") == finish_id
         )
 
-    def _restore_selected_phase(self, row: sqlite3.Row) -> None:
+    def _reconcile_cancelled_advance(self, canonical: dict[str, Any]) -> None:
+        # The server can replace a completed row after the finish was acknowledged.
+        advance = self._dependencies.get_meta("automaticPhaseAdvance", None)
+        if not advance:
+            return
+        timer = canonical["canonicalTimer"]
+        if timer and timer["id"] != advance["timer_id"]:
+            self._dependencies._set_meta("automaticPhaseAdvance", None)
+            return
+        if any(
+            item.get("timerId") == advance["timer_id"]
+            and item.get("phase") == advance["source_phase"]
+            and item.get("status") == "cancelled"
+            for item in canonical["history"]
+        ):
+            self._restore_selected_phase(advance)
+            self._dependencies._set_meta("automaticPhaseAdvance", None)
+
+    def _restore_selected_phase(self, row: sqlite3.Row | dict[str, Any]) -> None:
         settings = self._dependencies._normalize_settings(self._dependencies.get_meta("settings", {}))
         if settings["selectedPhase"] == row["advanced_phase"] and int(
             self._dependencies.get_meta("selectedPhaseVersion", 0)
