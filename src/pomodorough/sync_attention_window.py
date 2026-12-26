@@ -5,9 +5,12 @@ from typing import Any
 
 from PySide6.QtCore import QDateTime, QLocale
 
+from .storage_canonical_acknowledgements import SUPERSEDED_FINISH_NOTICE_KEY
 from .sync_attention import SyncAttention, SyncSignals, choose_attention
 from .sync_attention_banner import SyncAttentionBanner
 from .sync_queue_clock import SyncQueueClock
+
+_LOCAL_REFUSED_CHANGE_KEYS = frozenset({SUPERSEDED_FINISH_NOTICE_KEY})
 
 
 class SyncAttentionWindowMixin:
@@ -70,7 +73,7 @@ class SyncAttentionWindowMixin:
             return
         attention = choose_attention(self._sync_signals())
         detail = "; ".join(
-            self.strings.text(reason) if reason in self.strings.messages else reason
+            self.strings.text(reason) if reason in _LOCAL_REFUSED_CHANGE_KEYS else reason
             for reason in self._refused_change_reasons
         )
         self.sync_attention_banner.present(attention, detail=detail)

@@ -336,10 +336,13 @@ class CloudSyncCapabilityAndBehaviorTests(unittest.TestCase):
             try:
                 window.tick_timer.stop()
                 window.sync_timer.stop()
-                window._note_refused_changes((SUPERSEDED_FINISH_NOTICE_KEY, "Raw server detail"))
+                window._note_refused_changes(
+                    (SUPERSEDED_FINISH_NOTICE_KEY, "Raw server detail", "sync.saved_at")
+                )
                 expected = Strings(locale).text(SUPERSEDED_FINISH_NOTICE_KEY)
                 self.assertIn(expected, window.sync_attention_banner.label.text())
                 self.assertIn("Raw server detail", window.sync_attention_banner.label.text())
+                self.assertIn("sync.saved_at", window.sync_attention_banner.label.text())
             finally:
                 window.quitting = True
                 window.close()
@@ -628,6 +631,12 @@ class DesktopUiAndPolishTests(unittest.TestCase):
             with patch.object(window.typed_start_dialog, "screen", return_value=tiny_screen):
                 window.typed_start_dialog._update_minimum_width()
                 self.assertLess(window.typed_start_dialog.minimumWidth(), 320)
+                large_font = SimpleNamespace(averageCharWidth=lambda: 20)
+                with patch.object(
+                    window.typed_start_dialog, "fontMetrics", return_value=large_font
+                ):
+                    window.typed_start_dialog._update_minimum_width()
+                    self.assertLessEqual(window.typed_start_dialog.minimumWidth(), 320)
             window.typed_start_dialog.close()
             self.assertTrue(window.settings_button.icon().isNull())
             window.settings_button.setChecked(True)

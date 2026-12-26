@@ -219,7 +219,7 @@ class TypedStartDialog(QDialog):
             screen = QApplication.primaryScreen()
         avail_w = screen.availableGeometry().width() if screen is not None else 0
         if avail_w > 0:
-            max_w = max(char_w * 20, avail_w - char_w * 4)
+            max_w = min(avail_w, max(char_w * 20, avail_w - char_w * 4))
             target = min(preferred, max_w)
         else:
             target = preferred
