@@ -5,10 +5,12 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 
 from .controller_outcomes import EmitFailure
 from .core import ACTIVE_STATUSES, BREAK_PHASES, TERMINAL_STATUSES
+from .device_role import DEFAULT_ROLE
 from .sentry_monitoring import capture_exception
 from .shared_core import SharedCoreError, StartParseResult
 from .storage_model import _default_shared_core
@@ -25,10 +27,16 @@ class TypedStartWindowMixin:
 
     def _build_typed_start(self: Any) -> None:
         self.typed_start_field = TypedStartField(
-            self.strings, self._parse_typed_start, self.today_screen
+            self.strings,
+            self._parse_typed_start,
+            self.today_screen,
+            show_close_button=True,
         )
         self.typed_start_field.submitted.connect(self._submit_inline_typed_start)
+        self.typed_start_field.cancelled.connect(self._close_inline_typed_start)
+        self.typed_start_field.hide()
         self.today_screen.typed_start_slot.addWidget(self.typed_start_field)
+        self.today_screen.typed_start_requested.connect(self._open_inline_typed_start)
         self.typed_start_dialog = TypedStartDialog(
             self.strings, self._parse_typed_start, self._execute_typed_start, self
         )
@@ -36,11 +44,33 @@ class TypedStartWindowMixin:
         self._quick_start_shortcut.activated.connect(self._open_typed_start_dialog)
 
     def _open_typed_start_dialog(self: Any) -> None:
+        if (
+            self.page_stack.currentIndex() == 0
+            and getattr(self, "_device_role", DEFAULT_ROLE) == DEFAULT_ROLE
+        ):
+            self._open_inline_typed_start()
+            return
         self.typed_start_dialog.open_prompt()
+
+    def _open_inline_typed_start(self: Any) -> None:
+        if self._mutation_blocked():
+            return
+        self.typed_start_field.show()
+        self.typed_start_field.input.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        self.typed_start_field.input.selectAll()
+
+    def _close_inline_typed_start(self: Any) -> None:
+        self.typed_start_field.clear_input()
+        self.typed_start_field.hide()
+        if self.page_stack.currentIndex() == 0:
+            self.today_screen.type_to_start_button.setFocus(
+                Qt.FocusReason.OtherFocusReason
+            )
 
     def _submit_inline_typed_start(self: Any, text: str) -> None:
         if self._execute_typed_start(text):
             self.typed_start_field.clear_input()
+            self.typed_start_field.hide()
 
     def _typed_start_done_ids(self: Any) -> set[str]:
         completions = getattr(self, "completions", None)

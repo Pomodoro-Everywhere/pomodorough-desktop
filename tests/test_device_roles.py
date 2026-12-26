@@ -93,8 +93,9 @@ def test_a_clock_fills_the_screen_with_the_dial_and_the_task_name(
         assert screen.controls_panel.isHidden()
         assert window.role_back_button.isHidden()
         assert not screen.clock.isHidden()
-        assert not screen.clock_task.isHidden()
-        assert screen.clock_task.text() == "Write the report"
+        assert not hasattr(screen, "clock_task")
+        assert screen.clock.task_text == "Write the report"
+        assert "Write the report" in screen.clock.accessibleDescription()
         _choose(window, "full")
         assert not screen.controls_panel.isHidden()
 
@@ -126,7 +127,8 @@ def test_fullscreen_clock_fits_task_and_revealed_controls(app: QApplication, tmp
         QTest.mouseClick(screen.clock, Qt.MouseButton.LeftButton)
         for _ in range(6):
             app.processEvents()
-        for widget in (screen.clock, screen.clock_task, screen.primary_button):
+        assert screen.clock.task_text == "Write the report"
+        for widget in (screen.clock, screen.primary_button):
             assert widget.visibleRegion().boundingRect() == widget.rect()
 
 
@@ -142,7 +144,8 @@ def test_short_fullscreen_clock_fits_task_and_revealed_controls(
         window._show_clock_controls()
         for _ in range(6):
             app.processEvents()
-        for widget in (screen.clock, screen.clock_task, screen.primary_button):
+        assert screen.clock.task_text == "Write the report"
+        for widget in (screen.clock, screen.primary_button):
             assert widget.visibleRegion().boundingRect() == widget.rect()
         assert not screen.scroll.verticalScrollBar().isVisible()
 

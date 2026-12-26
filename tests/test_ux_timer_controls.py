@@ -314,6 +314,12 @@ def test_window_controls_panel_stays_bounded_and_visible(window, app, size) -> N
     for _ in range(6):
         app.processEvents()
     screen = view.today_screen
-    for control in (screen.primary_button, screen.skip_button, view.typed_start_field):
+    assert view.typed_start_field.isHidden()
+    for control in (screen.primary_button, screen.skip_button, screen.type_to_start_button):
         assert not control.visibleRegion().isEmpty()
+    screen.type_to_start_button.click()
+    for _ in range(4):
+        app.processEvents()
+    assert not view.typed_start_field.visibleRegion().isEmpty()
+    view._close_inline_typed_start()
     view.hide()

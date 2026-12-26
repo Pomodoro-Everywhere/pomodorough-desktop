@@ -64,6 +64,7 @@ class ReadoutState:
     status_text: str
     progress: float
     dots: int
+    task_text: str = ""
 
 
 def _sized(font: QFont, scale: float) -> QFont:
@@ -199,14 +200,17 @@ class ReadoutFace:
         return self._board_size_cache
 
     def _row_heights(self) -> list[float]:
-        """Phase, countdown board, status with dots, progress bar."""
+        """Phase, countdown board, status with dots, optional task, progress bar."""
         if self._row_heights_cache is None:
-            self._row_heights_cache = [
+            heights = [
                 self._phase_metrics.height(),
                 self._board_size().height(),
                 max(self._status_metrics.height(), self._line * _DOT_SIZE),
-                self._line * _BAR_HEIGHT,
             ]
+            if self._state.task_text:
+                heights.append(self._status_metrics.height())
+            heights.append(self._line * _BAR_HEIGHT)
+            self._row_heights_cache = heights
         return self._row_heights_cache
 
     def _paint_rows(self, painter: QPainter, content: QRectF, palette: QPalette) -> None:
@@ -215,7 +219,8 @@ class ReadoutFace:
         for height in self._row_heights():
             rows.append(QRectF(content.left(), top, content.width(), height))
             top += height + self._line * _ROW_GAP
-        phase, board, status, bar = rows
+        phase, board, status = rows[0], rows[1], rows[2]
+        bar = rows[-1]
         ink = palette.color(QPalette.ColorRole.WindowText)
         self._paint_label(
             painter, phase, self._phase_font, self._phase_metrics, self._state.phase_text, ink
@@ -231,7 +236,28 @@ class ReadoutFace:
             self._state.status_text,
             ink,
         )
+        if self._state.task_text and len(rows) > 4:
+            self._paint_elided_label(painter, rows[3], self._state.task_text, ink)
         self._paint_bar(painter, bar, palette)
+
+    def _paint_elided_label(
+        self, painter: QPainter, room: QRectF, text: str, ink: QColor
+    ) -> None:
+        elided = self._status_metrics.elidedText(
+            text, Qt.TextElideMode.ElideRight, max(0.0, room.width())
+        )
+        painter.setFont(self._status_font)
+        painter.setPen(ink)
+        leading = (
+            Qt.AlignmentFlag.AlignRight
+            if self._direction == Qt.LayoutDirection.RightToLeft
+            else Qt.AlignmentFlag.AlignLeft
+        )
+        painter.drawText(
+            room,
+            leading | Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextSingleLine,
+            elided,
+        )
 
     def _visual(self, row: QRectF, part: QRectF) -> QRectF:
         """part of row, mirrored in a right-to-left layout."""
