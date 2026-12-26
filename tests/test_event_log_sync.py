@@ -16,6 +16,21 @@ def _make_store(device_id: str, core: SharedCore) -> EventLogSyncStore:
     return EventLogSyncStore(conn, device_id, core.dispatch)
 
 
+def test_push_pages_retained_acknowledgements() -> None:
+    store = _make_store("desktop", _make_core())
+    action = {"type": "pref.autoStart", "enabled": True}
+    batch = [store.record_local_action(action, 1_766_728_800_000) for _ in range(500)]
+    acks = [{"id": event["id"], "status": "accepted", "seq": 1001 + i}
+            for i, event in enumerate(batch)]
+    store.apply_sync_response({"acks": acks, "headSeq": 1500, "hasMore": True})
+    extra = store.record_local_action(action, 1_766_728_801_000)
+    assert store.build_sync_request()["push"] == batch
+    store.apply_sync_response({"acks": acks, "headSeq": 1500, "events": [
+        {**event, "seq": ack["seq"]} for event, ack in zip(batch, acks, strict=True)
+    ]})
+    assert store.build_sync_request()["push"] == [extra]
+
+
 def test_ack_before_delta_survives_restart(tmp_path: Path) -> None:
     core = _make_core()
     path = tmp_path / "events.db"
