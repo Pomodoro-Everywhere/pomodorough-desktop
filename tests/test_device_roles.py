@@ -117,6 +117,36 @@ def test_a_tap_shows_the_clock_controls_for_five_seconds(
         assert window.role_back_button.isHidden()
 
 
+def test_fullscreen_clock_fits_task_and_revealed_controls(app: QApplication, tmp_path: Path) -> None:
+    with _role_window(tmp_path) as (window, _wake):
+        window._start_board_task(_task(window, "Write the report"))
+        window.show()
+        _choose(window, "dial")
+        screen = window.today_screen
+        QTest.mouseClick(screen.clock, Qt.MouseButton.LeftButton)
+        for _ in range(6):
+            app.processEvents()
+        for widget in (screen.clock, screen.clock_task, screen.primary_button):
+            assert widget.visibleRegion().boundingRect() == widget.rect()
+
+
+def test_short_fullscreen_clock_fits_task_and_revealed_controls(
+    app: QApplication, tmp_path: Path
+) -> None:
+    with _role_window(tmp_path) as (window, _wake):
+        window._start_board_task(_task(window, "Write the report"))
+        window.show()
+        _choose(window, "dial")
+        window.setFixedSize(800, 480)
+        screen = window.today_screen
+        window._show_clock_controls()
+        for _ in range(6):
+            app.processEvents()
+        for widget in (screen.clock, screen.clock_task, screen.primary_button):
+            assert widget.visibleRegion().boundingRect() == widget.rect()
+        assert not screen.scroll.verticalScrollBar().isVisible()
+
+
 def test_escape_leaves_the_clock_for_the_whole_app(app: QApplication, tmp_path: Path) -> None:
     del app
     with _role_window(tmp_path) as (window, _wake):
