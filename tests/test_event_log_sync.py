@@ -43,6 +43,11 @@ def test_epoch_change_rejects_overflow_and_restarts_origin() -> None:
     assert store.build_sync_request()["push"] == []
     store.apply_sync_response({"logEpoch": 2, "hasMore": False})
     assert store.record_local_action(action, 2000)["originSeq"] == 1
+    restored = store.apply_sync_response({
+        "reset": True, "logEpoch": 1, "hasMore": True, "headSeq": 2, "originHead": 2,
+    })
+    assert len(restored["displaced"]) == 1
+    assert store.record_local_action(action, 3000)["originSeq"] == 3
 
 
 def test_push_pages_retained_acknowledgements() -> None:
