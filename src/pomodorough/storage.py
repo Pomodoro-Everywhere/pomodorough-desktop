@@ -3893,6 +3893,7 @@ class Store:
         self._set_meta("canonicalDurationsMs", None)
         self._set_meta("commandPhysicalTimes", {})
         self._set_meta("centralizedTimerOwnership", None)
+        self._set_meta("automaticPhaseAdvance", None)
         self._set_meta("pendingSync", None)
         self._set_meta("pendingResolution", None)
         settings = self._normalize_settings(self.get_meta("settings", {}))

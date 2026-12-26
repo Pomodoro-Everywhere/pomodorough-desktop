@@ -140,6 +140,14 @@ class RemoteFinishPhaseTests(unittest.TestCase):
                 self._cancel(item)
                 self.assertEqual(self.store.load()["settings"]["selectedPhase"], manual_phase)
 
+    def test_reset_account_data_clears_automatic_phase_advance(self):
+        item = _focus_item(1, utc_timestamp(2_000))
+        self._apply_remote([item], 1)
+        self.assertEqual(self.store.load()["settings"]["selectedPhase"], "short_break")
+        self.store.reset_account_data()
+        self._cancel(item)
+        self.assertEqual(self.store.load()["settings"]["selectedPhase"], "short_break")
+
     def test_remote_fourth_focus_advances_to_long_break(self):
         history = [
             _focus_item(1, "1970-01-01T00:01:00.000Z"),
