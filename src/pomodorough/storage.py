@@ -2738,11 +2738,12 @@ class Store:
         if advanced_phase is None:
             raise ValueError("SharedCore omitted completed timer phase advance.")
         previous_phase = settings.get("selectedPhase")
-        settings["selectedPhase"] = advanced_phase
-        self._set_meta("settings", settings)
         phase_changed = (
             previous_phase == command["phase"] and advanced_phase != previous_phase
         )
+        if phase_changed:
+            settings["selectedPhase"] = advanced_phase
+            self._set_meta("settings", settings)
         if self.replication_mode != "iroh":
             self._set_meta(
                 "automaticPhaseAdvance",

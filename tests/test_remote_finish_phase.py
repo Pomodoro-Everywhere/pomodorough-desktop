@@ -125,16 +125,20 @@ class RemoteFinishPhaseTests(unittest.TestCase):
         self.assertEqual(self.store.load()["settings"]["selectedPhase"], "focus")
 
     def test_local_finish_preserves_manual_phase_selected_before_finish(self):
-        durations = self.store.load()["settings"]["durationsMs"]
-        start = self.store.queue_command("start", None, "focus", durations, now_ms=1_000)
-        self.store.set_selected_phase("short_break")
-        state = self.store.load(projection=True)
-        timer = self.store.projected_state(now_ms=2_000, state=state).canonical_timer
-        finish = self.store.queue_command("finish", timer, "focus", durations, now_ms=2_000)
-        item = _history_item(start["timerId"], finish["id"], "focus", durations["focus"], utc_timestamp(2_000))
-        self._apply_remote([item], 1)
-        self._cancel(item)
-        self.assertEqual(self.store.load()["settings"]["selectedPhase"], "short_break")
+        for manual_phase in ("short_break", "long_break"):
+            with self.subTest(manual_phase=manual_phase):
+                self.store.reset_account_data()
+                durations = self.store.load()["settings"]["durationsMs"]
+                start = self.store.queue_command("start", None, "focus", durations, now_ms=1_000)
+                self.store.set_selected_phase(manual_phase)
+                state = self.store.load(projection=True)
+                timer = self.store.projected_state(now_ms=2_000, state=state).canonical_timer
+                finish = self.store.queue_command("finish", timer, "focus", durations, now_ms=2_000)
+                self.assertEqual(self.store.load()["settings"]["selectedPhase"], manual_phase)
+                item = _history_item(start["timerId"], finish["id"], "focus", durations["focus"], utc_timestamp(2_000))
+                self._apply_remote([item], 1)
+                self._cancel(item)
+                self.assertEqual(self.store.load()["settings"]["selectedPhase"], manual_phase)
 
     def test_remote_fourth_focus_advances_to_long_break(self):
         history = [
