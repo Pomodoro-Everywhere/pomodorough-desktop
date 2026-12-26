@@ -155,7 +155,7 @@ class EventLogSyncStore:
             "afterSeq": int(meta["last_seq"]),
             "expectedLogEpoch": int(meta["log_epoch"]),
             "limit": limit,
-            "push": self.pending_events(),
+            "push": self.pending_events()[:500],
         }
 
     def apply_sync_response(self, response: dict[str, Any]) -> dict[str, Any]:
