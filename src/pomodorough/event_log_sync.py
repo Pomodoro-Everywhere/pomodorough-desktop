@@ -181,9 +181,15 @@ class EventLogSyncStore:
                 last_seq = max(last_seq, int(ev.get("seq") or 0))
                 max_at_ms = max(max_at_ms, int(ev["atMs"]))
             for ack in response.get("acks", []):
-                self._conn.execute("DELETE FROM event_log_pending WHERE id = ?", (ack["id"],))
                 if ack.get("status") == "rejected":
                     rejected.append(ack)
+                elif ack.get("status") in ("accepted", "duplicate"):
+                    # A push can be acknowledged several pages before its delta arrives.
+                    if int(ack.get("seq") or 0) > last_seq:
+                        continue
+                else:
+                    raise ValueError("Unknown sync acknowledgement")
+                self._conn.execute("DELETE FROM event_log_pending WHERE id = ?", (ack["id"],))
             next_origin_seq = max(next_origin_seq, self._max_own_origin_seq(device_id, snapshot_json) + 1)
             self._conn.execute(
                 "UPDATE event_log_meta SET log_epoch = ?, last_seq = ?, next_origin_seq = ?, "
