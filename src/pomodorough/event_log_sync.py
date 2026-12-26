@@ -165,7 +165,9 @@ class EventLogSyncStore:
             log_epoch = int(meta["log_epoch"])
             last_seq = int(meta["last_seq"])
             complete_reset = response.get("reset") and not response.get("hasMore")
-            next_origin_seq = 1 if complete_reset else int(meta["next_origin_seq"])
+            replaced = response.get("reset") and int(response.get("logEpoch", log_epoch)) > log_epoch
+            displaced = self._replace_epoch(response) if replaced else {}
+            next_origin_seq = 1 if complete_reset or replaced else int(meta["next_origin_seq"])
             max_at_ms = int(meta["max_at_ms"])
             snapshot_json = meta["snapshot_json"]
             if response.get("reset") or response.get("snapshot") is not None:
@@ -194,10 +196,25 @@ class EventLogSyncStore:
                 (log_epoch, last_seq, next_origin_seq, max_at_ms, snapshot_json),
             )
         return {
-            "rejected": rejected,
+            "rejected": self._rejections(rejected, displaced),
             "hasMore": bool(response.get("hasMore", False)),
             "headSeq": int(response.get("headSeq", last_seq)),
         }
+
+    def _replace_epoch(self, response: dict[str, Any]) -> dict[str, Any]:
+        accepted = {ack["id"] for ack in response.get("acks", []) if ack["status"] == "accepted"}
+        self._conn.execute("DELETE FROM event_log_peers")
+        displaced = {ev["id"]: ev for ev in self.pending_events() if ev["id"] not in accepted}
+        self._conn.executemany("DELETE FROM event_log_pending WHERE id = ?", [(key,) for key in displaced])
+        return displaced
+
+    @staticmethod
+    def _rejections(rejected: list[dict[str, Any]], displaced: dict[str, Any]) -> list[dict[str, Any]]:
+        receipts = {ack["id"]: ack for ack in rejected}
+        for key, event in displaced.items():
+            ack = receipts.get(key, {"id": key, "status": "rejected", "reason": "log epoch mismatch"})
+            receipts[key] = {**ack, "event": event}
+        return list(receipts.values())
 
     def _apply_receipts(self, response: dict[str, Any], empty_reset: bool) -> list[dict[str, Any]]:
         rejected = []
