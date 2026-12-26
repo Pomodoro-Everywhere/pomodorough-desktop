@@ -40,7 +40,11 @@ def _midnight_utc(day: date, tz: tzinfo | None) -> str:
         if tz is None
         else datetime(day.year, day.month, day.day, 0, 0, 0, tzinfo=tz)
     )
-    return local_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        utc_dt = local_dt.astimezone(timezone.utc)
+    except (OSError, OverflowError, ValueError):
+        utc_dt = datetime(day.year, day.month, day.day, 0, 0, 0, tzinfo=timezone.utc)
+    return utc_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _week_start(day: date) -> date:
