@@ -195,6 +195,18 @@ def test_desktop_iroh_v3_compaction_and_long_offline_peer_catchup() -> None:
     assert len(res_b["history"]) == 2
 
 
+def test_peer_checkpoint_does_not_confirm_server_upload() -> None:
+    store = _make_store("desktop", _make_core())
+    event = store.record_local_action({"type": "pref.autoStart", "enabled": True}, 1000)
+    clock = {"desktop": 1}
+    store.apply_iroh_delta({
+        "type": "event_log_delta", "roomId": "r", "deviceId": "peer",
+        "snapshot": {"version": 1, "compactedAtMs": 1000, "vectorClock": clock},
+        "events": [], "vectorClock": clock, "compactedClock": clock,
+    }, 2000)
+    assert store.pending_events() == [event]
+
+
 def test_desktop_handles_null_seq_advances_clock_and_resets_origin_seq() -> None:
     core = _make_core()
     store = _make_store("desk-rehyd", core)
