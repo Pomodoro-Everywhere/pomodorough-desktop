@@ -8,6 +8,7 @@ import re
 import struct
 import uuid
 from dataclasses import dataclass
+from datetime import date
 from typing import Any, Callable
 
 from .core import task_from_title
@@ -24,7 +25,15 @@ MAX_INVENTORY = 1024
 MAX_OPERATION_REFS = 255
 MAX_PEERS = 64
 LEGACY_EPOCH = "1970-01-01T00:00:00.000Z"
-DOMAINS = {"genesis", "timer", "task", "duration", "autoStart", "selectedTask"}
+DOMAINS = {
+    "genesis",
+    "timer",
+    "task",
+    "duration",
+    "autoStart",
+    "selectedTask",
+    "taskPlan",
+}
 ERROR_CODES = {
     "bad_frame",
     "unauthorized",
@@ -39,6 +48,7 @@ ERROR_CODES = {
 _ROOM_PREFIX = b"pomodorough-room-v1\0"
 _FRAME_PREFIX = b"pomodorough-iroh-frame-v1\0"
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$")
+_ISO_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 class IrohProtocolError(ValueError):
@@ -565,6 +575,46 @@ def _validate_selected_task_operation(operation: dict[str, Any]) -> None:
         raise IrohProtocolError("Selected-task operation is invalid.") from error
 
 
+def _valid_iso_day(value: Any) -> bool:
+    if value is None:
+        return True
+    if not isinstance(value, str) or _ISO_DAY.fullmatch(value) is None:
+        return False
+    try:
+        date.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _validate_task_plan_operation(operation: dict[str, Any]) -> None:
+    _exact_keys(
+        operation,
+        {"id", "taskId", "day", "rank", "estimate", "updatedAtMs"},
+    )
+    rank = operation["rank"]
+    estimate = operation["estimate"]
+    updated_at_ms = operation["updatedAtMs"]
+    if (
+        not valid_identifier(operation.get("taskId"))
+        or not _valid_iso_day(operation["day"])
+        or rank is not None and (
+            isinstance(rank, bool)
+            or not isinstance(rank, int)
+            or not -MAX_SAFE_INTEGER <= rank <= MAX_SAFE_INTEGER
+        )
+        or estimate is not None and (
+            isinstance(estimate, bool)
+            or not isinstance(estimate, int)
+            or not 1 <= estimate <= 12
+        )
+        or isinstance(updated_at_ms, bool)
+        or not isinstance(updated_at_ms, int)
+        or not 0 <= updated_at_ms <= MAX_SAFE_INTEGER
+    ):
+        raise IrohProtocolError("Task-plan operation is invalid.")
+
+
 def validate_record(record: Any) -> dict[str, Any]:
     if not isinstance(record, dict):
         raise IrohProtocolError("Operation record must be an object.")
@@ -581,16 +631,15 @@ def validate_record(record: Any) -> dict[str, Any]:
         return record
     if not valid_identifier(operation.get("id")):
         raise IrohProtocolError("Operation ID is invalid.")
-    if domain == "timer":
-        _validate_timer_operation(operation)
-    elif domain == "task":
-        _validate_task_operation(operation)
-    elif domain == "duration":
-        _validate_duration_operation(operation)
-    elif domain == "autoStart":
-        _validate_auto_start_operation(operation)
-    else:
-        _validate_selected_task_operation(operation)
+    validators = {
+        "timer": _validate_timer_operation,
+        "task": _validate_task_operation,
+        "duration": _validate_duration_operation,
+        "autoStart": _validate_auto_start_operation,
+        "selectedTask": _validate_selected_task_operation,
+        "taskPlan": _validate_task_plan_operation,
+    }
+    validators[domain](operation)
     return record
 
 
@@ -600,9 +649,11 @@ def record_id(record: dict[str, Any]) -> str:
 
 def operation_order(record: dict[str, Any]) -> tuple[int, int, bytes, bytes]:
     operation = record["operation"]
+    wall_ms = operation.get("hlcWallMs", operation.get("updatedAtMs", 0))
+    counter = operation.get("hlcCounter", 0)
     return (
-        int(operation["hlcWallMs"]),
-        int(operation["hlcCounter"]),
+        int(wall_ms),
+        int(counter),
         record["deviceId"].encode(),
         record_id(record).encode(),
     )
@@ -641,7 +692,7 @@ def _valid_cursor(cursor: Any) -> bool:
     return _valid_reference({"domain": domain, "id": identifier})
 
 
-PEER_CAPABILITIES = ("retarget-v1",)
+PEER_CAPABILITIES = ("retarget-v1", "task-plans-v1")
 
 
 def _validate_hello_message(message: dict[str, Any], base: set[str]) -> None:

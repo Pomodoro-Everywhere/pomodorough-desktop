@@ -116,6 +116,7 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
         self._iroh_join_pending = False
         self.quitting = False
         self._closed = False
+        self._session_started_ms = int(time.time() * 1000)
         self._notified_timer_id: str | None = None
         self._sound_active = False
         self._alert_timer_identity: tuple[object, object, object] | None = None

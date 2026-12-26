@@ -26,6 +26,7 @@ _METADATA_KEYS = (
     "canonicalDurationsMs",
     "taskPlansIncarnation",
     "taskPlansAdopted",
+    "serverSupportsOpenEnded",
 )
 
 _TABLE_COLUMNS = {
@@ -134,6 +135,7 @@ class WorkspacePersistence:
             "canonicalDurationsMs": None,
             "taskPlansIncarnation": "",
             "taskPlansAdopted": False,
+            "serverSupportsOpenEnded": None,
         }
         for key, value in {**defaults, **metadata}.items():
             if key in _METADATA_KEYS:
@@ -156,6 +158,7 @@ class WorkspacePersistence:
             pendingResolution=None,
             serverClockSample=None,
             commandPhysicalTimes={},
+            serverSupportsOpenEnded=None,
         )
         if preserve_domain:
             metadata["snapshot"] = snapshot

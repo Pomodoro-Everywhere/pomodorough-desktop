@@ -4,17 +4,19 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QPointF, Qt, Signal
+from PySide6.QtGui import QPainter, QPainterPath, QPalette
 from PySide6.QtWidgets import (
     QApplication,
     QFormLayout,
     QFrame,
     QHBoxLayout,
     QLabel,
-    QPushButton,
     QScrollArea,
     QSizePolicy,
     QSpinBox,
+    QStyle,
+    QStyleOptionSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -38,6 +40,46 @@ def _coerced_minutes(raw: Any, phase: str) -> int:
     except (TypeError, ValueError):
         return default
     return value if 1 <= value <= 180 else default
+
+
+class _ArrowSpinBox(QSpinBox):
+    """QSpinBox that paints legible vector up/down triangles on KDE/Fusion."""
+
+    def paintEvent(self, event: Any) -> None:
+        super().paintEvent(event)
+        option = QStyleOptionSpinBox()
+        self.initStyleOption(option)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        role = QPalette.ColorRole.Text if self.isEnabled() else QPalette.ColorRole.Dark
+        painter.setBrush(self.palette().color(role))
+        style = self.style()
+        for sub, direction in (
+            (QStyle.SubControl.SC_SpinBoxUp, -1),
+            (QStyle.SubControl.SC_SpinBoxDown, 1),
+        ):
+            rect = style.subControlRect(QStyle.ComplexControl.CC_SpinBox, option, sub, self)
+            if rect.isValid() and rect.width() > 2 and rect.height() > 2:
+                self._paint_triangle(painter, rect, direction)
+
+    @staticmethod
+    def _paint_triangle(painter: QPainter, rect: Any, direction: int) -> None:
+        cx = rect.center().x()
+        cy = rect.center().y()
+        half_w = max(2.5, min(rect.width() * 0.28, 4.5))
+        half_h = max(2.0, min(rect.height() * 0.24, 3.2))
+        path = QPainterPath()
+        if direction < 0:
+            path.moveTo(QPointF(cx, cy - half_h))
+            path.lineTo(QPointF(cx + half_w, cy + half_h))
+            path.lineTo(QPointF(cx - half_w, cy + half_h))
+        else:
+            path.moveTo(QPointF(cx - half_w, cy - half_h))
+            path.lineTo(QPointF(cx + half_w, cy - half_h))
+            path.lineTo(QPointF(cx, cy + half_h))
+        path.closeSubpath()
+        painter.drawPath(path)
 
 
 class SettingsScreen(QScrollArea):
@@ -80,8 +122,37 @@ class SettingsScreen(QScrollArea):
         layout.addWidget(self.version_label)
         if self.network_screen is None:
             layout.addStretch(1)
+        self._body = body
         self.setWidget(body)
+        self.viewport().installEventFilter(self)
         self._connect_focus_scroll()
+
+    def eventFilter(self, watched: Any, event: Any) -> bool:
+        try:
+            if watched is self.viewport() and event.type() in (
+                event.Type.Resize,
+                event.Type.LayoutRequest,
+            ):
+                self._reflow_to_viewport()
+            return super().eventFilter(watched, event)
+        except RuntimeError:
+            return False
+
+    def changeEvent(self, event: Any) -> None:
+        super().changeEvent(event)
+        if event.type() in (event.Type.FontChange, event.Type.ApplicationFontChange):
+            self._reflow_to_viewport()
+
+    def _reflow_to_viewport(self) -> None:
+        margins = self._body.layout().contentsMargins()
+        width = max(0, self.viewport().width() - margins.left() - margins.right())
+        least = min(self.role_choice.minimumSizeHint().width(), width)
+        if self.role_choice.minimumWidth() != least:
+            self.role_choice.setMinimumWidth(least)
+        self.shortcuts_button.set_width_budget(width)
+        self.preset_button.set_width_budget(width)
+        if self.network_screen is not None:
+            self.network_screen.set_available_width(width)
 
     def _build_durations_section(
         self, layout: QVBoxLayout, settings: dict[str, Any]
@@ -100,7 +171,7 @@ class SettingsScreen(QScrollArea):
         if not isinstance(durations, dict):
             durations = {}
         for phase in ("focus", "short_break", "long_break"):
-            spin = QSpinBox()
+            spin = _ArrowSpinBox()
             spin.setRange(1, 180)
             spin.setSuffix(
                 " " + self.strings.text("duration.minutes", minutes="").strip()
@@ -149,7 +220,7 @@ class SettingsScreen(QScrollArea):
         self.role_choice.currentIndexChanged.connect(self._on_role_selected)
         role_form.addRow(self.strings.text("role.title"), self.role_choice)
         layout.addLayout(role_form)
-        self.shortcuts_button = QPushButton(
+        self.shortcuts_button = WrappingPushButton(
             self.strings.text("settings.shortcuts_button")
         )
         self.shortcuts_button.clicked.connect(self.shortcuts_requested.emit)
@@ -167,9 +238,9 @@ class SettingsScreen(QScrollArea):
         layout.addLayout(summary_row)
         if self.network_screen is not None:
             self.network_screen.setSizePolicy(
-                QSizePolicy.Policy.Expanding, QSizePolicy.Policy.MinimumExpanding
+                QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
             )
-            layout.addWidget(self.network_screen, 1)
+            layout.addWidget(self.network_screen)
 
     def _connect_focus_scroll(self) -> None:
         try:
@@ -230,13 +301,25 @@ class SettingsScreen(QScrollArea):
         self.preset_button.setEnabled(enabled)
         self.auto_breaks.setEnabled(enabled)
 
-    def set_sync_health(self, *, last_sync_text: str, queue_count: int) -> None:
-        queue_text = (
-            self.strings.plural("settings.sync_queue", queue_count)
-            if queue_count > 0
-            else self.strings.text("settings.sync_caught_up")
-        )
-        self.sync_health_label.setText(f"{last_sync_text} · {queue_text}")
+    def set_sync_health(
+        self,
+        *,
+        last_sync_text: str,
+        queue_count: int,
+        summary_text: str | None = None,
+    ) -> None:
+        if summary_text is not None:
+            self.sync_health_label.setText(summary_text)
+            return
+        if queue_count > 0:
+            queue_text = self.strings.plural("settings.sync_queue", queue_count)
+            self.sync_health_label.setText(f"{last_sync_text} · {queue_text}")
+            return
+        if last_sync_text == self.strings.text("settings.sync_never"):
+            self.sync_health_label.setText(last_sync_text)
+            return
+        caught_up = self.strings.text("settings.sync_caught_up")
+        self.sync_health_label.setText(f"{last_sync_text} · {caught_up}")
 
     def focus_sync_section(self) -> None:
         if self.network_screen is not None:

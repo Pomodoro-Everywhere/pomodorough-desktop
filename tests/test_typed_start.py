@@ -46,6 +46,11 @@ class TypedStartWindowTests(unittest.TestCase):
                 self.assertEqual(timer["phase"], "focus")
                 self.assertEqual(timer["plannedDurationMs"], 3_000_000)
                 self.assertEqual(window.typed_start_field.text(), "")
+                plan = window.store.day_plan(window.tasks, window.completions.done)
+                today_ids = [entry["taskId"] for entry in plan.today]
+                later_ids = [entry["taskId"] for entry in plan.later]
+                self.assertIn(timer["taskId"], today_ids)
+                self.assertNotIn(timer["taskId"], later_ids)
                 self.assertTrue(window.typed_start_field.isHidden())
 
     def test_typed_start_collapsed_by_default_expands_and_collapses(self) -> None:
@@ -189,6 +194,10 @@ class TypedStartCliAndTuiTests(unittest.TestCase):
                 self.assertEqual(state["status"], "running")
                 self.assertEqual(state["plannedDurationMs"], 3_000_000)
                 self.assertEqual(state["taskTitle"], "taxes")
+                tasks = LocalTimer(store).tasks
+                plan = store.day_plan(tasks)
+                today_ids = [entry["taskId"] for entry in plan.today]
+                self.assertIn(state["taskId"], today_ids)
             finally:
                 store.close()
 

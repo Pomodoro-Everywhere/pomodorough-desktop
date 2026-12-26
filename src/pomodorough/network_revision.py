@@ -92,6 +92,7 @@ class RevisionStreamState:
     reply: QNetworkReply | None = None
     parser: RevisionEventParser = field(default_factory=RevisionEventParser)
     reconnect_attempt: int = 0
+    connected: bool = False
 
 
 @dataclass(frozen=True)
@@ -118,14 +119,25 @@ class RevisionStream:
         self.reconnect_timer.timeout.connect(reconnect)
         self.randbelow = randbelow
         self.response_is_valid = valid_response or self.valid_response
+        self._state_changed: Callable[[bool], None] | None = None
+
+    def _set_connected(self, connected: bool) -> None:
+        if self.state.connected == connected:
+            return
+        self.state.connected = connected
+        if self._state_changed is not None:
+            self._state_changed(connected)
 
     def start(
         self,
         access_token: str,
         ready_read: Callable[[QNetworkReply], None],
         finished: Callable[[QNetworkReply], None],
+        state_changed: Callable[[bool], None] | None = None,
     ) -> None:
         self.reconnect_timer.stop()
+        self._state_changed = state_changed
+        self._set_connected(False)
         request = QNetworkRequest(QUrl(f"{self.api_base}/api/v1/stream"))
         request.setRawHeader(b"Accept", b"text/event-stream")
         request.setRawHeader(
@@ -135,8 +147,17 @@ class RevisionStream:
         reply = self.network.get(request)
         self.state.reply = reply
         self.state.parser = RevisionEventParser()
+        meta_changed = getattr(reply, "metaDataChanged", None)
+        if meta_changed is not None:
+            meta_changed.connect(
+                lambda reply=reply: self._on_metadata_changed(reply)
+            )
         reply.readyRead.connect(lambda reply=reply: ready_read(reply))
         reply.finished.connect(lambda reply=reply: finished(reply))
+
+    def _on_metadata_changed(self, reply: QNetworkReply) -> None:
+        if reply is self.state.reply and self.response_is_valid(reply):
+            self._set_connected(True)
 
     def read(self, reply: QNetworkReply) -> tuple[int, ...]:
         if reply is not self.state.reply:
@@ -144,6 +165,7 @@ class RevisionStream:
         if not self.response_is_valid(reply):
             reply.readAll()
             return ()
+        self._set_connected(True)
         try:
             revisions = tuple(self.state.parser.feed(bytes(reply.readAll())))
         except RevisionEventOverflowError:
@@ -174,6 +196,7 @@ class RevisionStream:
         revisions = self.read(reply)
         status = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
         self.state.reply = None
+        self._set_connected(False)
         reply.deleteLater()
         return RevisionFinish(True, status, revisions)
 
@@ -189,6 +212,7 @@ class RevisionStream:
         self.state.reconnect_attempt = 0
         reply = self.state.reply
         self.state.reply = None
+        self._set_connected(False)
         self.state.parser = RevisionEventParser()
         if reply is not None:
             reply.abort()

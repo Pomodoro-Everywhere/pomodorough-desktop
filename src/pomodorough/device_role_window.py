@@ -49,6 +49,7 @@ class DeviceRoleWindowMixin:
             self.settings_button.setChecked(False)
         self._display_screen(0)
         screen = self.today_screen
+        screen.set_device_role(role)
         self._header_band.setVisible(role == DEFAULT_ROLE)
         self.role_back_button.setVisible(role == "remote")
         self._leave_clock.setEnabled(role == "dial")
@@ -56,11 +57,14 @@ class DeviceRoleWindowMixin:
         screen.controls_panel.setVisible(role != "dial")
         screen.day_column.setVisible(role == DEFAULT_ROLE)
         screen.type_to_start_button.setVisible(role == DEFAULT_ROLE)
+        self._configure_clock_pointer_tracking(role == "dial")
         if role != DEFAULT_ROLE and hasattr(self, "typed_start_field"):
             self.typed_start_field.clear_input()
             self.typed_start_field.hide()
         if role == "dial" and QApplication.focusWidget() is not None:
             QApplication.focusWidget().clearFocus()
+        if hasattr(self, "_sync_settings_from_device"):
+            self._sync_settings_from_device(render=False)
         # The remote stacks its controls in one column; see
         # _apply_responsive_layout.
         self._landscape = None
@@ -71,6 +75,22 @@ class DeviceRoleWindowMixin:
         self._place_role_window(previous, role)
         self._apply_responsive_layout()
         self._render()
+
+    def _configure_clock_pointer_tracking(self: Any, active: bool) -> None:
+        targets = (
+            self,
+            self.today_screen,
+            self.today_screen.scroll.viewport(),
+            self.today_screen.clock,
+        )
+        for widget in targets:
+            widget.setMouseTracking(active)
+            widget.setAttribute(Qt.WidgetAttribute.WA_Hover, active)
+            if widget is not self and widget is not self.today_screen.clock:
+                if active:
+                    widget.installEventFilter(self)
+                else:
+                    widget.removeEventFilter(self)
 
     def _place_role_window(self: Any, previous: str, role: str) -> None:
         state = self.windowState() & ~Qt.WindowState.WindowFullScreen
@@ -100,6 +120,8 @@ class DeviceRoleWindowMixin:
 
     def _render_device_role(self: Any, state: Any) -> None:
         clock = self._device_role == "dial"
+        task = self.today_screen.remote_task
+        task.setVisible(self._device_role == "remote" and bool(task.text()))
         if clock and state.active:
             self._screen_awake.hold()
         else:

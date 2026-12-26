@@ -8,6 +8,7 @@ from typing import Any
 from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import (
+    QApplication,
     QDialog,
     QHBoxLayout,
     QLabel,
@@ -203,9 +204,31 @@ class TypedStartDialog(QDialog):
         self.field.submitted.connect(self._on_submit)
         self.field.cancelled.connect(self.reject)
         layout.addWidget(self.field)
+        self._update_minimum_width()
+
+    def _update_minimum_width(self) -> None:
+        char_w = max(1, self.fontMetrics().averageCharWidth())
+        placeholder_w = self.field.input.fontMetrics().horizontalAdvance(
+            self.field.input.placeholderText()
+        )
+        preferred = max(char_w * 52, placeholder_w + char_w * 14)
+        screen = self.screen()
+        if screen is None and self.parentWidget() is not None:
+            screen = self.parentWidget().screen()
+        if screen is None:
+            screen = QApplication.primaryScreen()
+        avail_w = screen.availableGeometry().width() if screen is not None else 0
+        if avail_w > 0:
+            max_w = min(avail_w, max(char_w * 20, avail_w - char_w * 4))
+            target = min(preferred, max_w)
+        else:
+            target = preferred
+        self.setMinimumWidth(target)
 
     def open_prompt(self) -> None:
         self.field.clear_input()
+        self._update_minimum_width()
+        self.adjustSize()
         self.show()
         self.raise_()
         self.activateWindow()

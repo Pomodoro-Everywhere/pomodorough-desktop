@@ -14,6 +14,7 @@ from .shared_core import (
     TimerCompletionPlanV1,
     apply_projection_v2,
     plan_timer_completion_v1,
+    task_plans_v1,
 )
 from .storage_canonical_reconciliation import generated_break_day_bounds
 from .storage_model import _default_shared_core, utc_timestamp
@@ -277,7 +278,23 @@ class ReplicatedStateProjection:
         # expiry, remote refresh, and room activation must retain them verbatim.
         for table in ("pending_auto_break_starts", "pending_phase_advances"):
             workspace["tables"][table] = []
+        self._apply_projected_task_plans(workspace, projection)
         return workspace
+
+    @staticmethod
+    def _apply_projected_task_plans(
+        workspace: dict[str, Any], projection: dict[str, Any]
+    ) -> None:
+        if "taskPlans" not in projection:
+            return
+        workspace["tables"]["task_plans"] = [
+            {
+                "task_id": str(plan["taskId"]),
+                "payload": json.dumps(plan, separators=(",", ":")),
+            }
+            for plan in projection["taskPlans"]
+            if isinstance(plan, dict) and isinstance(plan.get("taskId"), str)
+        ]
 
     @staticmethod
     def _pending_command_physical_times(workspace: dict[str, Any]) -> dict[str, Any]:
@@ -335,7 +352,56 @@ class ReplicatedStateProjection:
     ) -> dict[str, Any]:
         genesis, pending, clocks, known_tasks = self._projection_inputs(room_id)
         projection = self._apply_projection(genesis, pending, now_ms)
-        return self._validated_projection(projection, clocks, known_tasks)
+        validated = self._validated_projection(projection, clocks, known_tasks)
+        plan_changes = self._room_task_plan_changes(room_id)
+        validated["taskPlans"] = self._merge_room_task_plans(
+            validated["tasks"], plan_changes, now_ms
+        )
+        return validated
+
+    def _room_task_plan_changes(self, room_id: str) -> list[dict[str, Any]]:
+        from .iroh_protocol import operation_order, validate_record
+
+        rows = self._dependencies.connection.execute(
+            "SELECT record FROM iroh_records WHERE room_id = ? AND domain = 'taskPlan'",
+            (room_id,),
+        ).fetchall()
+        records = [validate_record(json.loads(row["record"])) for row in rows]
+        records.sort(key=operation_order)
+        return [self._task_plan_change(record["operation"]) for record in records]
+
+    def _merge_room_task_plans(
+        self,
+        tasks: list[dict[str, Any]],
+        plan_changes: list[dict[str, Any]],
+        now_ms: int | None,
+    ) -> list[dict[str, Any]]:
+        if not plan_changes:
+            return []
+        task_ids = sorted(
+            {str(t["id"]) for t in tasks if isinstance(t, dict) and t.get("id")}
+            | {str(c["taskId"]) for c in plan_changes}
+        )
+        if not task_ids:
+            return []
+        stamp = int(time.time() * 1000) if now_ms is None else now_ms
+        latest_ms = max((int(c["updatedAtMs"]) for c in plan_changes), default=stamp)
+        merge_now_ms = max(stamp, latest_ms)
+        core = self._dependencies.shared_core() or _default_shared_core()
+        merged: list[dict[str, Any]] = []
+        for offset in range(0, len(plan_changes), 256):
+            chunk = plan_changes[offset : offset + 256]
+            try:
+                merged = task_plans_v1(
+                    core,
+                    task_ids=task_ids,
+                    plans=merged,
+                    changes=chunk,
+                    now_ms=merge_now_ms,
+                )
+            except SharedCoreOperationError as error:
+                raise ValueError(str(error)) from error
+        return merged
 
     def _validated_room_records(
         self,
@@ -389,21 +455,37 @@ class ReplicatedStateProjection:
             (record for record in records if record["domain"] != "genesis"),
             key=operation_order,
         ):
+            if record["domain"] == "taskPlan":
+                continue
             operation = record["operation"]
             clocks.append((operation["hlcWallMs"], operation["hlcCounter"]))
             projected_operation = {**operation, "deviceId": record["deviceId"]}
             pending[domain_keys[record["domain"]]].append(projected_operation)
             if record["domain"] == "task" and operation.get("type") == "upsert":
-                try:
-                    known = task_from_title(operation.get("title", ""))
-                except ValueError:
-                    # Peer-supplied titles may be blank or oversize; the
-                    # upsert is still projected above and only the known-task
-                    # shortcut is skipped, so stay silent.
-                    known = None
-                if known is not None and known["id"] == operation.get("taskId"):
-                    known_tasks[known["id"]] = known
+                self._record_known_task(operation, known_tasks)
         return genesis, pending, clocks, known_tasks
+
+    @staticmethod
+    def _task_plan_change(operation: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "editId": str(operation["id"]),
+            "taskId": str(operation["taskId"]),
+            "day": operation.get("day"),
+            "rank": operation.get("rank"),
+            "estimate": operation.get("estimate"),
+            "updatedAtMs": int(operation["updatedAtMs"]),
+        }
+
+    @staticmethod
+    def _record_known_task(
+        operation: dict[str, Any], known_tasks: dict[str, Any]
+    ) -> None:
+        try:
+            known = task_from_title(operation.get("title", ""))
+        except ValueError:
+            known = None
+        if known is not None and known["id"] == operation.get("taskId"):
+            known_tasks[known["id"]] = known
 
     def _apply_projection(
         self,

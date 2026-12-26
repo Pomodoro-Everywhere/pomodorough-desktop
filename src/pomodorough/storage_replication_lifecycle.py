@@ -120,10 +120,54 @@ class RoomWorkspaceLifecycle:
                 json.dumps(record, ensure_ascii=False, separators=(",", ":")),
             ),
         )
+        self._seed_room_task_plans_locked(room_id, return_workspace, room_workspace)
         self._dependencies.workspace.restore(room_workspace)
         self._dependencies.write_meta("activeIrohRoomId", room_id)
         self._dependencies.write_meta("replicationMode", "iroh")
         secret_mutations.save(room_secret_key, room_secret)
+
+    def _seed_room_task_plans_locked(
+        self,
+        room_id: str,
+        return_workspace: dict[str, Any],
+        room_workspace: dict[str, Any],
+    ) -> None:
+        from .iroh_protocol import record_digest, validate_record
+
+        plan_rows = return_workspace.get("tables", {}).get("task_plans", [])
+        if not plan_rows:
+            return
+        device_id = self._dependencies.device_id()
+        seeded_rows: list[dict[str, Any]] = []
+        for row in plan_rows:
+            plan = json.loads(row["payload"])
+            record = {
+                "domain": "taskPlan",
+                "deviceId": device_id,
+                "operation": {
+                    "id": str(plan["editId"]),
+                    "taskId": str(plan["taskId"]),
+                    "day": plan.get("day"),
+                    "rank": plan.get("rank"),
+                    "estimate": plan.get("estimate"),
+                    "updatedAtMs": int(plan["updatedAtMs"]),
+                },
+            }
+            validate_record(record)
+            self._dependencies.connection.execute(
+                "INSERT OR IGNORE INTO iroh_records(room_id, domain, operation_id, "
+                "device_id, digest, record) VALUES (?, 'taskPlan', ?, ?, ?, ?)",
+                (
+                    room_id,
+                    record["operation"]["id"],
+                    device_id,
+                    record_digest(record),
+                    json.dumps(record, ensure_ascii=False, separators=(",", ":")),
+                ),
+            )
+            seeded_rows.append(row)
+        room_workspace["tables"]["task_plans"] = seeded_rows
+        self._dependencies.workspace.save_room(room_id, room_workspace)
 
     def _validated_genesis(
         self,

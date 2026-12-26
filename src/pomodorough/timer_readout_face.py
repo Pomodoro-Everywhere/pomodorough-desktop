@@ -24,6 +24,7 @@ from PySide6.QtGui import (
     QFontInfo,
     QFontMetricsF,
     QPainter,
+    QPainterPath,
     QPalette,
     QPen,
 )
@@ -274,6 +275,7 @@ class ReadoutFace:
         text: str,
         ink: QColor,
     ) -> None:
+        base, symbol = self._split_symbol(text)
         fitted = font
         width = metrics.horizontalAdvance(text)
         if width > room.width() > 0:
@@ -287,7 +289,62 @@ class ReadoutFace:
             if self._direction == Qt.LayoutDirection.RightToLeft
             else Qt.AlignmentFlag.AlignLeft
         )
-        painter.drawText(room, leading | Qt.AlignmentFlag.AlignVCenter, text)
+        if not symbol:
+            painter.drawText(room, leading | Qt.AlignmentFlag.AlignVCenter, text)
+            return
+        self._paint_symbol_label(painter, room, base, symbol, ink, leading)
+
+    @staticmethod
+    def _split_symbol(text: str) -> tuple[str, str]:
+        for symbol in ("▶︎", "⏸︎", "▶", "⏸"):
+            if text.endswith(" " + symbol):
+                return text[: -(len(symbol) + 1)], symbol[0]
+            if text == symbol:
+                return "", symbol[0]
+        return text, ""
+
+    def _paint_symbol_label(
+        self,
+        painter: QPainter,
+        room: QRectF,
+        base: str,
+        symbol: str,
+        ink: QColor,
+        leading: Qt.AlignmentFlag,
+    ) -> None:
+        fm = painter.fontMetrics()
+        glyph_h = max(4.0, fm.ascent() * 0.72)
+        glyph_w = glyph_h * (0.85 if symbol == "▶" else 0.78)
+        gap = max(2.0, glyph_h * 0.4) if base else 0.0
+        text_w = fm.horizontalAdvance(base) if base else 0.0
+        if self._direction == Qt.LayoutDirection.RightToLeft:
+            text_rect = QRectF(room.right() - text_w, room.top(), text_w, room.height())
+            glyph_x = text_rect.left() - gap - glyph_w
+        else:
+            text_rect = QRectF(room.left(), room.top(), text_w, room.height())
+            glyph_x = text_rect.right() + gap
+        if base:
+            painter.drawText(text_rect, leading | Qt.AlignmentFlag.AlignVCenter, base)
+        box = QRectF(glyph_x, room.center().y() - glyph_h / 2, glyph_w, glyph_h)
+        painter.save()
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(ink)
+        if symbol == "▶":
+            path = QPainterPath()
+            path.moveTo(box.left(), box.top())
+            path.lineTo(box.right(), box.center().y())
+            path.lineTo(box.left(), box.bottom())
+            path.closeSubpath()
+            painter.drawPath(path)
+        else:
+            bar_w = max(1.5, box.width() * 0.34)
+            painter.drawRoundedRect(
+                QRectF(box.left(), box.top(), bar_w, box.height()), 1.0, 1.0
+            )
+            painter.drawRoundedRect(
+                QRectF(box.right() - bar_w, box.top(), bar_w, box.height()), 1.0, 1.0
+            )
+        painter.restore()
 
     def _paint_board(self, painter: QPainter, row: QRectF) -> None:
         size = self._board_size()

@@ -161,7 +161,8 @@ def test_mainwindow_1x_metrics_wrap_scroll(app, tmp_path):
     with _scaled_font(app, 9.0):
         with _main_window(app, tmp_path, "en", 640, 360) as window:
             screen = window.network_screen
-            assert screen._scroll.widgetResizable()
+            assert screen._scroll is None
+            assert window.settings_screen.widgetResizable()
             assert window.primary_button.fontMetrics().lineSpacing() >= 12
             title_ls = screen.findChild(QWidget).fontMetrics().lineSpacing()
             assert title_ls >= 12
@@ -174,14 +175,10 @@ def test_mainwindow_1x_metrics_wrap_scroll(app, tmp_path):
             window.settings_screen.verticalScrollBar().setValue(
                 window.settings_screen.verticalScrollBar().maximum()
             )
-            screen._scroll.verticalScrollBar().setValue(
-                screen._scroll.verticalScrollBar().maximum()
-            )
             _process(app)
             # Account & Privacy is the page's last row; details sit above it.
             assert not screen.delete_account_button.visibleRegion().isEmpty()
             window.settings_screen.ensureWidgetVisible(screen.network_details)
-            screen._scroll.ensureWidgetVisible(screen.network_details)
             _process(app)
             assert not screen.network_details.visibleRegion().isEmpty()
 
@@ -201,7 +198,7 @@ def test_mainwindow_1_5x_grows_and_scrolls(app, tmp_path):
             assert window.primary_button.minimumSizeHint().height() > 36
             assert screen.network_details.wordWrap()
             assert _window_overlaps(window, screen) == []
-            assert screen._scroll.verticalScrollBar().maximum() > 0
+            assert window.settings_screen.verticalScrollBar().maximum() > 0
             _assert_focus_reaches(app, screen)
 
 
@@ -218,19 +215,15 @@ def test_mainwindow_2x_grows_and_scrolls(app, tmp_path):
             assert micro_ls >= base_ls
             assert screen.network_details.wordWrap()
             assert _window_overlaps(window, screen) == []
-            assert screen._scroll.verticalScrollBar().maximum() > 0
+            assert window.settings_screen.verticalScrollBar().maximum() > 0
             _assert_focus_reaches(app, screen)
             window.settings_screen.verticalScrollBar().setValue(
                 window.settings_screen.verticalScrollBar().maximum()
-            )
-            screen._scroll.verticalScrollBar().setValue(
-                screen._scroll.verticalScrollBar().maximum()
             )
             _process(app)
             # Account & Privacy is the page's last row; details sit above it.
             assert not screen.delete_account_button.visibleRegion().isEmpty()
             window.settings_screen.ensureWidgetVisible(screen.network_details)
-            screen._scroll.ensureWidgetVisible(screen.network_details)
             _process(app)
             assert not screen.network_details.visibleRegion().isEmpty()
 

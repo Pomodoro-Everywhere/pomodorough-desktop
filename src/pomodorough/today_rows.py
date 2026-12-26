@@ -36,6 +36,29 @@ class TaskRowData:
     can_move_down: bool = False
 
 
+class ElidingLabel(QLabel):
+    """Single-line label that elides instead of forcing horizontal scroll."""
+
+    def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(text, parent)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+    def minimumSizeHint(self) -> QSize:
+        hint = super().minimumSizeHint()
+        return QSize(0, hint.height())
+
+    def paintEvent(self, _event: Any) -> None:
+        painter = QPainter(self)
+        rect = self.contentsRect()
+        elided = self.fontMetrics().elidedText(
+            self.text(), Qt.TextElideMode.ElideRight, max(0, rect.width())
+        )
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        painter.setFont(self.font())
+        painter.drawText(rect, self.alignment() | Qt.AlignmentFlag.AlignVCenter, elided)
+
+
 class SessionMarks(QWidget):
     """Circle marks showing finished sessions of the task's estimate."""
 
@@ -130,12 +153,8 @@ class TodayTaskRow(QFrame):
         row.setSpacing(8)
         self.grip = QLabel("⋮⋮")
         self.grip.setObjectName("rowGrip")
-        self.title_label = QLabel()
+        self.title_label = ElidingLabel()
         self.title_label.setObjectName("rowTitle")
-        self.title_label.setTextFormat(Qt.TextFormat.PlainText)
-        self.title_label.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
-        )
         self.day_label = QLabel()
         self.day_label.setObjectName("rowFutureDay")
         self.day_label.setTextFormat(Qt.TextFormat.PlainText)

@@ -503,6 +503,15 @@ class Store:
     def sync_payload(self) -> dict[str, Any]:
         return self._sync_storage.sync_payload()
 
+    def server_supports_open_ended(self) -> bool | None:
+        value = self.get_meta("serverSupportsOpenEnded", None)
+        return value if isinstance(value, bool) else None
+
+    def set_server_supports_open_ended(self, supported: bool | None) -> None:
+        if supported is not None and not isinstance(supported, bool):
+            raise ValueError("Server openEnded capability must be a boolean or None.")
+        self.set_meta("serverSupportsOpenEnded", supported)
+
     def pending_sync(self) -> dict[str, Any] | None:
         return self._sync_storage.pending_sync()
 
@@ -736,9 +745,16 @@ class Store:
         )
 
     def iroh_inventory(
-        self, room_id: str, after: str | None, limit: int
+        self,
+        room_id: str,
+        after: str | None,
+        limit: int,
+        *,
+        exclude_domains: frozenset[str] = frozenset(),
     ) -> tuple[list[dict[str, str]], str | None]:
-        return self._iroh_record_storage.inventory(room_id, after, limit)
+        return self._iroh_record_storage.inventory(
+            room_id, after, limit, exclude_domains=exclude_domains
+        )
 
     def iroh_operations(
         self, room_id: str, references: list[dict[str, str]]
@@ -3973,7 +3989,7 @@ class Store:
             state = self.load(projection=True)
             return self.projected_state(now_ms=effective, state=state).tasks
 
-        return self._day_plans.apply_action(
+        result = self._day_plans.apply_action(
             action,
             tasks_provider=_tasks,
             done_ids=done_ids,
@@ -3982,6 +3998,9 @@ class Store:
             change_id=change_id,
             before_plan=before_plan,
         )
+        if self.replication_mode == "iroh":
+            self._replication_storage._capture_iroh_after_mutation()
+        return result
 
     def adopt_local_day_plan(
         self,
@@ -3993,7 +4012,7 @@ class Store:
         today: str | None = None,
         now_ms: int | None = None,
     ) -> DayPlanResult | None:
-        return self._day_plans.adopt_local_board(
+        result = self._day_plans.adopt_local_board(
             planned_ids,
             estimates,
             tasks=tasks,
@@ -4001,6 +4020,9 @@ class Store:
             today=today,
             now_ms=now_ms,
         )
+        if result is not None and self.replication_mode == "iroh":
+            self._replication_storage._capture_iroh_after_mutation()
+        return result
 
     def prepare_task_plan_batch(
         self,

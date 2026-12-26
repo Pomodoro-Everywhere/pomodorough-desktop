@@ -33,7 +33,7 @@ from .controller_outcomes import (
     Synchronize,
     TaskChange,
 )
-from .core import TERMINAL_STATUSES
+from .core import TERMINAL_STATUSES, parse_timestamp_ms
 from .network import CloudService
 from .replication_controller import (
     ReplicationContext,
@@ -152,6 +152,7 @@ _CONTROLLER_METHODS: dict[str, tuple[str, str]] = {
     ),
     "_apply_sync": ("synchronization", "apply_sync"),
     "_cloud_failure": ("synchronization", "cloud_failure"),
+    "_sync_rejected": ("synchronization", "sync_rejected"),
     "_activate_persisted_resolution": (
         "account",
         "activate_persisted_resolution",
@@ -366,6 +367,9 @@ class ApplicationController:
                     (len(self.completions.pending) if hasattr(self, "completions") else 0)
                     + self.store.pending_task_plan_count()
                 ),
+                exchange_completions=lambda response: self._exchange_completions(
+                    response, force=True
+                ),
             )
         )
 
@@ -386,23 +390,49 @@ class ApplicationController:
             )
         )
 
-    def _exchange_completions(self, snapshot: dict[str, Any]) -> None:
+    def _reset_secondary_exchange_revisions(self) -> None:
+        self._last_exchanged_completions_revision: int | None = None
+        self._last_exchanged_task_plans_revision: int | None = None
+
+    def _exchange_completions(
+        self, snapshot: dict[str, Any], *, force: bool = False
+    ) -> None:
         if (self._closed or self._history_resolution_active or not self.user
                 or self.replication_mode != "centralized"):
             return
-        self._exchange_task_plans(snapshot)
+        self._exchange_task_plans(snapshot, force=force)
         journal = self.completions
         journal.local_only = not getattr(snapshot, "supports_completions", False)
         if journal.local_only:
             self._completion_error = ""
             self._render_save_status()
             return
+        try:
+            batch = journal.prepare(snapshot)
+        except (OSError, ValueError):
+            self._completion_error = self.strings.text("sync.completion_retry")
+            self._render_network()
+            return
+        snapshot_rev = snapshot.get("revision") if isinstance(snapshot, dict) else None
+        last_rev = getattr(self, "_last_exchanged_completions_revision", None)
+        if not batch or (
+            not force and not batch.changes and last_rev is not None and last_rev == snapshot_rev
+        ):
+            return
+        self._dispatch_completions_batch(journal, batch, snapshot_rev)
 
+    def _dispatch_completions_batch(
+        self, journal: Any, batch: Any, snapshot_rev: Any
+    ) -> None:
         def current() -> bool:
-            return (not self._closed and journal is self.completions
-                    and self.replication_mode == "centralized" and not self._history_resolution_active)
+            return (
+                not self._closed
+                and journal is self.completions
+                and self.replication_mode == "centralized"
+                and not self._history_resolution_active
+            )
 
-        def failed(error: Exception) -> None:
+        def failed(_error: Exception) -> None:
             if current():
                 self._completion_error = self.strings.text("sync.completion_retry")
                 self._render_network()
@@ -415,20 +445,17 @@ class ApplicationController:
             except (OSError, ValueError) as error:
                 failed(error)
                 return
+            self._last_exchanged_completions_revision = snapshot_rev
             self._completion_error = ""
             self._render()
             if more:
                 self._sync()
 
-        try:
-            batch = journal.prepare(snapshot)
-        except (OSError, ValueError) as error:
-            failed(error)
-            return
-        if batch:
-            self.cloud.exchange_completions(batch, ready, failed)
+        self.cloud.exchange_completions(batch, ready, failed)
 
-    def _exchange_task_plans(self, snapshot: dict[str, Any]) -> None:
+    def _exchange_task_plans(
+        self, snapshot: dict[str, Any], *, force: bool = False
+    ) -> None:
         if (
             self._closed
             or self._history_resolution_active
@@ -438,7 +465,23 @@ class ApplicationController:
             return
         if not getattr(snapshot, "supports_task_plans", False):
             return
+        try:
+            local_ids = {str(task["id"]) for task in self.tasks if task.get("id")}
+            batch = self.store.prepare_task_plan_batch(
+                snapshot, local_task_ids=local_ids
+            )
+        except (OSError, sqlite3.Error, SharedCoreError, ValueError):
+            self._render_network()
+            return
+        snapshot_rev = snapshot.get("revision") if isinstance(snapshot, dict) else None
+        last_rev = getattr(self, "_last_exchanged_task_plans_revision", None)
+        if not batch or not hasattr(self.cloud, "exchange_task_plans"):
+            return
+        if not force and not batch.changes and last_rev is not None and last_rev == snapshot_rev:
+            return
+        self._dispatch_task_plans_batch(batch, snapshot_rev)
 
+    def _dispatch_task_plans_batch(self, batch: Any, snapshot_rev: Any) -> None:
         def current() -> bool:
             return (
                 not self._closed
@@ -458,20 +501,12 @@ class ApplicationController:
             except (OSError, sqlite3.Error, SharedCoreError, ValueError) as error:
                 failed(error)
                 return
+            self._last_exchanged_task_plans_revision = snapshot_rev
             self._render()
             if more:
                 self._sync()
 
-        try:
-            local_ids = {str(task["id"]) for task in self.tasks if task.get("id")}
-            batch = self.store.prepare_task_plan_batch(
-                snapshot, local_task_ids=local_ids
-            )
-        except (OSError, sqlite3.Error, SharedCoreError, ValueError) as error:
-            failed(error)
-            return
-        if batch and hasattr(self.cloud, "exchange_task_plans"):
-            self.cloud.exchange_task_plans(batch, ready, failed)
+        self.cloud.exchange_task_plans(batch, ready, failed)
 
     def _build_replication_controller(self) -> ReplicationController:
         return ReplicationController(
@@ -505,11 +540,27 @@ class ApplicationController:
 
         @wraps(method)
         def dispatch(*args: Any, **kwargs: Any) -> Any:
-            result = method(*args, **kwargs)
-            if isinstance(result, ControllerOutcome):
-                self._apply_outcome(result)
-                return result.value
-            return result
+            sync_kind = {
+                "_apply_resolution": "bootstrap",
+                "_iroh_joined": "bootstrap",
+                "_apply_sync": "remote",
+                "_iroh_projection_changed": "remote",
+            }.get(name)
+            if name in {"_signed_in", "_signed_out", "_apply_resolution"}:
+                self._reset_secondary_exchange_revisions()
+            if name in {"_iroh_joined", "_iroh_projection_changed"}:
+                self._last_synced_ms = int(time.time() * 1000)
+            previous_kind = getattr(self, "_historical_sync_kind", None)
+            if sync_kind is not None:
+                self._historical_sync_kind = sync_kind
+            try:
+                result = method(*args, **kwargs)
+                if isinstance(result, ControllerOutcome):
+                    self._apply_outcome(result)
+                    return result.value
+                return result
+            finally:
+                self._historical_sync_kind = previous_kind
 
         self.__dict__[name] = dispatch
         return dispatch
@@ -764,6 +815,55 @@ class ApplicationController:
             previous_timer, provisional_timer_ids
         )
         self._apply_outcome(outcome)
+        self._suppress_historical_completion_alert(previous_timer)
+
+    def _suppress_historical_completion_alert(
+        self, previous_timer: dict[str, Any] | None
+    ) -> None:
+        kind = getattr(self, "_historical_sync_kind", None)
+        if kind is None or self.timer is None or self.timer.get("status") != "completed":
+            return
+        timer_id = self.timer.get("id")
+        if not timer_id:
+            return
+        if kind == "bootstrap":
+            self._notified_timer_id = timer_id
+            return
+        if previous_timer is not None and previous_timer.get("id") == timer_id:
+            return
+        completed_ms = self._completed_timer_timestamp_ms(self.timer)
+        session_started_ms = getattr(self, "_session_started_ms", 0)
+        now_ms = getattr(self, "_projection_now_ms", 0) or int(time.time() * 1000)
+        if (
+            completed_ms is None
+            or completed_ms < session_started_ms
+            or (now_ms - completed_ms) > 60_000
+        ):
+            self._notified_timer_id = timer_id
+
+    def _completed_timer_timestamp_ms(self, timer: dict[str, Any]) -> int | None:
+        timer_id = timer.get("id")
+        last_intent = timer.get("lastIntent")
+        candidates: list[Any] = [
+            timer.get("completedAt"),
+            timer.get("endedAt"),
+            last_intent.get("occurredAt") if isinstance(last_intent, dict) else None,
+        ]
+        for item in getattr(self, "history", ()):
+            if isinstance(item, dict) and item.get("timerId") == timer_id:
+                candidates.extend((item.get("completedAt"), item.get("endedAt")))
+                break
+        for raw in candidates:
+            ms = parse_timestamp_ms(raw if isinstance(raw, str) else None)
+            if ms is not None:
+                return ms
+        anchor_ms = parse_timestamp_ms(
+            timer.get("anchorAt") if isinstance(timer.get("anchorAt"), str) else None
+        )
+        planned = timer.get("plannedDurationMs")
+        if anchor_ms is not None and isinstance(planned, int):
+            return anchor_ms + max(0, planned - int(timer.get("elapsedBeforeAnchorMs", 0)))
+        return None
 
     def _install_projected_tasks(self, projection: ProjectionApplyV2) -> None:
         self.tasks = projection.tasks
@@ -792,10 +892,25 @@ class ApplicationController:
         self.cloud.bootstrap_resolved.connect(self._apply_resolution)
         self.cloud.bootstrap_conflict.connect(self._bootstrap_conflict)
         self.cloud.revision_available.connect(self._remote_revision_available)
+        if hasattr(self.cloud, "revision_stream_state_changed"):
+            self.cloud.revision_stream_state_changed.connect(
+                self._revision_stream_state_changed
+            )
+        if hasattr(self.cloud, "sync_rejected"):
+            self.cloud.sync_rejected.connect(self._sync_rejected)
         self.cloud.authorization_stale.connect(self._sync)
         self.cloud.failure.connect(self._cloud_failure)
         self.cloud.account_deleted.connect(self._account_deleted)
         self.cloud.account_deletion_failed.connect(self._account_deletion_failed)
+
+    def _revision_stream_state_changed(self, connected: bool) -> None:
+        if connected:
+            self._reset_secondary_exchange_revisions()
+        sync_timer = getattr(self, "sync_timer", None)
+        if sync_timer is not None:
+            interval = 60_000 if connected else 15_000
+            if sync_timer.interval() != interval:
+                sync_timer.setInterval(interval)
 
     def _connect_iroh(self) -> None:
         if self.iroh is None:

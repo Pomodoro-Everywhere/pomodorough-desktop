@@ -72,6 +72,10 @@ class TimerRenderState:
         return self.status in ACTIVE_STATUSES
 
     @property
+    def is_open_ended(self) -> bool:
+        return self.active and self.display_timer.get("openEnded") is True
+
+    @property
     def in_flow(self) -> bool:
         return in_flow_overtime(self.display_timer, self.elapsed)
 

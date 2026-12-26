@@ -6,7 +6,7 @@ from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QColor, QPainter, QPaintEvent, QPalette, QPen
 from PySide6.QtWidgets import QStyleOptionToolButton, QToolButton
 
-from .railway_palette import SIGNAL
+from .railway_palette import SIGNAL, STEEL, TICKET
 
 
 class SettingsButton(QToolButton):
@@ -26,14 +26,19 @@ class SettingsButton(QToolButton):
         self.setAccessibleDescription(description if attention else "")
         self.update()
 
+    def _gear_ink(self, painter: QPainter) -> QColor:
+        if self.isChecked():
+            return QColor(TICKET if self.isEnabled() else STEEL)
+        option = QStyleOptionToolButton()
+        self.initStyleOption(option)
+        return option.palette.color(QPalette.ColorRole.ButtonText)
+
     def paintEvent(self, event: QPaintEvent) -> None:
         super().paintEvent(event)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         if self.icon().isNull() and not self.text():
-            option = QStyleOptionToolButton()
-            self.initStyleOption(option)
-            self._paint_gear(painter, option.palette.color(QPalette.ColorRole.ButtonText))
+            self._paint_gear(painter, self._gear_ink(painter))
         if not self._attention:
             return
         painter.setPen(Qt.PenStyle.NoPen)

@@ -58,7 +58,8 @@ def test_network_page_never_scrolls_sideways_at_twice_the_font(app, tmp_path, lo
         window._show_screen(3)
         _process(app, 30)
         page = window.network_screen
-        assert page._scroll.horizontalScrollBar().maximum() == 0
+        assert page._scroll is None
+        assert window.settings_screen.horizontalScrollBar().maximum() == 0
         assert _clipped_labels(page._content) == []
 
 
@@ -75,7 +76,7 @@ def test_network_rows_return_to_one_line_when_room_comes_back(app, tmp_path):
         with _scaled_font(app, QApplication.font().pointSizeF() * 2.5):
             _process(app, 30)
             assert not _account_buttons_side_by_side(page)
-            assert page._scroll.horizontalScrollBar().maximum() == 0
+            assert window.settings_screen.horizontalScrollBar().maximum() == 0
         _process(app, 30)
         window.resize(1200, 800)
         _process(app, 30)
@@ -99,10 +100,12 @@ def test_network_room_actions_stack_when_the_panel_cannot_hold_them(app, tmp_pat
     with _tasks_window(app, tmp_path, "ar-XB", 600, 340) as window:
         window._show_screen(3)
         page = window.network_screen
+        page._iroh_route_requested = True
+        page.iroh_panel.setVisible(True)
         with _scaled_font(app, QApplication.font().pointSizeF() * 2.5):
             _process(app, 30)
             assert not _room_actions_side_by_side(page)
-            assert page._scroll.horizontalScrollBar().maximum() == 0
+            assert window.settings_screen.horizontalScrollBar().maximum() == 0
             assert _clipped_labels(page._content) == []
         _process(app, 30)
         assert _room_actions_side_by_side(page)
@@ -120,7 +123,7 @@ def test_network_route_name_wider_than_the_page_does_not_scroll_it_sideways(
             with _scaled_font(app, base * scale):
                 _process(app, 30)
                 margins = page._content.layout().contentsMargins()
-                room = page._scroll.viewport().width() - margins.left() - margins.right()
+                room = page._content.width() - margins.left() - margins.right()
                 if combo.minimumSizeHint().width() <= room:
                     continue
                 assert page._mode_row.minimumSize().width() <= room

@@ -23,6 +23,8 @@ class ShortcutWindow(MainWindowViewMixin, QWidget):
         self.actions = []
         strings = Strings("en")
         self.timer = TodayScreen(strings)
+        self.timer.finish_button.show()
+        self.timer.cancel_button.show()
         self.settings = SettingsScreen(
             strings,
             {

@@ -107,6 +107,7 @@ class AccountResolutionPorts:
     local_preview: Callable[[], dict[str, Any]] | None = None
     completion_count: Callable[[], int] = lambda: 0
     use_account_board: Callable[[], None] = lambda: None
+    exchange_completions: Callable[[dict[str, Any]], None] | None = None
 
 
 class AccountResolutionController:
@@ -253,6 +254,16 @@ class AccountResolutionController:
             self.resolution_retry_paused = True
             return done(EmitFailure(error))
         self.resolution_preview = response
+        capability_error = self._observe_open_ended_capability(
+            context.store, response
+        )
+        if capability_error is not None:
+            self._ports.apply_outcome(done(EmitFailure(capability_error)))
+        return self._prepare_bootstrap_resolution(context, plan)
+
+    def _prepare_bootstrap_resolution(
+        self, context: AccountResolutionContext, plan: dict[str, Any]
+    ) -> ControllerOutcome[None]:
         strategy = self._select_bootstrap_strategy(plan)
         if strategy is None:
             self.resolution_retry_paused = True
@@ -371,6 +382,24 @@ class AccountResolutionController:
             )
         )
 
+    @staticmethod
+    def _observe_open_ended_capability(
+        store: Any, response: dict[str, Any]
+    ) -> Exception | None:
+        supported = getattr(response, "supports_open_ended", None)
+        if not isinstance(supported, bool) or not hasattr(
+            store, "set_server_supports_open_ended"
+        ):
+            return None
+        try:
+            store.set_server_supports_open_ended(supported)
+        except (OSError, sqlite3.Error, SharedCoreError) as error:
+            capture_exception(error)
+            return error
+        except ValueError as error:
+            return error
+        return None
+
     def apply_resolution(self, response: dict[str, Any]) -> ControllerOutcome[None]:
         if self._sign_out_phase is not None:
             return done()
@@ -385,14 +414,23 @@ class AccountResolutionController:
                 **self._ports.response_timing(response),
             )
         except (OSError, sqlite3.Error, SharedCoreError) as error:
-            # D53: infra failure reports to Sentry, still pause+notice.
             capture_exception(error)
             self.resolution_retry_paused = True
             return done(EmitFailure(error))
         except (KeyError, TypeError, ValueError) as error:
-            # validation stays silent
             self.resolution_retry_paused = True
             return done(EmitFailure(error))
+        return self._finish_applied_resolution(context, response, notices)
+
+    def _finish_applied_resolution(
+        self,
+        context: AccountResolutionContext,
+        response: dict[str, Any],
+        notices: list[str],
+    ) -> ControllerOutcome[None]:
+        capability_error = self._observe_open_ended_capability(
+            context.store, response
+        )
         if self._use_account_board:
             self._ports.use_account_board()
             self._use_account_board = False
@@ -410,11 +448,18 @@ class AccountResolutionController:
             has_pending = context.store.has_sendable_sync_operations()
         except (OSError, sqlite3.Error, SharedCoreError) as error:
             capture_exception(error)
-            return self._sendable_fallback_value(context, notices, error)
+            return self._sendable_fallback_value(
+                context, notices, error, capability_error
+            )
         except ValueError as error:
-            # validation stays silent
-            return self._sendable_fallback_value(context, notices, error)
+            return self._sendable_fallback_value(
+                context, notices, error, capability_error
+            )
+        if not has_pending and self._ports.exchange_completions is not None:
+            self._ports.exchange_completions(response)
         effects: list[Any] = [SetAccountState(not has_pending)]
+        if capability_error is not None:
+            effects.append(EmitFailure(capability_error))
         if has_pending:
             effects.append(Synchronize())
         if notices:
@@ -422,9 +467,15 @@ class AccountResolutionController:
         return done(*effects)
 
     def _sendable_fallback_value(
-        self, context: AccountResolutionContext, notices: list[str], error: Exception
+        self,
+        context: AccountResolutionContext,
+        notices: list[str],
+        error: Exception,
+        capability_error: Exception | None = None,
     ) -> ControllerOutcome[None]:
         effects: list[Any] = [SetAccountState(False), EmitFailure(error)]
+        if capability_error is not None:
+            effects.append(EmitFailure(capability_error))
         if notices:
             effects.append(NoteRefusedChanges(tuple(notices)))
         return done(*effects)
