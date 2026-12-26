@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from PySide6.QtCore import QDateTime, QLocale, QSize, Qt, Signal
+from PySide6.QtCore import QDateTime, QEvent, QLocale, QObject, Qt, Signal
 from PySide6.QtWidgets import (
     QBoxLayout,
     QFrame,
@@ -178,7 +178,8 @@ class TodayScreen(QWidget):
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(6)
         self.clock = ClockWidget(self.strings)
-        self.clock.setMinimumSize(QSize(140, 140))
+        self.clock.setMinimumWidth(0)
+        self.clock_column.installEventFilter(self)
         self.clock_task = QLabel()
         self.clock_task.setObjectName("activeTaskTitle")
         self.clock_task.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -197,7 +198,7 @@ class TodayScreen(QWidget):
         self.typed_start_slot = QVBoxLayout()
         self.typed_start_slot.setContentsMargins(0, 2, 0, 2)
         self.typed_start_slot.setSpacing(0)
-        col.addWidget(self.clock, 0, Qt.AlignmentFlag.AlignHCenter)
+        col.addWidget(self.clock)
         col.addWidget(self.clock_task)
         col.addWidget(self.break_suggestion)
         col.addWidget(self.back_to_it)
@@ -329,7 +330,7 @@ class TodayScreen(QWidget):
 
     def apply_responsive_layout(self, viewport_width: int, viewport_height: int) -> None:
         wide = viewport_width >= _WIDE_BREAKPOINT_PX
-        self._apply_proportional_sizes(viewport_width, viewport_height, wide)
+        self._size_strip(viewport_height, wide)
         if wide == self._wide:
             return
         self._wide = wide
@@ -340,19 +341,16 @@ class TodayScreen(QWidget):
         if self._last_finished_args is not None:
             self._render_finished(*self._last_finished_args)
 
-    def _apply_proportional_sizes(
-        self, viewport_width: int, viewport_height: int, wide: bool
-    ) -> None:
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if watched is self.clock_column and event.type() == QEvent.Type.Resize:
+            self.clock.setFixedHeight(self.clock_column.contentsRect().width())
+        return super().eventFilter(watched, event)
+
+    def _size_strip(self, viewport_height: int, wide: bool) -> None:
         strip_ratio = 0.13 if wide else 0.064
         strip_h = max(44, min(120, round(viewport_height * strip_ratio)))
         self.strip_button.setMaximumHeight(strip_h)
         self.strip_button.setMinimumHeight(strip_h)
-        if wide:
-            dial_side = max(200, min(360, round(min(viewport_width * 0.34, viewport_height * 0.44))))
-        else:
-            dial_side = max(168, min(250, round(min(viewport_width * 0.58, viewport_height * 0.25))))
-        self.clock.setMaximumSize(QSize(dial_side, dial_side))
-        self.clock.setMinimumSize(QSize(dial_side, dial_side))
 
     def _arrange_wide(self) -> None:
         self._split.setDirection(QBoxLayout.Direction.LeftToRight)

@@ -71,6 +71,8 @@ class TodayScreenTests(unittest.TestCase):
                 dial_top = window.clock.mapTo(window, QPoint(0, 0)).y()
                 self.assertGreaterEqual(dial_top, 0)
                 self.assertLess(dial_top + window.clock.height(), top_left.y())
+                self.assertEqual(window.clock.width(), window.today_screen.clock_column.width())
+                self.assertEqual(window.clock.height(), window.clock.width())
 
     def test_row_rest_vs_focus_actions_and_keyboard_reorder(self) -> None:
         app = _app()
