@@ -1,6 +1,6 @@
 """Railway identity colors shared by the window chrome and the dial painter.
 
-The hex values match the web and Apple clients so every platform reads as
+The hex values come from the shared dial spec, so every platform reads as
 the same product. Qt palette roles still drive everything that must follow
 the OS theme; these constants only paint the brand surfaces (header band,
 navigation, primary action, departure board, progress arc).
@@ -8,19 +8,28 @@ navigation, primary action, departure board, progress arc).
 
 from PySide6.QtGui import QColor, QPalette
 
-SKY = "#d7efff"
-PLATFORM = "#142c5c"
-PLATFORM_DEEP = "#0c1b39"
-SIGNAL = "#ff604f"
+from . import dial_spec as spec
+
+# The brand palette lives in the shared dial spec; these names keep the
+# window chrome's vocabulary.
+SKY = spec.BRAND_SKY
+PLATFORM = spec.BRAND_PLATFORM
+PLATFORM_DEEP = spec.BRAND_PLATFORM_DEEP
+SIGNAL = spec.BRAND_SIGNAL
 # Coral for light palette surfaces, where SIGNAL stays below 3:1 (2.6:1 on
 # a light window). 4.8:1 on a light window, 5.5:1 on a white base, 3.7:1
 # against TICKET and 3.2:1 against TRACK.
-SIGNAL_DEEP = "#c23324"
-TICKET = "#f5d05b"
-PORCELAIN = "#f7f8f2"
-TRACK = "#111923"
-STEEL = "#8fa8b8"
-DANGER = "#c33d38"
+SIGNAL_DEEP = spec.BRAND_SIGNAL_DEEP
+TICKET = spec.BRAND_TICKET
+PORCELAIN = spec.BRAND_PORCELAIN
+TRACK = spec.BRAND_TRACK
+STEEL = spec.BRAND_STEEL
+MUTED = spec.BRAND_MUTED
+DANGER = spec.BRAND_DANGER
+# History blocks per break phase. The dial spec has no history colours, so
+# the breaks take the web history's teal and violet; focus takes the signal
+# accent for the palette (see signal_accent).
+HISTORY_BREAK_COLORS = {"short_break": "#13756b", "long_break": "#6754b4"}
 # WCAG 1.4.11 minimum for graphical objects next to each other.
 NON_TEXT_CONTRAST = 3.0
 # WCAG 1.4.3 minimum for normal-size text.

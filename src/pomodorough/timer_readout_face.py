@@ -95,8 +95,12 @@ def _first_fixed_pitch_family(probe: QFont) -> str | None:
     return None
 
 
-def _countdown_font(font: QFont) -> QFont:
-    countdown = _sized(font, _COUNTDOWN_SCALE)
+def _has_tabular_digits(font: QFont) -> bool:
+    metrics = QFontMetricsF(font)
+    return len({metrics.horizontalAdvance(digit) for digit in "0123456789"}) == 1
+
+
+def _monospace_countdown(countdown: QFont) -> QFont:
     families = _mono_family_candidates()
     countdown.setFamilies(families)
     countdown.setStyleHint(QFont.StyleHint.Monospace)
@@ -108,6 +112,19 @@ def _countdown_font(font: QFont) -> QFont:
         if fallback is not None and fallback not in families:
             countdown.setFamilies([*families, fallback])
     return countdown
+
+
+def _countdown_font(font: QFont) -> QFont:
+    """The widget's face with tabular digits, as the web countdown sets them.
+
+    A face without tabular figures would make the countdown jitter every
+    second, so it falls back to a fixed-pitch family.
+    """
+    countdown = _sized(font, _COUNTDOWN_SCALE)
+    countdown.setFeature(QFont.Tag("tnum"), 1)
+    if _has_tabular_digits(countdown):
+        return countdown
+    return _monospace_countdown(countdown)
 
 
 class ReadoutFace:

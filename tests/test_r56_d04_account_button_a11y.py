@@ -99,8 +99,9 @@ def test_signed_out_centralized_iroh_centralized_restores_a11y(
 @pytest.mark.parametrize(
     ("synced", "resolution", "switch_user", "tooltip_key", "a11y_key"),
     [
-        (True, False, None, "account.synced_tooltip", "account.synced"),
-        (False, False, None, "account.pending_tooltip", "account.pending"),
+        # Quiet sync: synced and pending present the same signed-in button.
+        (True, False, None, "account.signed_in_tooltip", "account.signed_in"),
+        (False, False, None, "account.signed_in_tooltip", "account.signed_in"),
         (
             False,
             True,

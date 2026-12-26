@@ -18,6 +18,7 @@ from enum import Enum, auto
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QObject, QSize, QTimer
+from PySide6.QtWidgets import QBoxLayout
 
 from . import task_picker_row
 from .task_picker_row import PickerFit
@@ -589,6 +590,12 @@ class TimerDialForm(QObject):
         """The picker row in a column whose content is room wide."""
         return task_picker_row.row_size(self._screen.task_selector_panel, room)
 
+    def _add_under_dial(self, readout: QBoxLayout) -> None:
+        # The break suggestion and the clock role's task name stay under
+        # the dial in both forms of the readout.
+        readout.addWidget(self._screen.break_suggestion)
+        readout.addWidget(self._screen.clock_task)
+
     def _arrange(self, compact: bool) -> None:
         screen = self._screen
         readout = screen.readout_layout
@@ -599,6 +606,7 @@ class TimerDialForm(QObject):
         if not compact:
             task_picker_row.set_stacked(picker, False)
             readout.addWidget(screen.clock, 1)
+            self._add_under_dial(readout)
             column.insertWidget(0, picker)
             return
         # The readout and the picker sit together in the middle of their
@@ -606,5 +614,6 @@ class TimerDialForm(QObject):
         column.removeWidget(picker)
         readout.addStretch(1)
         readout.addWidget(screen.clock)
+        self._add_under_dial(readout)
         readout.addWidget(picker)
         readout.addStretch(1)

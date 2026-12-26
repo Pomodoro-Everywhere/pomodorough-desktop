@@ -8,7 +8,7 @@ from datetime import date
 from typing import Any
 
 from PySide6.QtCore import QEvent, QPropertyAnimation, QSize, Qt, QTimer
-from PySide6.QtGui import QAction, QIcon, QKeySequence, QMouseEvent, QShortcut
+from PySide6.QtGui import QAction, QIcon, QKeySequence, QMouseEvent, QPalette, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QAbstractButton,
@@ -23,7 +23,6 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QStackedWidget,
     QStyle,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -36,13 +35,20 @@ from .desktop_settings import DesktopSettings
 from .duration_presets import DurationPresets
 from .floating_timer import FloatingTimer
 from .session_summary import credit_text, credited_focus
-from .font_families import DISPLAY_CONDENSED_CSS, MONO_CSS, UI_SANS_CSS
+from .settings_button import SettingsButton
+from .sync_attention_window import SyncAttentionWindowMixin
+from .break_night_window import BreakNightWindowMixin
+from .break_return_window import BreakReturnWindowMixin
+from .device_role import DEFAULT_ROLE
+from .device_role_window import DeviceRoleWindowMixin
+from .font_families import BRAND_CSS
 from .network_screen import PRIVACY_POLICY_URL as PRIVACY_POLICY_URL, NetworkScreen
 from .screen_navigation import ScreenNavigation as ScreenNavigation
 from .railway_palette import (
     DANGER,
     PLATFORM,
     PLATFORM_DEEP,
+    MUTED,
     PORCELAIN,
     SIGNAL,
     STEEL,
@@ -106,13 +112,17 @@ class PageStack(QStackedWidget):
         return False
 
 
-def _railway_stylesheet() -> str:
+def _railway_stylesheet(palette: QPalette | None = None) -> str:
     """Use the system theme for large surfaces and keep selected tabs distinct."""
-    band, ink = band_colors(QApplication.palette())
-    muted = STEEL if band == PLATFORM else "#4c6378"
+    band, ink = band_colors(palette or QApplication.palette())
+    muted = STEEL if band == PLATFORM else MUTED
     ring = TICKET if band == PLATFORM else "@signal"
     return (
         f"QWidget#headerBand, QFrame#timerDock {{ background: {band}; border-radius: 15px; }}\n"
+        # Quiet sync: the one message wears the ticket colour; dark ink keeps
+        # well over 4.5:1 on it in both themes.
+        f"QFrame#syncAttention {{ background: {TICKET}; border-radius: 15px; }}\n"
+        f"QFrame#syncAttention QLabel {{ color: {TRACK}; }}\n"
         "QScrollArea#navScroll, QScrollArea#navScroll > QWidget > QWidget { background: transparent; }\n"
         # Qt paints a native bevel when background and border are both
         # transparent, so the idle tab wears the band color as its border.
@@ -149,15 +159,22 @@ def _railway_stylesheet() -> str:
     )
 
 
-class MainWindowViewMixin:
+class MainWindowViewMixin(
+    SyncAttentionWindowMixin, BreakNightWindowMixin, BreakReturnWindowMixin,
+    DeviceRoleWindowMixin,
+):
     def _build_ui(self) -> None:
         root = QWidget()
         root.setObjectName("root")
         self.setCentralWidget(root)
         self.outer_layout = QVBoxLayout(root)
+        self._build_break_night()
         self._build_header()
+        self._build_sync_attention()
         self._build_pages()
         self._connect_screen_signals()
+        self._build_break_return()
+        self._build_device_role()
         self._build_shortcuts()
         self.notice.connect(self._show_notice)
         self._refresh_stylesheet()
@@ -208,7 +225,7 @@ class MainWindowViewMixin:
     def _build_header_actions(self, header: QHBoxLayout) -> None:
         self._timer_running = False
         self._restore_settings = False
-        self.settings_button = QToolButton()
+        self.settings_button = SettingsButton()
         self.settings_button.setObjectName("settingsButton")
         self.settings_button.setCheckable(True)
         self.settings_button.setMinimumSize(40, 40)
@@ -438,6 +455,13 @@ class MainWindowViewMixin:
 
     def eventFilter(self, watched, event):
         if (
+            event.type() == QEvent.Type.MouseButtonPress
+            and isinstance(event, QMouseEvent)
+            and event.button() == Qt.MouseButton.LeftButton
+            and self._device_role == "dial"
+        ):
+            self._show_clock_controls()
+        elif (
             event.type() == QEvent.Type.MouseButtonPress
             and isinstance(event, QMouseEvent)
             and event.button() == Qt.MouseButton.LeftButton
@@ -710,7 +734,8 @@ class MainWindowViewMixin:
             focus_targets[index].setFocus(Qt.FocusReason.ShortcutFocusReason)
 
     def _apply_responsive_layout(self) -> None:
-        landscape = self.width() > self.height()
+        # DESIGN 6: the remote has no dial beside its controls.
+        landscape = self.width() > self.height() and self._device_role != "remote"
         compact = self.width() < 780 or self.height() < 540
         if landscape == self._landscape and compact == self._compact:
             return
@@ -952,8 +977,10 @@ class MainWindowViewMixin:
                 (task["title"] for task in self.tasks if task["id"] == task_id),
                 self.known_tasks.get(task_id, {}).get("title", "") if task_id else "",
             )
+        self.timer_screen.clock_task.setText(title)
         label = self.timer_screen.active_task_context
-        if self._immersive and title:
+        # DESIGN 6: the clock shows the name under its dial instead.
+        if self._immersive and title and self._device_role != "dial":
             label.setText(label.fontMetrics().elidedText(
                 title, Qt.TextElideMode.ElideRight, self.clock.width()
             ))
@@ -991,7 +1018,7 @@ class MainWindowViewMixin:
         if running and self.settings_button.isChecked() and not self._focused_widget_is_text_input():
             self.settings_button.setChecked(False)
             self._restore_settings = True
-        elif not running and self._restore_settings:
+        elif not running and self._restore_settings and self._device_role == DEFAULT_ROLE:
             self.settings_button.setChecked(True)
 
     def _render(self) -> None:
@@ -1034,7 +1061,10 @@ class MainWindowViewMixin:
                 mutations_enabled=not self._history_resolution_active,
             )
             self._last_full_render_key = data_key
+        self._render_break_moment(state)
         self._render_completion_notification(state.source_timer, state.status)
+        self._follow_break_sky(state.source_timer)
+        self._render_device_role(state)
 
     def _render_transition(self, state: TimerRenderState, tick_fast: bool) -> None:
         key = (state.source_timer.get("id"), state.status)
@@ -1228,15 +1258,18 @@ class MainWindowViewMixin:
                     locally_saved = count > 0
                 else:
                     waiting += count
-            if waiting:
-                message = self.strings.plural("sync.waiting", waiting)
-            elif getattr(self, "_account_synced", False):
+            synced = bool(getattr(self, "_account_synced", False))
+            detail = self._sync_detail(waiting, synced)
+            if detail is not None:
+                message = detail
+            elif synced:
                 message = self.strings.text("sync.saved")
             if locally_saved:
                 message += " · " + self.strings.text("sync.completion_local")
             if getattr(self, "_completion_error", ""):
                 message += " · " + self._completion_error
         self.network_screen.set_save_status(message)
+        self._render_sync_attention()
 
     def _render_account_button_mode(self) -> None:
         enabled = self.replication_mode == "centralized"
@@ -1252,7 +1285,6 @@ class MainWindowViewMixin:
                 history_resolution_active=bool(
                     getattr(self, "_history_resolution_active", False)
                 ),
-                account_synced=bool(getattr(self, "_account_synced", False)),
             )
             tooltip = presentation.tooltip
             accessible = presentation.accessible_name
@@ -1357,7 +1389,7 @@ class MainWindowViewMixin:
         )
 
     def _refresh_stylesheet(self) -> None:
-        palette_key = QApplication.palette().cacheKey()
+        palette_key = (QApplication.palette().cacheKey(), self._night_key())
         font_scale = _app_font_scale()
         if palette_key == self._palette_key and font_scale == getattr(
             self, "_font_scale", None
@@ -1365,27 +1397,32 @@ class MainWindowViewMixin:
             return
         self._palette_key = palette_key
         self._font_scale = font_scale
-        self.setStyleSheet(
-            "\n".join(  # noqa: FLY002 - screen styles compose independently
-                (
-                    self._stylesheet(),
-                    TimerScreen.stylesheet(),
-                    TasksScreen.stylesheet(),
-                    ArrivalsScreen.stylesheet(),
-                    NetworkScreen.stylesheet(),
-                )
+        palette = self._window_palette()
+        sheet = "\n".join(  # noqa: FLY002 - screen styles compose independently
+            (
+                self._stylesheet(palette),
+                TimerScreen.stylesheet(palette),
+                TasksScreen.stylesheet(palette),
+                ArrivalsScreen.stylesheet(palette),
+                NetworkScreen.stylesheet(palette),
             )
         )
+        # Dialogs, menus and message boxes of the window inherit its sheet but
+        # keep the day palette, so the night sheet stays on the central widget.
+        self.setStyleSheet(sheet)
+        night = self._night_stylesheet(sheet)
+        self.centralWidget().setStyleSheet("" if night == sheet else night)
 
     @staticmethod
-    def _stylesheet() -> str:
+    def _stylesheet(palette: QPalette | None = None) -> str:
+        palette = palette or QApplication.palette()
         scale = _app_font_scale()
         sheet = """
-        QWidget#root { background: palette(window); color: palette(window-text); font-family: @ui_sans; font-size: 12px; }
-        QLabel#brand { color: palette(window-text); font-family: @condensed; font-size: 24px; font-weight: 900; letter-spacing: 2px; }
-        QLabel#tagline, QLabel#device { color: palette(window-text); font-family: @mono; font-size: 9px; letter-spacing: 2px; }
+        QWidget#root { background: palette(window); color: palette(window-text); font-family: @brand; font-size: 12px; }
+        QLabel#brand { color: palette(window-text); font-family: @brand; font-size: 24px; font-weight: 900; letter-spacing: 2px; }
+        QLabel#tagline, QLabel#device { color: palette(window-text); font-family: @brand; font-size: 9px; letter-spacing: 2px; }
         QFrame#ticket { background: palette(base); color: palette(text); border: 1px solid @steel; border-radius: 16px; }
-        QLabel#sectionTitle { color: palette(text); font-family: @condensed; font-size: 14px; font-weight: 900; letter-spacing: 1px; }
+        QLabel#sectionTitle { color: palette(text); font-family: @brand; font-size: 14px; font-weight: 900; letter-spacing: 1px; }
         QPushButton { min-height: 29px; background: palette(button); color: palette(text); border: 2px solid @border; border-radius: 11px; padding: 3px 7px; font-weight: 700; }
         QPushButton:hover { border-color: @steel; }
         QPushButton:pressed { border-color: @signal; }
@@ -1395,12 +1432,16 @@ class MainWindowViewMixin:
         QPushButton#dangerButton:disabled { color: palette(window-text); border-color: palette(dark); background: palette(midlight); }
         QPushButton#primaryButton { min-height: 36px; font-size: 14px; }
         QPushButton#accountButton { min-width: 72px; max-width: 150px; }
-        QPushButton#accountButton[authenticated="true"] { min-width: 36px; max-width: 36px; min-height: 36px; max-height: 36px; padding: 0; }
-        QPushButton[screen="true"] { min-width: 64px; font-family: @ui_sans; }
+        QPushButton#accountButton[compact="true"] { min-width: 36px; max-width: 36px; min-height: 36px; max-height: 36px; padding: 0; }
+        QPushButton[screen="true"] { min-width: 64px; font-family: @brand; }
         QToolButton#settingsButton { font-size: 24px; }
-        QLabel#microLabel { color: palette(text); font-family: @mono; font-size: 9px; letter-spacing: 1px; }
+        QLabel#microLabel { color: palette(text); font-family: @brand; font-size: 9px; letter-spacing: 1px; }
         QLabel#currentTask { color: palette(window-text); font-weight: 700; }
-        QLabel#taskSubtitle { color: palette(text); font-family: @mono; font-size: 9px; letter-spacing: 1px; }
+        QLabel#clockTask { color: palette(window-text); font-family: @brand; font-size: 24px; font-weight: 700; }
+        QLabel#breakSuggestion { color: palette(window-text); font-family: @brand; font-size: 24px; font-weight: 700; }
+        QLabel#backToItTitle { color: palette(text); font-family: @brand; font-size: 14px; font-weight: 900; }
+        *[deviceRole="remote"] QPushButton, *[deviceRole="remote"] QComboBox, *[deviceRole="remote"] QPushButton#primaryButton { font-size: 20px; min-height: 48px; }
+        QLabel#taskSubtitle { color: palette(text); font-family: @brand; font-size: 9px; letter-spacing: 1px; }
         QComboBox, QLineEdit, QPlainTextEdit { min-height: 29px; background: palette(base); color: palette(text); border: 2px solid @border; border-radius: 8px; padding: 2px 6px; placeholder-text-color: @placeholder; }
         QComboBox:focus, QLineEdit:focus, QPlainTextEdit:focus, QSpinBox:focus { border: 3px solid @signal; }
         QCheckBox::indicator { border: 2px solid palette(text); background: palette(base); }
@@ -1408,10 +1449,9 @@ class MainWindowViewMixin:
         QCheckBox::indicator:disabled { border-color: palette(dark); }
         QCheckBox::indicator:checked:disabled { background: palette(dark); }
         QStatusBar { background: palette(window); color: palette(window-text); }
-        """ + _railway_stylesheet()
-        palette = QApplication.palette()
+        """ + _railway_stylesheet(palette)
         sheet = (
-            sheet.replace("@ui_sans", UI_SANS_CSS).replace("@condensed", DISPLAY_CONDENSED_CSS).replace("@mono", MONO_CSS)
+            sheet.replace("@brand", BRAND_CSS)
             .replace("font-size: 12px", f"font-size: {9.0 * scale:.1f}pt").replace("font-size: 24px", f"font-size: {18.0 * scale:.1f}pt")
             .replace("font-size: 14px", f"font-size: {10.5 * scale:.1f}pt").replace("font-size: 9px", f"font-size: {6.75 * scale:.1f}pt")
             .replace("@steel", STEEL).replace("@signal", signal_accent(palette)).replace("@danger", danger_text(palette))

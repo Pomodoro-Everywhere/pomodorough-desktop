@@ -5,6 +5,7 @@ import math
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
 
+from .dial_spec import BRAND_MINT
 from .railway_palette import PORCELAIN, TICKET
 
 # Launch above and below the row, leaving a clear lane through adjacent dots.
@@ -17,7 +18,7 @@ _FINALE_RAYS = (
     (-68, 20.5), (-52, 16.0), (-36, 18.8), (-18, 15.2), (0, 17.5), (20, 15.8), (38, 19.0), (54, 16.4), (69, 20.2),
     (108, 18.5), (126, 14.8), (144, 19.2), (165, 15.5), (186, 18.9), (207, 15.2), (228, 19.4), (249, 17.8),
 )
-_MOON_MINT = "#a8e7d7"
+_MOON_MINT = BRAND_MINT
 _IGNITION = 0.24
 _FINALE_IGNITION = 0.42
 

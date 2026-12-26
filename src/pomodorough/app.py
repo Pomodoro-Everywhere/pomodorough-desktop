@@ -10,6 +10,7 @@ from PySide6.QtCore import QLockFile, QStandardPaths, QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
+from .font_families import apply_brand_typeface
 from .iroh_network import IrohService
 from .network import CloudService
 from .sentry_monitoring import capture_exception, init_sentry_from_environment
@@ -46,16 +47,22 @@ def _report_second_instance() -> int:
     return SECOND_INSTANCE_EXIT_CODE
 
 
-def main() -> int:
-    init_sentry_from_environment()
+def _application() -> tuple[QApplication, QIcon]:
     app = QApplication(sys.argv)
     app.setApplicationName("Pomodorough")
     app.setApplicationDisplayName("Pomodorough")
     app.setOrganizationName("egigoka")
     app.setDesktopFileName("me.egigoka.Pomodorough")
+    apply_brand_typeface(app)
     icon = QIcon(str(resource_path("icon.svg")))
     app.setWindowIcon(icon)
     app.setQuitOnLastWindowClosed(True)
+    return app, icon
+
+
+def main() -> int:
+    init_sentry_from_environment()
+    app, icon = _application()
 
     instance_lock = _instance_lock()
     if not instance_lock.tryLock(0):

@@ -102,33 +102,36 @@ def test_no_account_hides_pending_sync_in_the_cli(store: Store) -> None:
     assert [item["pending"] for item in arrivals] == [False]
 
 
-def test_account_shows_pending_sync(store: Store) -> None:
+def test_account_queues_changes_but_the_screen_stays_quiet(store: Store) -> None:
+    # Quiet sync (DESIGN §4): the queue is counted and the CLI still reports it,
+    # but the terminal screen says nothing about healthy sync.
     store.set_user(ACCOUNT)
     timer = _queue_every_kind(store)
 
     state = timer.state(now_ms=31_000)
     screen = _screen(timer)
+    status = _cli(store, "status")
 
     assert timer.sync_route_active
     assert all(state[count] > 0 for count in PENDING_COUNTS)
+    assert "pending sync" not in screen
     for key in ("terminal.pending_commands", "terminal.pending_durations",
                 "terminal.pending_auto_start"):
-        assert "pending sync" in screen
         assert any(
-            timer.strings.plural(key, count) in screen for count in range(1, 6)
+            timer.strings.plural(key, count) in status for count in range(1, 6)
         ), key
-    assert timer.strings.text("tui.pending_mark") in screen
     assert [item["pending"] for item in timer.retained_history(now_ms=31_000)] == [True]
 
 
 def test_account_removed_hides_pending_sync_again(store: Store) -> None:
     store.set_user(ACCOUNT)
     timer = _queue_every_kind(store)
-    assert "pending sync" in _screen(timer)
+    assert "pending sync" in _cli(store, "status")
 
     store.set_user(None)
 
     assert "pending sync" not in _screen(timer)
+    assert "pending sync" not in _cli(store, "status")
     assert not timer.sync_route_active
 
 
@@ -147,6 +150,6 @@ def test_account_waiting_for_history_resolution_counts_as_an_account(
 
 def test_history_resolution_line_does_not_depend_on_the_route() -> None:
     state = {count: 0 for count in PENDING_COUNTS} | {"historyResolutionPending": True}
-    assert tui._pending_lines(state, Strings("en")) == [
+    assert tui._sync_attention_lines(state, Strings("en")) == [
         Strings("en").text("terminal.history_resolution_pending")
     ]

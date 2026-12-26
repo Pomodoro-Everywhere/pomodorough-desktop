@@ -1,91 +1,37 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Any
 
-from PySide6.QtCore import QEasingCurve, QEvent, QPointF, QRectF, QSize, QSizeF, Qt, QVariantAnimation
+from PySide6.QtCore import (
+    QEvent,
+    QPointF,
+    QRectF,
+    QSize,
+    QSizeF,
+    Qt,
+    QVariantAnimation,
+)
 from PySide6.QtGui import (
     QColor,
     QFont,
-    QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
     QPixmap,
-    QPolygonF,
     QRadialGradient,
 )
 from PySide6.QtWidgets import QSizePolicy, QStyle, QWidget
 
+from . import dial_scene as scene
+from . import dial_spec as spec
 from .dial_celebration import paint_earned_dot
 from .localization import Strings
-from .railway_palette import (
-    PLATFORM,
-    PLATFORM_DEEP,
-    PORCELAIN,
-    SIGNAL_DEEP,
-    STEEL,
-    TICKET,
-    TRACK,
-    contrast_ratio,
-    signal_accent,
-)
+from .railway_palette import signal_accent
 from .timer_readout_face import LEAST_SCALE, ReadoutFace, ReadoutState
-
-_DAYLIGHT_STOPS: tuple[tuple[float, str], ...] = (
-    (0.0, "#4daff9"),
-    (0.42, "#a3e2ff"),
-    (0.77, "#fff5cd"),
-)
-_VALLEY_RIDGE: tuple[tuple[float, float], ...] = (
-    (0, 75), (17, 62), (21, 67), (25, 66), (40, 78), (54, 80), (69, 73),
-    (80, 65), (84, 67), (93, 60), (100, 64), (100, 100), (0, 100),
-)
-_FOOTHILLS_RIDGE: tuple[tuple[float, float], ...] = (
-    (0, 71), (9, 66), (21, 73), (25, 72), (37, 80), (49, 83), (63, 79),
-    (68, 80), (84, 70), (89, 71), (100, 64), (100, 100), (0, 100),
-)
-_VALLEY_POLYGON = QPolygonF([QPointF(x, y) for x, y in _VALLEY_RIDGE])
-_FOOTHILLS_POLYGON = QPolygonF([QPointF(x, y) for x, y in _FOOTHILLS_RIDGE])
-
-
-def _blend_rgba(first: QColor, second: QColor, share: float) -> QColor:
-    clamped = max(0.0, min(1.0, share))
-    return QColor.fromRgbF(
-        first.redF() + (second.redF() - first.redF()) * clamped,
-        first.greenF() + (second.greenF() - first.greenF()) * clamped,
-        first.blueF() + (second.blueF() - first.blueF()) * clamped,
-        first.alphaF() + (second.alphaF() - first.alphaF()) * clamped,
-    )
-
-
-def _gradient_color(stops: tuple[tuple[float, str], ...], offset: float) -> QColor:
-    if offset <= stops[0][0]:
-        return QColor(stops[0][1])
-    for (start, start_hex), (end, end_hex) in zip(stops, stops[1:]):
-        if offset <= end:
-            span = end - start
-            share = (offset - start) / span if span > 0 else 0.0
-            return _blend_rgba(QColor(start_hex), QColor(end_hex), share)
-    return QColor(stops[-1][1])
-
-
-def _focus_backdrop_at(x_pct: float, y_pct: float) -> QColor:
-    point = QPointF(x_pct, y_pct)
-    if _FOOTHILLS_POLYGON.containsPoint(point, Qt.FillRule.OddEvenFill):
-        return QColor("#174562")
-    if _VALLEY_POLYGON.containsPoint(point, Qt.FillRule.OddEvenFill):
-        return QColor("#317786")
-    return _gradient_color(_DAYLIGHT_STOPS, y_pct / 100.0)
-
-
-def _focus_tick_color(x_pct: float, y_pct: float) -> QColor:
-    backdrop = _focus_backdrop_at(x_pct, y_pct)
-    return max(
-        (QColor(PLATFORM_DEEP), QColor(PORCELAIN)),
-        key=lambda ink: contrast_ratio(ink, backdrop),
-    )
 
 
 @dataclass(frozen=True)
@@ -97,7 +43,7 @@ class _ClockGeometry:
 
     @classmethod
     def for_widget(cls, widget: QWidget) -> _ClockGeometry:
-        side = min(widget.width(), widget.height()) * 0.96
+        side = min(widget.width(), widget.height())
         dial = QRectF(
             (widget.width() - side) / 2,
             (widget.height() - side) / 2,
@@ -106,9 +52,13 @@ class _ClockGeometry:
         )
         return cls(side, dial, dial.center(), side / 2)
 
+    def unit(self) -> float:
+        """Widget pixels per unit of the spec's 100-unit square."""
+        return self.side / 100
+
     def arc_rect(self) -> QRectF:
-        inset = self.radius * 0.027
-        return self.dial.adjusted(inset, inset, -inset, -inset)
+        ring = spec.RING_RADIUS * self.unit()
+        return QRectF(self.center.x() - ring, self.center.y() - ring, 2 * ring, 2 * ring)
 
     def display_board(self) -> QRectF:
         return QRectF(
@@ -138,20 +88,6 @@ class _SkyHandoff:
     previous_arc: float = 0.0
 
 
-def _sky_orbit(position: float, visibility: float, *, departing: bool) -> tuple[float, float, float]:
-    """Rotate the light's center around the dial while keeping the crescent upright."""
-    x, height = 16 * position, 34 - 4 * position ** 2
-    radius = math.hypot(x, height)
-    start = math.atan2(x, height)
-    edge = math.radians(70 if departing else -70)
-    # Overlap the two arcs at twilight. Fade only on the outer half of each arc.
-    travel = min(1.0, (1 - visibility) / 0.52)
-    angle = start + (edge - start) * travel
-    fade = max(0.0, 2 * travel - 1)
-    opacity = 1 - fade * fade * (3 - 2 * fade)
-    return 50 + radius * math.sin(angle), 50 - radius * math.cos(angle), opacity
-
-
 class _ClockRenderer:
     def __init__(
         self,
@@ -170,6 +106,9 @@ class _ClockRenderer:
         self.geometry = geometry
         self.time_text = time_text
         self.phase_id = phase_id
+        self.theme = scene.theme_for(phase_id)
+        # Ink of the night side while the sky changes; a break keeps its own.
+        self.night_theme = self.theme
         self.daylight_ink = phase_id == "focus"
         self.night = float(not self.daylight_ink)
         self.twilight = 0.0
@@ -221,41 +160,67 @@ class _ClockRenderer:
             phase_id=handoff.previous_phase, progress=handoff.previous_arc,
             tick_count=handoff.previous_ticks,
         )
-        self.night = handoff.fraction if outgoing.daylight_ink else 1 - handoff.fraction
+        if outgoing.daylight_ink:
+            self.night = handoff.fraction
+        else:
+            self.night = 1 - handoff.fraction
+            self.night_theme = outgoing.theme
         # A continuous ink blend would disappear against the sky at twilight.
         self.twilight = 1 - abs(2 * handoff.fraction - 1)
-        self.daylight_ink = self.night < 0.5
-        twilight = math.sin(self.night * math.pi)
-        outgoing._paint_sky()
-        self.painter.save()
-        self.painter.setOpacity(handoff.fraction)
-        self._paint_sky()
-        self.painter.restore()
-        tint = self._paint_blue_hour(twilight)
+        self.daylight_ink = self.night < spec.TRANSITION_INK_SWITCH
+        twilight = self.twilight
+        with self._in_dial_units():
+            scene.paint_sky(self.painter, outgoing.theme)
+            self.painter.setOpacity(handoff.fraction)
+            scene.paint_sky(self.painter, self.theme)
+            self.painter.setOpacity(1.0)
+            scene.paint_twilight_sky(self.painter, twilight)
         outgoing._paint_phase(
             1 - handoff.fraction, handoff.previous_progress,
             departing=not handoff.rewinding, twilight=twilight,
         )
         self._paint_phase(handoff.fraction, departing=handoff.rewinding, twilight=twilight)
-        outgoing._paint_clipped_mountains(1.0, twilight, tint)
-        self._paint_clipped_mountains(handoff.fraction, twilight, tint)
+        outgoing._paint_land(1.0)
+        self._paint_land(handoff.fraction)
         return outgoing
 
     def paint_static_background(self) -> None:
         if not self._has_drawable_size():
             return
-        self._paint_face()
+        with self._in_dial_units():
+            scene.paint_sky(self.painter, self.theme)
+        self._paint_land(1.0)
 
-    def _ink(self, night: str) -> QColor:
-        if self.daylight_ink:
-            return _blend_rgba(QColor(PLATFORM_DEEP), QColor('black'), self.twilight)
-        return _blend_rgba(QColor(night), QColor("white"), self.twilight)
+    @contextmanager
+    def _in_dial_units(self) -> Iterator[QPainter]:
+        """Paint in the spec's 100-unit square, clipped to the disc."""
+        dial = self.geometry.dial
+        painter = self.painter
+        painter.save()
+        clip = QPainterPath()
+        clip.addEllipse(dial)
+        painter.setClipPath(clip)
+        painter.translate(dial.topLeft())
+        painter.scale(dial.width() / 100, dial.height() / 100)
+        try:
+            yield painter
+        finally:
+            painter.restore()
+
+    def _ink_theme(self) -> spec.DialTheme:
+        return spec.FOCUS if self.daylight_ink else self.night_theme
+
+    def _ink(self, color: str) -> QColor:
+        # Deepen dark ink toward black and light ink toward white at twilight. The square
+        # root deepens early: the crossfading land under the dots is mid-toned by a quarter.
+        target = QColor("black") if self.daylight_ink else QColor("white")
+        return scene.blend_rgba(QColor(color), target, math.sqrt(self.twilight))
 
     def _paint_dots(self) -> None:
         radius = self.geometry.radius
         center = self.geometry.center
         dot_radius = radius * 0.019
-        ink = self._ink(TICKET)
+        ink = self._ink(self._ink_theme().digits)
         device = self.painter.device()
         celebration = device.celebration_time if isinstance(device, ClockWidget) else None
         for index in range(4):
@@ -268,94 +233,12 @@ class _ClockRenderer:
             self.painter.setBrush(ink if index < self.dots else Qt.BrushStyle.NoBrush)
             self.painter.drawEllipse(point, dot_radius, dot_radius)
 
-    def _paint_sky(self) -> None:
-        dial = self.geometry.dial
-        painter = self.painter
-        painter.save()
-        clip = QPainterPath()
-        clip.addEllipse(dial)
-        painter.setClipPath(clip)
-        painter.translate(dial.topLeft())
-        painter.scale(dial.width() / 100, dial.height() / 100)
-        sky = QLinearGradient(0, 0, 0, 100)
-        if self.phase_id == "focus":
-            for stop, color in _DAYLIGHT_STOPS:
-                sky.setColorAt(stop, QColor(color))
-        elif self.phase_id == "short_break":
-            sky.setColorAt(0, QColor("#0c233c"))
-            sky.setColorAt(0.56, QColor("#16394f"))
-            sky.setColorAt(1, QColor("#198b94"))
-        else:
-            sky.setColorAt(0, QColor(PLATFORM_DEEP))
-            sky.setColorAt(0.56, QColor(PLATFORM))
-            sky.setColorAt(1, QColor("#674da6"))
-        painter.fillRect(QRectF(0, 0, 100, 100), sky)
-        painter.restore()
-
-    def _paint_blue_hour(self, twilight: float) -> QColor:
-        if self.daylight_ink:
-            mid = _blend_rgba(QColor("#82b8de"), QColor("#74acd5"), min(1.0, self.night * 2.0))
-            alpha = twilight ** 1.05
-        else:
-            mid = _blend_rgba(QColor("#3f6f98"), QColor("#1c405e"), max(0.0, (self.night - 0.5) * 2.0))
-            alpha = twilight ** 0.85
-        if alpha <= 0.001:
-            return mid
-        dial = self.geometry.dial
-        painter = self.painter
-        painter.save()
-        clip = QPainterPath()
-        clip.addEllipse(dial)
-        painter.setClipPath(clip)
-        painter.translate(dial.topLeft())
-        painter.scale(dial.width() / 100, dial.height() / 100)
-        sky = QLinearGradient(0, 0, 0, 100)
-        top = _blend_rgba(mid, QColor("#163a5f"), 0.22)
-        horizon = _blend_rgba(mid, QColor("#e39b78"), 0.42 * twilight * twilight)
-        for stop, color in ((0.0, top), (0.24, mid), (0.74, mid), (1.0, horizon)):
-            tint = QColor(color)
-            tint.setAlphaF(min(1.0, alpha))
-            sky.setColorAt(stop, tint)
-        painter.fillRect(QRectF(0, 0, 100, 100), sky)
-        painter.restore()
-        return mid
-
-    def _paint_clipped_mountains(
-        self, opacity: float, twilight: float = 0.0, tint: QColor | None = None,
-    ) -> None:
-        dial = self.geometry.dial
-        painter = self.painter
-        painter.save()
-        painter.setOpacity(opacity)
-        clip = QPainterPath()
-        clip.addEllipse(dial)
-        painter.setClipPath(clip)
-        painter.translate(dial.topLeft())
-        painter.scale(dial.width() / 100, dial.height() / 100)
-        painter.setPen(Qt.PenStyle.NoPen)
-        self._paint_mountains(self._light(), twilight, tint)
-        painter.restore()
-
-    def _paint_face(self) -> None:
-        self._paint_sky()
-        self._paint_clipped_mountains(1.0)
-
-    def _light(self) -> QColor:
-        return QColor({"short_break": "#a8e7d7", "long_break": TICKET}.get(self.phase_id, "#fff6b0"))
-
-    def _paint_stars(self, night: float, x_light: float, y_light: float, visibility: float) -> None:
-        painter = self.painter
-        painter.save()
-        painter.setBrush(QColor(PORCELAIN))
-        for x, y, radius in (
-            (26, 20, 0.43), (34, 15, 0.32), (38, 18, 0.5), (47, 12, 0.27),
-            (59, 16, 0.26), (67, 21, 0.5), (74, 18, 0.35), (55, 22, 0.25),
-        ):
-            distance = math.hypot(x_light - x, y_light - y)
-            clearance = max(0.0, min(1.0, (distance - 7) / 6))
-            painter.setOpacity(visibility * clearance * night ** (0.5 / radius) * 0.9)
-            painter.drawEllipse(QPointF(x, y), radius, radius)
-        painter.restore()
+    def _paint_land(self, opacity: float) -> None:
+        """Peaks, snow, valley, foothills and the rim, in spec order."""
+        with self._in_dial_units() as painter:
+            painter.setOpacity(opacity)
+            scene.paint_land(painter, self.theme)
+            scene.paint_rim(painter, self.theme)
 
     def _effective_progress(self) -> float:
         widget = self.painter.device()
@@ -371,155 +254,63 @@ class _ClockRenderer:
         departing: bool = False,
         twilight: float = 0.0,
     ) -> None:
-        dial = self.geometry.dial
-        painter = self.painter
         if progress is None:
             progress = self._effective_progress()
         position = progress * 2 - 1
-        x, y, light = _sky_orbit(position, visibility, departing=departing)
-        focus = self.phase_id == "focus"
-        night = 0 if focus else 1 - 0.45 * position ** 2
-        painter.save()
-        clip = QPainterPath()
-        clip.addEllipse(dial)
-        painter.setClipPath(clip)
-        painter.translate(dial.topLeft())
-        painter.scale(dial.width() / 100, dial.height() / 100)
-        painter.setPen(Qt.PenStyle.NoPen)
-        if focus:
-            self._paint_clouds(visibility * (1 - twilight) ** 1.5)
-        else:
-            self._paint_stars(night, x, y, visibility)
-        painter.setOpacity(light)
-        painter.translate(x, y)
-        halo_scale = (1 - twilight) ** 2
-        self._paint_glow(30, (0.28 + 0.32 * progress if focus else 0.22 + 0.14 * night) * halo_scale)
-        self._paint_glow(13, 0.38 * halo_scale)
-        self._paint_symbol()
-        painter.restore()
-
-    def _paint_clouds(self, visibility: float) -> None:
-        painter = self.painter
-        painter.save()
-        painter.setBrush(QColor("white"))
-        west = QPainterPath(QPointF(7, 29))
-        west.quadTo(8, 26, 13, 26)
-        west.cubicTo(14, 20, 22, 20, 23, 26)
-        west.quadTo(28, 25, 30, 29)
-        painter.setOpacity(0.85 * visibility)
-        painter.drawPath(west)
-        east = QPainterPath(QPointF(72, 33))
-        east.quadTo(74, 29, 78, 30)
-        east.cubicTo(80, 22, 89, 24, 90, 30)
-        east.quadTo(95, 29, 97, 33)
-        painter.setOpacity(0.70 * visibility)
-        painter.drawPath(east)
-        painter.restore()
-
-    def _paint_glow(self, radius: float, intensity: float) -> None:
-        halo = QRadialGradient(QPointF(), radius)
-        glow = self._light()
-        glow.setAlphaF(intensity)
-        halo.setColorAt(0, glow)
-        glow.setAlpha(0)
-        halo.setColorAt(1, glow)
-        self.painter.setBrush(halo)
-        self.painter.drawEllipse(QPointF(), radius, radius)
+        x, y, light = scene.sky_orbit(position, visibility, departing=departing)
+        night = scene.night_depth(self.phase_id, position)
+        with self._in_dial_units() as painter:
+            painter.setPen(Qt.PenStyle.NoPen)
+            if self.phase_id == "focus":
+                scene.paint_clouds(painter, visibility * (1 - twilight) ** 1.5)
+            else:
+                scene.paint_stars(painter, night, QPointF(x, y), visibility)
+            painter.setOpacity(light)
+            painter.translate(x, y)
+            halo_scale = (1 - twilight) ** 2
+            glow = scene.radiance(self.phase_id, progress, night)
+            scene.paint_glow(painter, self.theme, spec.LIGHT_RADIANCE_RADIUS, glow * halo_scale)
+            scene.paint_glow(painter, self.theme, spec.LIGHT_HALO_RADIUS, spec.LIGHT_HALO_OPACITY * halo_scale)
+            self._paint_symbol()
 
     def _paint_symbol(self) -> None:
-        painter = self.painter
-        light = self._light()
-        painter.setBrush(light)
-        if self.phase_id != "focus":
-            moon = QPainterPath(QPointF(1, -4))
-            moon.cubicTo(-6, -5, -6, 5, 1, 4)
-            moon.quadTo(4, 3, 4, 1)
-            moon.cubicTo(1, 3, -2, -1, 1, -4)
-            painter.drawPath(moon)
-        else:
-            sun = QLinearGradient(0, -4, 0, 4)
-            sun.setColorAt(0, QColor("#fffbd2"))
-            sun.setColorAt(1, QColor("#ffb121"))
-            painter.setBrush(sun)
-            painter.drawEllipse(QPointF(), 4.6, 4.6)
-
-    def _paint_mountains(
-        self, light: QColor, twilight: float = 0.0, tint: QColor | None = None,
-    ) -> None:
-        if self.phase_id == "focus":
-            snow, alpha, peaks, valley, foothills = QColor("white"), 0.94, QColor("#6798b7"), QColor("#317786"), QColor("#174562")
-        else:
-            snow, alpha, peaks, valley, foothills = QColor(light), 0.65, QColor("#30496a"), QColor("#1e3556"), QColor(PLATFORM_DEEP)
-        snow.setAlphaF(alpha)
-        if twilight > 0 and tint is not None:
-            snow = _blend_rgba(snow, tint, twilight * 0.95)
-            peaks = _blend_rgba(peaks, tint, twilight * 0.78)
-            valley = _blend_rgba(valley, tint, twilight * 0.78)
-        for color, ridge in (
-            (peaks, [
-                (0, 67), (10, 55), (18, 64), (24, 61), (37, 78), (41, 77), (50, 80),
-                (61, 76), (66, 77), (76, 60), (80, 62), (89, 53), (100, 68), (100, 100),
-                (0, 100),
-            ]),
-            (snow, [
-                (10, 55), (18, 64), (12, 60), (12, 62), (9, 58), (6, 60),
-            ]),
-            (snow, [
-                (89, 53), (94, 60), (89, 56), (87, 61), (86, 59), (80, 62),
-            ]),
-            (valley, _VALLEY_RIDGE),
-            (foothills, _FOOTHILLS_RIDGE),
-        ):
-            self.painter.setBrush(color)
-            self.painter.drawPolygon(QPolygonF([QPointF(x, y) for x, y in ridge]))
-
-    def _tick_color(self, tick: int, inner_frac: float) -> QColor:
-        angle = math.radians(tick * 360.0 / self.tick_count)
-        mid_radius = (0.91 + inner_frac) * 25.0
-        x_pct = 50.0 + mid_radius * math.sin(angle)
-        y_pct = 50.0 - mid_radius * math.cos(angle)
-        return _focus_tick_color(x_pct, y_pct)
+        scene.paint_light(self.painter, self.phase_id, self.theme)
 
     def _paint_ticks(self) -> None:
-        radius = self.geometry.radius
-        stroke = self.geometry.side * 0.004
-        focus = self.phase_id == "focus"
-        self.painter.save()
-        self.painter.translate(self.geometry.center)
-        step_deg = 360.0 / self.tick_count
-        for tick in range(self.tick_count):
-            inner_frac = 0.84 if tick % 5 == 0 else 0.88
-            color = (
-                self._tick_color(tick, inner_frac)
-                if focus
-                else QColor(STEEL)
-            )
-            self.painter.setPen(QPen(color, stroke))
-            self.painter.drawLine(
-                QPointF(0, -radius * 0.91), QPointF(0, -radius * inner_frac)
-            )
-            self.painter.rotate(step_deg)
-        self.painter.restore()
+        with self._in_dial_units() as painter:
+            painter.setOpacity(painter.opacity() * spec.TICKS_OPACITY)
+            for tick in range(self.tick_count):
+                angle = tick * 2 * math.pi / self.tick_count - math.pi / 2
+                major = tick % spec.TICKS_MAJOR_EVERY == 0
+                length = spec.TICKS_MAJOR_LENGTH if major else spec.TICKS_MINOR_LENGTH
+                inner = spec.TICKS_OUTER_RADIUS - length
+                middle = (inner + spec.TICKS_OUTER_RADIUS) / 2
+                direction = QPointF(math.cos(angle), math.sin(angle))
+                center = QPointF(spec.ORBIT_CENTER_X, spec.ORBIT_CENTER_Y)
+                mid = center + direction * middle
+                ink = self.theme.tick_on_land if scene.tick_on_land(mid.x(), mid.y()) else self.theme.tick
+                painter.setPen(QPen(QColor(ink), spec.TICKS_WIDTH, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                painter.drawLine(center + direction * inner, center + direction * spec.TICKS_OUTER_RADIUS)
 
     def _paint_progress_track(self) -> None:
-        arc = self.geometry.arc_rect()
-        stroke = self.geometry.side * 0.023
+        stroke = spec.RING_WIDTH * self.geometry.unit()
         self.painter.setBrush(Qt.BrushStyle.NoBrush)
-        self.painter.setPen(QPen(QColor(TRACK), stroke))
-        self.painter.drawEllipse(arc)
+        self.painter.setPen(QPen(QColor(self.theme.ring_track), stroke))
+        self.painter.drawEllipse(self.geometry.arc_rect())
 
     def _paint_progress_arc(self) -> None:
         arc = self.geometry.arc_rect()
-        stroke = self.geometry.side * 0.023
+        unit = self.geometry.unit()
         self.painter.setBrush(Qt.BrushStyle.NoBrush)
-        accent = {"short_break": "#a8d9cb", "long_break": TICKET}.get(self.phase_id, SIGNAL_DEEP)
-        self.painter.setPen(QPen(QColor(accent), stroke, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        pen = QPen(QColor(self.theme.ring), spec.RING_WIDTH * unit, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        self.painter.setPen(pen)
         self.painter.drawArc(arc, 90 * 16, -round(self.progress * 360 * 16))
         angle = math.radians(self.progress * 360 - 90)
         tip = self.geometry.center + QPointF(math.cos(angle), math.sin(angle)) * (arc.width() / 2)
         self.painter.setPen(Qt.PenStyle.NoPen)
-        self.painter.setBrush(QColor(TICKET))
-        self.painter.drawEllipse(tip, stroke / 2, stroke / 2)
+        self.painter.setBrush(QColor(spec.BRAND_TICKET))
+        tip_radius = spec.RING_TIP_RADIUS * unit
+        self.painter.drawEllipse(tip, tip_radius, tip_radius)
 
     def _paint_scale(self, opacity: float) -> None:
         self.painter.save()
@@ -535,8 +326,12 @@ class _ClockRenderer:
         radius = self.geometry.radius
         # Keep the warm horizon below the cycle dots, even at peak brightness.
         fill = QRadialGradient(QPointF(), 1)
-        fill.setColorAt(0, QColor(255, 229, 157, round(108 * light)))
-        fill.setColorAt(1, QColor(255, 150, 65, 0))
+        warm = QColor(spec.LIGHT_SUN_TOP)
+        warm.setAlphaF(108 / 255 * light)
+        fill.setColorAt(0, warm)
+        fade = QColor(spec.LIGHT_SUN_BOTTOM)
+        fade.setAlpha(0)
+        fill.setColorAt(1, fade)
         self.painter.save()
         self.painter.translate(self.geometry.center + QPointF((self.dots - 2.5) * 0.1, 0.65) * radius)
         self.painter.scale(radius * 0.60, radius * 0.23)
@@ -553,6 +348,7 @@ class _ClockRenderer:
         font.setWeight(QFont.Weight.Bold)
         font.setPixelSize(max(1, round(self.geometry.side * 0.28)))
         font.setLetterSpacing(QFont.SpacingType.PercentageSpacing, 95)
+        font.setFeature(QFont.Tag("tnum"), 1)
         self.painter.setFont(font)
         metrics = self.painter.fontMetrics()
         scale = min(
@@ -586,12 +382,12 @@ class _ClockRenderer:
     def _paint_display(self, board: QRectF | None = None) -> None:
         board = self._display_board() if board is None else board
         target, _ = self._time_layout(board)
-        self.painter.setPen(self._ink(TICKET))
+        self.painter.setPen(self._ink(self._ink_theme().digits))
         self.painter.drawText(target, Qt.AlignmentFlag.AlignCenter, self.time_text)
 
     def _paint_labels(self, board: QRectF | None = None) -> None:
         board = self._display_board() if board is None else board
-        self.painter.setPen(self._ink(PORCELAIN))
+        self.painter.setPen(self._ink(self._ink_theme().label))
         for rect, font, text in self._label_entries(board):
             self.painter.setFont(font)
             self.painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
@@ -612,38 +408,51 @@ class _ClockRenderer:
         boxes.append(QRectF(center.x() - 1.5 * radius * 0.1 - dot_r, dots_y - dot_r, 3.0 * radius * 0.1 + 2 * dot_r, 2 * dot_r))
         return boxes
 
-    def _twilight_shadow_color(self) -> QColor:
-        if self.night <= 0.5:
-            return _blend_rgba(QColor("#eef9ff"), QColor("#3a5a73"), self.night * 2.0)
-        return _blend_rgba(QColor("#3a5a73"), QColor("#0c1b39"), (self.night - 0.5) * 2.0)
+    def _shadow_color(self) -> QColor:
+        # The spec shadow is dark; behind dark day ink a dark shadow would erase the text.
+        return QColor(spec.TRANSITION_SHADOW if not self.daylight_ink else spec.BRAND_SKY)
 
     def _paint_backlight(self, board: QRectF) -> None:
-        # User shadow preset: day alpha 0, night alpha 0, twilight per-element
-        # soft blur (#3a5a73 @ 0.59, power 4.5, blur 5.5%, spread 1.03 x 1.09).
-        alpha = 0.59 * (math.sin(self.night * math.pi) ** 4.5)
+        # Twilight only: a soft shadow behind each text element, zero by day and by night.
+        curve = math.sin(self.night * math.pi) ** spec.TRANSITION_SHADOW_POWER
+        alpha = spec.TRANSITION_SHADOW_OPACITY * curve
         if alpha <= 0.001:
             return
-        color = self._twilight_shadow_color()
-        blur = 0.055 * self.geometry.side
-        glow = QRadialGradient(QPointF(), 1)
-        for stop, factor in ((0.0, 1.0), (0.35, 0.90), (0.60, 0.58), (0.80, 0.22), (1.0, 0.0)):
-            tint = QColor(color)
-            tint.setAlphaF(alpha * factor)
-            glow.setColorAt(stop, tint)
+        blur = spec.TRANSITION_SHADOW_BLUR * self.geometry.unit()
+        # Measure before clipping: text bounds measured under a clip path come back empty.
+        boxes = self._backlight_boxes(board)
         painter = self.painter
         painter.save()
         clip = QPainterPath()
         clip.addEllipse(self.geometry.dial)
         painter.setClipPath(clip)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(glow)
-        for box in self._backlight_boxes(board):
-            painter.save()
-            painter.translate(box.center())
-            painter.scale(box.width() * 1.03 * 0.5 + blur * 1.6, box.height() * 1.09 * 0.5 + blur * 1.6)
-            painter.drawEllipse(QPointF(), 1, 1)
-            painter.restore()
+        for box in boxes:
+            _paint_blurred_box(painter, _spread(box), blur, self._shadow_color(), alpha)
         painter.restore()
+
+
+def _spread(box: QRectF) -> QRectF:
+    grow_x = box.width() * (spec.TRANSITION_SHADOW_SPREAD_X - 1) / 2
+    grow_y = box.height() * (spec.TRANSITION_SHADOW_SPREAD_Y - 1) / 2
+    return box.adjusted(-grow_x, -grow_y, grow_x, grow_y)
+
+
+_BLUR_LAYERS = 8
+
+
+def _paint_blurred_box(painter: QPainter, box: QRectF, blur: float, color: QColor, alpha: float) -> None:
+    """A box blurred by `blur`: stacked layers from blur outside the edge to blur inside it."""
+    layer = QColor(color)
+    # Layers compose so the fully covered middle reaches `alpha`.
+    layer.setAlphaF(1 - (1 - alpha) ** (1 / _BLUR_LAYERS))
+    painter.setBrush(layer)
+    # Inner layers stop at the box's middle line so a small box still gets a full core.
+    deepest = min(box.width(), box.height()) / 2
+    for index in range(_BLUR_LAYERS):
+        inset = min(blur * (2 * index / (_BLUR_LAYERS - 1) - 1), deepest)
+        corner = max(0.0, blur - inset)
+        painter.drawRoundedRect(box.adjusted(inset, inset, -inset, -inset), corner, corner)
 
 
 class ClockWidget(QWidget):
@@ -666,10 +475,10 @@ class ClockWidget(QWidget):
         self.sky_progress = 0.5
         self._rewinding_sky = False
         self._sky_fade = QVariantAnimation(self)
-        self._sky_fade.setDuration(1200)
+        self._sky_fade.setDuration(round(spec.TRANSITION_SECONDS * 1000))
         self._sky_fade.setStartValue(0.0)
         self._sky_fade.setEndValue(1.0)
-        self._sky_fade.setEasingCurve(QEasingCurve.Type.InOutSine)
+        self._sky_fade.setEasingCurve(scene.sky_easing())
         self._sky_fade.valueChanged.connect(lambda _: self.update())
         self.progress = 0.0
         self.tick_count = 25

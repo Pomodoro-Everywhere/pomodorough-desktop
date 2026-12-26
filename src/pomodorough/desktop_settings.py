@@ -3,10 +3,11 @@
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QSettings, Signal
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QFormLayout, QLabel, QVBoxLayout, QWidget
 
+from .device_role import DEFAULT_ROLE, ROLES, device_role
 from .eliding_combo import ElidingComboBox
 from .global_shortcuts import shortcut_backend
 from .localization import Strings
@@ -14,6 +15,9 @@ from .wrapping_check_box import WrappingCheckBox
 
 
 class DesktopSettings(QDialog):
+    # The role lives in this device's INI file only; it is never synced.
+    role_changed = Signal(str)
+
     def __init__(
         self, parent: QWidget, path: Path, strings: Strings, actions: dict[str, Callable[[], None]]
     ) -> None:
@@ -53,6 +57,14 @@ class DesktopSettings(QDialog):
         layout.addWidget(scope)
         self.ambient = WrappingCheckBox(self.strings.text("desktop.rain"))
         layout.addWidget(self.ambient)
+        self.role_choice = ElidingComboBox()
+        self.role_choice.setAccessibleName(self.strings.text("role.title"))
+        for role in ROLES:
+            self.role_choice.addItem(self.strings.text(f"role.{role}"), role)
+        role_form = QFormLayout()
+        role_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        role_form.addRow(self.strings.text("role.title"), self.role_choice)
+        layout.addLayout(role_form)
 
     def _choice(self, name: str) -> ElidingComboBox:
         combo = ElidingComboBox()
@@ -68,6 +80,8 @@ class DesktopSettings(QDialog):
         self.ambient.setChecked(self.rain)
         self.auto_show = self.prefs.value("automatic", False, type=bool)
         self.automatic.setChecked(self.auto_show)
+        self.role = device_role(self.prefs.value("deviceRole", DEFAULT_ROLE, type=str))
+        self.role_choice.setCurrentIndex(ROLES.index(self.role))
         for name, combo in self.choices.items():
             value = self.prefs.value(name, 0, type=int)
             combo.setCurrentIndex(value if 0 <= value < combo.count() else 0)
@@ -113,9 +127,26 @@ class DesktopSettings(QDialog):
             for name, combo in self.choices.items():
                 self.prefs.setValue(name, combo.currentIndex())
         self.prefs.setValue("rain", self.ambient.isChecked())
+        role = device_role(self.role_choice.currentData())
+        self.prefs.setValue("deviceRole", role)
         self.prefs.sync()
         if self.prefs.status() != QSettings.Status.NoError:
             self.status.setText(self.strings.text("desktop.save_failed"))
             return
         self.rain = self.ambient.isChecked()
         self.accept()
+        self._adopt_role(role)
+
+    def set_role(self, role: str) -> None:
+        """Change the role outside the dialog, as the way back to the whole app does."""
+        role = device_role(role)
+        self.prefs.setValue("deviceRole", role)
+        self.prefs.sync()
+        self.role_choice.setCurrentIndex(ROLES.index(role))
+        self._adopt_role(role)
+
+    def _adopt_role(self, role: str) -> None:
+        if role == self.role:
+            return
+        self.role = role
+        self.role_changed.emit(role)

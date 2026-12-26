@@ -13,6 +13,7 @@ from .controller_outcomes import (
     ControllerOutcome,
     EmitFailure,
     EmitNotice,
+    NoteRefusedChanges,
     LoadState,
     MaybeAutoStartBreak,
     Render,
@@ -56,7 +57,6 @@ def build_account_presentation(
     authenticated: bool,
     account_switch_pending: bool = False,
     history_resolution_active: bool = False,
-    account_synced: bool = False,
 ) -> AccountPresentation:
     if not authenticated:
         return AccountPresentation(
@@ -79,18 +79,13 @@ def build_account_presentation(
             tooltip=strings.text("account.resolution_tooltip"),
             accessible_name=strings.text("account.resolution_required"),
         )
-    if account_synced:
-        return AccountPresentation(
-            authenticated=True,
-            text="✓",
-            tooltip=strings.text("account.synced_tooltip"),
-            accessible_name=strings.text("account.synced"),
-        )
+    # Quiet sync: synced, syncing and queued all look the same here. The
+    # Sync screen carries that detail; the banner covers what needs the user.
     return AccountPresentation(
         authenticated=True,
-        text="…",
-        tooltip=strings.text("account.pending_tooltip"),
-        accessible_name=strings.text("account.pending"),
+        text=strings.text("account.button"),
+        tooltip=strings.text("account.signed_in_tooltip"),
+        accessible_name=strings.text("account.signed_in"),
     )
 
 
@@ -120,6 +115,9 @@ class AccountResolutionController:
     def __init__(self, ports: AccountResolutionPorts) -> None:
         self._ports = ports
         self.account_synced = False
+        # Quiet sync case 1: set when the server ended the session, cleared
+        # by the window once the account is signed in again.
+        self.sign_in_expired = False
         self.history_resolution_active = False
         self.resolution_user: dict[str, Any] | None = None
         self.resolution_phase: str | None = None
@@ -420,24 +418,15 @@ class AccountResolutionController:
         if has_pending:
             effects.append(Synchronize())
         if notices:
-            effects.append(self._history_conflict_notice_value(context, notices))
+            effects.append(NoteRefusedChanges(tuple(notices)))
         return done(*effects)
-
-    def _history_conflict_notice_value(
-        self, context: AccountResolutionContext, notices: list[str]
-    ) -> EmitNotice:
-        return EmitNotice(
-            context.strings.text(
-                "resolution.history_conflict", detail="; ".join(notices)
-            )
-        )
 
     def _sendable_fallback_value(
         self, context: AccountResolutionContext, notices: list[str], error: Exception
     ) -> ControllerOutcome[None]:
         effects: list[Any] = [SetAccountState(False), EmitFailure(error)]
         if notices:
-            effects.append(self._history_conflict_notice_value(context, notices))
+            effects.append(NoteRefusedChanges(tuple(notices)))
         return done(*effects)
 
     def bootstrap_conflict(self, details: dict[str, Any]) -> ControllerOutcome[None]:
@@ -633,6 +622,7 @@ class AccountResolutionController:
             return done(SetAccountState(False), Render())
         if self._sign_out_phase is not None:
             return done(SetAccountState(False), Render())
+        self.sign_in_expired = True
         self.account_switch_user = None
         self._clear_history_resolution_value()
         self._ports.clear_sync_request()
@@ -651,7 +641,6 @@ class AccountResolutionController:
             authenticated=bool(context.cloud.authenticated),
             account_switch_pending=self.account_switch_user is not None,
             history_resolution_active=self.history_resolution_active,
-            account_synced=self.account_synced,
         )
 
     def set_account_state(self, synced: bool) -> ControllerOutcome[None]:

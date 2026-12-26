@@ -5,7 +5,7 @@ from datetime import date, datetime
 from typing import Any
 
 from PySide6.QtCore import QDateTime, QEvent, QLocale, QObject, QPoint, QRect, QSize, Qt, Signal
-from PySide6.QtGui import QKeyEvent, QResizeEvent
+from PySide6.QtGui import QKeyEvent, QPalette, QResizeEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -799,7 +799,7 @@ class ArrivalsScreen(QFrame):
         item.setFlags(Qt.ItemFlag.NoItemFlags)
 
     @staticmethod
-    def stylesheet() -> str:
+    def stylesheet(palette: QPalette | None = None) -> str:
         # DSK-04: focus recolors the list border without changing its width,
         # so the viewport and the R54-D02 reading anchors keep their geometry.
         # The current row is painted only while the list has focus; the list
@@ -817,8 +817,8 @@ class ArrivalsScreen(QFrame):
         QListWidget::item:focus { background: @steel; color: @track; }
         """.replace("@platform_deep", PLATFORM_DEEP).replace("@platform", PLATFORM).replace(
             "@porcelain", PORCELAIN
-        ).replace("@signal", signal_accent(QApplication.palette())).replace(
+        ).replace("@signal", signal_accent((palette or QApplication.palette()))).replace(
             "@steel", STEEL
         ).replace("@track", TRACK).replace(
-            "@border", control_border(QApplication.palette())
+            "@border", control_border((palette or QApplication.palette()))
         )

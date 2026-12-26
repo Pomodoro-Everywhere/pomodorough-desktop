@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from PySide6.QtCore import QDateTime, QEvent, QLocale, QMargins, QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import (
     QApplication,
     QBoxLayout,
@@ -32,7 +33,8 @@ from .core import (
     long_break_progress,
     timer_for_display,
 )
-from .font_families import MONO_CSS
+from .font_families import BRAND_CSS
+from .break_prompt import BackToItPrompt, BreakSuggestion
 from .localization import Strings
 from .railway_palette import PLATFORM, PORCELAIN, SIGNAL, control_border
 from .task_picker import TaskPicker
@@ -147,6 +149,16 @@ class TimerScreen(QWidget):
         self.readout_layout = QVBoxLayout()
         self.readout_layout.setContentsMargins(0, 0, 0, 0)
         self.readout_layout.addWidget(self.clock, 1)
+        self.break_suggestion = BreakSuggestion(self.strings)
+        self.readout_layout.addWidget(self.break_suggestion)
+        # DESIGN 6: the clock role shows the task name under the dial.
+        self.clock_task = QLabel()
+        self.clock_task.setObjectName("clockTask")
+        self.clock_task.setTextFormat(Qt.TextFormat.PlainText)
+        self.clock_task.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.clock_task.setWordWrap(True)
+        self.clock_task.hide()
+        self.readout_layout.addWidget(self.clock_task)
         self.left_layout.addLayout(self.readout_layout, 1)
         self.controls_panel = QWidget()
         self.controls_layout = QBoxLayout(
@@ -224,6 +236,8 @@ class TimerScreen(QWidget):
         self.continue_task.hide()
         layout.addWidget(self.task_selector_panel)
         layout.addWidget(self.primary_button)
+        self.back_to_it = BackToItPrompt(self.strings)
+        layout.addWidget(self.back_to_it)
         layout.addWidget(self.change_task)
         layout.addWidget(self.continue_task)
         finish_detail = self.strings.text("timer.finish_detail")
@@ -1127,7 +1141,7 @@ class TimerScreen(QWidget):
         self.auto_breaks.blockSignals(previous)
 
     @staticmethod
-    def stylesheet() -> str:
+    def stylesheet(palette: QPalette | None = None) -> str:
         return """
         QPushButton[phase="true"]:checked { background: @platform; color: @porcelain; border-bottom: 5px solid @signal; }
         QPushButton[phase="true"]:checked:disabled { background: palette(midlight); color: palette(window-text); border-color: palette(dark); border-bottom: 5px solid @border; }
@@ -1135,8 +1149,8 @@ class TimerScreen(QWidget):
         QPushButton#skipButton:hover { background: palette(midlight); }
         QScrollArea#timerControlsScroll, QScrollArea#timerControlsScroll > QWidget { background: transparent; }
         QFrame#taskSelector { background: palette(base); border: 2px solid @border; border-radius: 9px; }
-        QSpinBox { font-family: @mono; background: palette(base); color: palette(text); border: 2px solid @border; padding: 2px 6px; }
+        QSpinBox { font-family: @brand; background: palette(base); color: palette(text); border: 2px solid @border; padding: 2px 6px; }
         QCheckBox { spacing: 8px; }
-        """.replace("@mono", MONO_CSS).replace("@platform", PLATFORM).replace("@porcelain", PORCELAIN).replace("@signal", SIGNAL).replace(
-            "@border", control_border(QApplication.palette())
+        """.replace("@brand", BRAND_CSS).replace("@platform", PLATFORM).replace("@porcelain", PORCELAIN).replace("@signal", SIGNAL).replace(
+            "@border", control_border((palette or QApplication.palette()))
         )

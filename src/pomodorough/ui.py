@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from .controller_outcomes import ControllerOutcome, EmitFailure, EmitTaskFailure
-from .failure_notice import describe_failure
+from .failure_notice import describe_failure, is_storage_failure
 from .localization import Strings
 from .network import CloudService
 from .railway_palette import STEEL, TRACK
@@ -80,6 +80,8 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
         self._connect_cloud()
         self._connect_iroh()
         self._render()
+        # A clock or a remote rearranges the built window; it sends nothing.
+        self._apply_device_role(self.desktop_settings.role)
         self._replay_pending_task_delete()
         self._start_background_timers()
 
@@ -126,7 +128,7 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
         self._auto_finish_in_progress = False
         self._auto_break_not_before = 0.0
         self._tray_progress_state: tuple[bool, int] | None = None
-        self._palette_key: int | None = None
+        self._palette_key: tuple[int, tuple[str, str, int] | None] | None = None
         self._shown_once = False
         self._pending_palette_refresh = False
         self._pending_font_refresh = False
@@ -339,6 +341,8 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
 
     def _show_failure(self, failure: EmitFailure) -> None:
         report_shown_failure(failure.error)
+        if is_storage_failure(failure.error):
+            self._note_storage_failure()
         notice = describe_failure(self.strings, failure.error)
         self._show_failure_sentence(
             notice.sentence, failure.retry if notice.can_retry else None
@@ -428,6 +432,7 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
         self._closed = True
         self.ambience.close()
         self.desktop_settings.release()
+        self._screen_awake.release()
         self._mini.close()
         self.tick_timer.stop()
         self.sync_timer.stop()

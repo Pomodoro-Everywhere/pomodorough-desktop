@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from .ui_motion import reveal
@@ -20,6 +21,7 @@ class FloatingTimer(QDialog):
             base_pt = font.pointSizeF() if font.pointSizeF() > 0 else 12.0
             font.setPointSizeF(max(1.0, base_pt * 3))
         font.setBold(True)
+        font.setFeature(QFont.Tag("tnum"), 1)
         self.digits.setFont(font)
         self.digits.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.task = QLabel()

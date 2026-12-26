@@ -19,6 +19,7 @@ from .controller_outcomes import (
     ControllerOutcome,
     EmitFailure,
     EmitNotice,
+    NoteRefusedChanges,
     EmitTaskFailure,
     LoadState,
     MaybeAutoStartBreak,
@@ -204,7 +205,10 @@ _SIMPLE_EFFECT_METHODS: dict[type[Any], str] = {
 
 # Each entry applies one effect type that carries values to the window.
 _PARAMETERIZED_EFFECT_APPLIERS: dict[type[Any], Callable[[Any, Any], None]] = {
-    SetAccountState: lambda window, effect: window._set_account_state(effect.synced),
+    SetAccountState: lambda window, effect: window._note_account_state(effect.synced),
+    NoteRefusedChanges: lambda window, effect: window._note_refused_changes(
+        effect.reasons
+    ),
     MaybeAutoStartBreak: lambda window, effect: window._maybe_auto_start_break(
         sync=effect.sync,
         allow_busy=effect.allow_busy,
@@ -854,8 +858,15 @@ class ApplicationController:
 
     def _present_account(self, presentation: AccountPresentation) -> None:
         button = self.account_button
+        compact = presentation.authenticated and len(presentation.text) <= 1
+        changed = False
         if button.property("authenticated") != presentation.authenticated:
             button.setProperty("authenticated", presentation.authenticated)
+            changed = True
+        if button.property("compact") != compact:
+            button.setProperty("compact", compact)
+            changed = True
+        if changed:
             button.style().unpolish(button)
             button.style().polish(button)
             # DSK-14: a direct polish sends no event, so the button cannot

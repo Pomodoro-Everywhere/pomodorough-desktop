@@ -8,7 +8,13 @@ from pomodorough.account_resolution_controller import (
     AccountResolutionController,
     AccountResolutionPorts,
 )
-from pomodorough.controller_outcomes import EmitFailure, EmitNotice, Synchronize
+from pomodorough.controller_outcomes import (
+    EmitFailure,
+    EmitNotice,
+    NoteRefusedChanges,
+    ShowStatus,
+    Synchronize,
+)
 from pomodorough.synchronization_controller import (
     SynchronizationContext,
     SynchronizationController,
@@ -109,7 +115,8 @@ class AccountResolutionBranchMatrixTests(unittest.TestCase):
         harness.store.has_sendable_sync_operations.return_value = True
         outcome = controller.apply_resolution({})
         self.assertIn(Synchronize, tuple(map(type, outcome.effects)))
-        self.assertIsInstance(outcome.effects[-1], EmitNotice)
+        # Quiet sync: refused changes go to the in-flow banner, not a dialog.
+        self.assertEqual(outcome.effects[-1], NoteRefusedChanges(("conflict",)))
 
     def test_bootstrap_conflict_rejects_missing_identity_and_pauses_retry(self) -> None:
         harness = AccountHarness()
@@ -235,7 +242,8 @@ class SynchronizationBranchMatrixTests(unittest.TestCase):
         harness.controller.sync_request = {"commands": []}
         outcome = harness.controller.apply_sync({})
         self.assertIn(Synchronize, tuple(map(type, outcome.effects)))
-        self.assertIsInstance(outcome.effects[-1], EmitNotice)
+        # Quiet sync: refused changes go to the in-flow banner, not a dialog.
+        self.assertEqual(outcome.effects[-1], NoteRefusedChanges(("conflict",)))
 
     def test_cloud_failure_distinguishes_authentication_message_and_session_state(self) -> None:
         harness = SyncHarness()
@@ -246,6 +254,15 @@ class SynchronizationBranchMatrixTests(unittest.TestCase):
         harness.cloud.authenticated = False
         signed_out = harness.controller.cloud_failure("offline")
         self.assertEqual(len(signed_out.effects), 2)
+
+    def test_background_sync_failure_shows_no_status(self) -> None:
+        harness = SyncHarness()
+        harness.controller.sync_request = {"commands": []}
+        outcome = harness.controller.cloud_failure("network failed")
+        self.assertNotIn(ShowStatus, tuple(map(type, outcome.effects)))
+        self.assertIsNone(harness.controller.sync_request)
+        action = harness.controller.cloud_failure("network failed")
+        self.assertIn(ShowStatus, tuple(map(type, action.effects)))
 
 
 if __name__ == "__main__":

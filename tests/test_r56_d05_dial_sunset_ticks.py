@@ -19,8 +19,9 @@ import pytest
 from PySide6.QtGui import QColor, QImage, QPainter
 from PySide6.QtWidgets import QApplication
 
+from pomodorough.dial_scene import theme_for
 from pomodorough.localization import Strings
-from pomodorough.railway_palette import NON_TEXT_CONTRAST, STEEL, contrast_ratio
+from pomodorough.railway_palette import NON_TEXT_CONTRAST, contrast_ratio
 from pomodorough.timer_view import ClockWidget, _ClockGeometry, _ClockRenderer
 
 
@@ -283,7 +284,7 @@ def test_idle_focus_dial_stays_daylight_with_visible_ticks(app: QApplication) ->
     [("short_break", 5), ("long_break", 15)],
 )
 @pytest.mark.parametrize("progress", [0.0, 0.5, 1.0])
-def test_break_dials_preserve_steel_ticks_on_top_of_phase_sky(
+def test_break_dials_keep_light_spec_ticks_on_top_of_phase_sky(
     app: QApplication, phase_id: str, tick_count: int, progress: float
 ) -> None:
     # Odd size aligns vertical 12-o'clock stroke onto a full pixel column.
@@ -306,13 +307,14 @@ def test_break_dials_preserve_steel_ticks_on_top_of_phase_sky(
                 f"{phase_id} p={progress} tick {tick}: "
                 f"{tick_px.name()} on {bg_px.name()} = {ratio:.2f}:1"
             )
-        # Confirm break ticks still use the railway STEEL ink rather than switching to dark ink.
+        # Break ticks use the dial spec's light tick ink rather than switching to dark ink.
         _, bottom_px, _ = _tick_sample(
             geom, with_ticks, without_ticks, tick_count // 2, tick_count
         )
         assert bottom_px is not None
-        assert contrast_ratio(bottom_px, QColor(STEEL)) < 1.35, (
-            f"expected STEEL tick on {phase_id}, got {bottom_px.name()}"
+        light_tick = theme_for(phase_id).tick_on_land
+        assert contrast_ratio(bottom_px, QColor(light_tick)) < 1.35, (
+            f"expected {light_tick} tick on {phase_id}, got {bottom_px.name()}"
         )
     finally:
         clock.deleteLater()
