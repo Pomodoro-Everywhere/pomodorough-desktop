@@ -46,7 +46,7 @@ def test_epoch_change_rejects_overflow_and_restarts_origin() -> None:
     restored = store.apply_sync_response({
         "reset": True, "logEpoch": 1, "hasMore": True, "headSeq": 2, "originHead": 2,
     })
-    assert len(restored["displaced"]) == 1
+    assert len(restored["rejected"]) == 1
     assert store.record_local_action(action, 3000)["originSeq"] == 3
 
 
