@@ -2203,7 +2203,7 @@ class Store:
     def _active_focus_timer_locked(self, now_ms: int) -> dict[str, Any] | None:
         try:
             state = self.load(projection=True)
-            timer = self.projected_state(now_ms=now_ms, state=state).canonical_timer
+            timer = self.timer_action_projection(state, now_ms).canonical_timer
         except ValueError:
             try:
                 snapshot = self.get_meta("snapshot", {})
@@ -2372,7 +2372,7 @@ class Store:
             else self.effective_timer_now_ms(timer, physical_ms=now_ms)
         )
         state = self.load(projection=True)
-        projection = self.projected_state(now_ms=effective_now_ms, state=state)
+        projection = self.timer_action_projection(state, effective_now_ms)
         settings = self.projected_settings(state, projection)
         policy = self._completion_policy.command_request(
             command_type, timer, projection.canonical_timer, automatic,
@@ -2517,11 +2517,29 @@ class Store:
             self._after_local_mutation_locked()
         return [cancelled, cleared]
 
+    def timer_action_projection(
+        self, state: dict[str, Any], now_ms: int
+    ) -> ProjectionApplyV2:
+        """Keep local timer actions visible while their exact request awaits retry."""
+        commands = state["projectionPending"]
+        claimed = (self.pending_sync() or {}).get("commands", []) if commands else []
+        if not claimed or claimed != state["pending"][:len(claimed)]:
+            return self.projected_state(now_ms=now_ms, state=state)
+        # Claiming retires delivery proof. Only presentation and validation
+        # can include this prefix; reconciliation must still use real proof.
+        request = self._projected_state_request(now_ms, state)
+        head = self.canonical_head()
+        if head and not request["pending"]["commands"]:
+            ids = self.delivery_proof()["commands"] + [item["id"] for item in claimed]
+            if self._safe_domain_queue(ids, commands, head):
+                request["pending"]["commands"] = [self._with_device_id(c) for c in commands]
+        return self._apply_projection(request)
+
     def _terminal_action_context(self, timer: dict[str, Any], now_ms: int,
                                  statuses: set[str], error: str, *, validate_task: bool = False
                                  ) -> tuple[dict[str, Any], str, dict[str, int], str | None]:
         state = self.load(projection=True)
-        projection = self.projected_state(now_ms=now_ms, state=state)
+        projection = self.timer_action_projection(state, now_ms)
         current = projection.canonical_timer
         if not self._is_action_timer(current, timer, statuses):
             current = self._retained_terminal_context(state, timer, statuses)

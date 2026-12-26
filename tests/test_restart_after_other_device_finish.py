@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from pomodorough.core import task_from_title
 from pomodorough.shared_core import SharedCore
 from pomodorough.storage import Store, utc_timestamp
 from test_inflight_start_projection import BREAK_MS, DURATIONS, _response, _timer
@@ -33,6 +34,37 @@ def _running_break(store: Store, start_ms: int) -> dict[str, Any]:
         "lastIntent": {"type": "start", "commandId": "01a1f7e8-0000-7000-8000-000000000001",
                        "occurredAt": utc_timestamp(start_ms)},
     }
+
+
+@pytest.mark.parametrize("finish", [True, False], ids=["finish-break", "cancel-typed-focus"])
+def test_offline_next_session_keeps_exact_retry(tmp_path, finish):
+    store = Store(tmp_path / "state.sqlite3", shared_core=SharedCore())
+    start = int(time.time() * 1000) - 5_000
+    running = dict(_running_break(store, start), phase="focus", plannedDurationMs=DURATIONS["focus"])
+    request = store.sync_payload()
+    store.apply_sync(_response(request, 1, running, [], start, (start, 0)), request)
+    if finish:
+        store.queue_command("finish", running, "focus", DURATIONS, None)
+    else:
+        store.queue_cancel_and_clear(running, "focus", DURATIONS)
+    visible = _timer(store, start + 5_010)
+    retry = store.sync_payload()
+    assert _timer(store, start + 5_020)["status"] == "running"
+    if finish:
+        store.queue_restart(visible, "short_break", DURATIONS)
+    else:
+        task = task_from_title("Buy groceries")
+        store.queue_task_operation("upsert", task)
+        store.set_selected_task_id(task["id"])
+        store.queue_command("start", None, "focus", DURATIONS, task["id"])
+    state = store.load(projection=True)
+    timer = store.timer_action_projection(state, start + 6_000).canonical_timer
+    assert timer["id"] != TIMER_ID
+    assert timer["status"] == "running"
+    assert timer["phase"] == ("short_break" if finish else "focus")
+    if not finish:
+        assert timer["taskId"] == task["id"]
+    assert store.sync_payload() == retry
 
 
 def _other_device_finish(running: dict[str, Any], end_ms: int) -> tuple[dict[str, Any], list[Any]]:

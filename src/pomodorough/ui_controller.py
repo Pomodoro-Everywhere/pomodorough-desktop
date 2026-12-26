@@ -755,7 +755,7 @@ class ApplicationController:
             physical_ms=physical_now_ms,
         )
         self._projection_now_ms = projection_now_ms
-        projection = self.store.projected_state(
+        projection = self.store.timer_action_projection(
             now_ms=projection_now_ms,
             state=state,
         )
