@@ -33,7 +33,7 @@ wheels = [
 
 [[package]]
 name = "pomodorough-linux"
-version = "0.63.1"
+version = "0.64.0"
 source = { editable = "." }
 dependencies = [
     { name = "platformdirs" },
