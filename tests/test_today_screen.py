@@ -71,6 +71,36 @@ class TodayScreenTests(unittest.TestCase):
                 dial_top = window.clock.mapTo(window, QPoint(0, 0)).y()
                 self.assertGreaterEqual(dial_top, 0)
                 self.assertLess(dial_top + window.clock.height(), top_left.y())
+                self.assertEqual(window.clock.width(), window.today_screen.clock_column.width())
+                self.assertEqual(window.clock.height(), window.clock.width())
+
+    def test_dial_height_sync_converges_across_scrollbar_threshold(self) -> None:
+        app = _app()
+        with tempfile.TemporaryDirectory() as tmp:
+            with _window(Path(tmp)) as window:
+                window.show()
+                for height in range(600, 724, 4):
+                    window.resize(395, height)
+                    for _ in range(4):
+                        app.processEvents()
+                    self.assertLessEqual(window.clock.height(), window.today_screen.clock_column.width())
+                    self.assertGreater(window.clock.height(), 0)
+                self.assertEqual(window.clock.width(), window.today_screen.clock_column.width())
+                self.assertEqual(window.clock.height(), window.clock.width())
+
+    def test_wide_long_task_list_keeps_clock_controls_visible(self) -> None:
+        app = _app()
+        with tempfile.TemporaryDirectory() as tmp:
+            with _window(Path(tmp)) as window:
+                window.today_screen.day_column.setMinimumHeight(1400)
+                window.resize(1100, 720)
+                window.show()
+                window._render()
+                for _ in range(6):
+                    app.processEvents()
+                screen = window.today_screen
+                for control in (screen.primary_button, window.typed_start_field):
+                    self.assertFalse(control.visibleRegion().isEmpty())
 
     def test_row_rest_vs_focus_actions_and_keyboard_reorder(self) -> None:
         app = _app()

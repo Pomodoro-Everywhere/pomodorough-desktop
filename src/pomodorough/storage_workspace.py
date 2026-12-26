@@ -17,6 +17,7 @@ _METADATA_KEYS = (
     "serverClockSample",
     "commandPhysicalTimes",
     "selectedPhaseVersion",
+    "automaticPhaseAdvance",
     "autoStartLegacyDefaultUnknown",
     "pendingSync",
     "pendingResolution",
@@ -128,6 +129,7 @@ class WorkspacePersistence:
         # or canonical duration base; never inherit another workspace's
         # delivery claims or centralized duration base.
         defaults = {
+            "automaticPhaseAdvance": None,
             "deliveryProof": None,
             "canonicalHead": None,
             "canonicalDurationsMs": None,
@@ -180,6 +182,7 @@ class WorkspacePersistence:
         # alongside optimistic settings; the next projection falls back
         # to defaults until a fresh authoritative install arrives.
         metadata["canonicalDurationsMs"] = None
+        metadata["automaticPhaseAdvance"] = None
         settings["selectedTaskId"] = None
         settings["autoStartBreaks"] = False
         metadata["settings"] = settings

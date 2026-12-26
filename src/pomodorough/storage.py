@@ -2730,6 +2730,7 @@ class Store:
         self, command: dict[str, Any], timer: dict[str, Any] | None
     ) -> None:
         if command["type"] == "start" and self.replication_mode != "iroh":
+            self._set_meta("automaticPhaseAdvance", None)
             self._set_meta(
                 "centralizedTimerOwnership",
                 {
@@ -2752,17 +2753,35 @@ class Store:
         advanced_phase = policy.selected_phase
         if advanced_phase is None:
             raise ValueError("SharedCore omitted completed timer phase advance.")
-        settings["selectedPhase"] = advanced_phase
-        self._set_meta("settings", settings)
-        self.connection.execute(
-            "INSERT INTO pending_phase_advances("
-            "finish_command_id, timer_id, source_phase, advanced_phase, "
-            "selected_phase_version) VALUES (?, ?, ?, ?, ?)",
-            (
-                command["id"], command["timerId"], command["phase"], advanced_phase,
-                int(self.get_meta("selectedPhaseVersion", 0)),
-            ),
+        previous_phase = settings.get("selectedPhase")
+        phase_changed = (
+            previous_phase == command["phase"] and advanced_phase != previous_phase
         )
+        if phase_changed:
+            settings["selectedPhase"] = advanced_phase
+            self._set_meta("settings", settings)
+        if self.replication_mode != "iroh":
+            self._set_meta(
+                "automaticPhaseAdvance",
+                {
+                    "timer_id": command["timerId"],
+                    "source_phase": command["phase"],
+                    "advanced_phase": advanced_phase,
+                    "selected_phase_version": int(self.get_meta("selectedPhaseVersion", 0)),
+                }
+                if phase_changed
+                else None,
+            )
+        if phase_changed:
+            self.connection.execute(
+                "INSERT INTO pending_phase_advances("
+                "finish_command_id, timer_id, source_phase, advanced_phase, "
+                "selected_phase_version) VALUES (?, ?, ?, ?, ?)",
+                (
+                    command["id"], command["timerId"], command["phase"], advanced_phase,
+                    int(self.get_meta("selectedPhaseVersion", 0)),
+                ),
+            )
         if policy.queue_auto_break:
             self.connection.execute(
                 "INSERT OR IGNORE INTO pending_auto_breaks("
@@ -3890,6 +3909,7 @@ class Store:
         self._set_meta("canonicalDurationsMs", None)
         self._set_meta("commandPhysicalTimes", {})
         self._set_meta("centralizedTimerOwnership", None)
+        self._set_meta("automaticPhaseAdvance", None)
         self._set_meta("pendingSync", None)
         self._set_meta("pendingResolution", None)
         settings = self._normalize_settings(self.get_meta("settings", {}))

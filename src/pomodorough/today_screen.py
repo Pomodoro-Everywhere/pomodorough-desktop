@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from PySide6.QtCore import QDateTime, QLocale, QSize, Qt, Signal
+from PySide6.QtCore import QDateTime, QEvent, QLocale, QObject, Qt, Signal
 from PySide6.QtWidgets import (
     QBoxLayout,
     QFrame,
@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSpacerItem,
     QVBoxLayout,
     QWidget,
 )
@@ -120,6 +121,8 @@ class TodayScreen(QWidget):
         ] | None = None
         self._secondary_command = "finish"
         self._observed_focus: str | None = None
+        self._clock_sync_key: tuple[Any, ...] | None = None
+        self._clock_seen_widths: set[int] = set()
         self._status_labels = status_labels_for(strings)
         self._row_widgets: dict[str, TodayTaskRow] = {}
         self.setObjectName("todayScreen")
@@ -135,6 +138,7 @@ class TodayScreen(QWidget):
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.scroll.installEventFilter(self)
         outer.addWidget(self.scroll, 1)
 
         self._body = QWidget()
@@ -180,9 +184,13 @@ class TodayScreen(QWidget):
         self._clock_col_layout = col
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(6)
-        col.addStretch(0)
+        self._clock_top_spacer = QSpacerItem(
+            0, 0, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed
+        )
+        col.addItem(self._clock_top_spacer)
         self.clock = ClockWidget(self.strings)
-        self.clock.setMinimumSize(QSize(140, 140))
+        self.clock.setMinimumWidth(0)
+        self.clock_column.installEventFilter(self)
         self.remote_summary = QLabel()
         self.remote_summary.setObjectName("clockTask")
         self.remote_summary.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -207,20 +215,32 @@ class TodayScreen(QWidget):
         self.typed_start_slot = QVBoxLayout()
         self.typed_start_slot.setContentsMargins(0, 2, 0, 2)
         self.typed_start_slot.setSpacing(0)
-        col.addWidget(self.clock, 0, Qt.AlignmentFlag.AlignHCenter)
+        col.addWidget(self.clock, 1)
         col.addWidget(self.remote_summary)
         col.addWidget(self.clock_task)
         col.addWidget(self.break_suggestion)
         col.addWidget(self.back_to_it)
         col.addWidget(self.controls_panel)
         col.addLayout(self.typed_start_slot)
-        col.addStretch(1)
+        col.addStretch(0)
 
     def set_device_role(self, role: str) -> None:
         self._device_role = role
-        self._clock_col_layout.setStretch(0, 1 if role != "full" else 0)
-        self.remote_summary.setVisible(role == "remote")
-        if role != "full":
+        is_remote = role == "remote"
+        is_dial = role == "dial"
+        self._clock_top_spacer.changeSize(
+            0,
+            0,
+            QSizePolicy.Policy.Minimum,
+            QSizePolicy.Policy.Expanding if is_remote else QSizePolicy.Policy.Fixed,
+        )
+        self._clock_col_layout.setStretch(0, 1 if is_remote else 0)
+        self._clock_col_layout.setStretch(
+            self._clock_col_layout.count() - 1, 1 if is_remote else 0
+        )
+        self._clock_col_layout.invalidate()
+        self.remote_summary.setVisible(is_remote)
+        if is_dial or is_remote:
             self.finished_container.hide()
             self.now_divider.hide()
 
@@ -352,11 +372,13 @@ class TodayScreen(QWidget):
         return self._status_labels
 
     def apply_responsive_layout(self, viewport_width: int, viewport_height: int) -> None:
-        wide = viewport_width >= _WIDE_BREAKPOINT_PX
-        self._apply_proportional_sizes(viewport_width, viewport_height, wide)
+        wide = viewport_width >= _WIDE_BREAKPOINT_PX or viewport_width > viewport_height
+        self._size_strip(viewport_height, wide)
         if wide == self._wide:
             return
         self._wide = wide
+        self._split.setStretch(0, 2 if wide else 1)
+        self._split.setStretch(1, 3 if wide else 1)
         if wide:
             self._arrange_wide()
         else:
@@ -364,21 +386,59 @@ class TodayScreen(QWidget):
         if self._last_finished_args is not None:
             self._render_finished(*self._last_finished_args)
 
-    def _apply_proportional_sizes(
-        self, viewport_width: int, viewport_height: int, wide: bool
-    ) -> None:
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if (
+            watched is self.clock_column
+            and event.type() in (QEvent.Type.Resize, QEvent.Type.LayoutRequest)
+        ) or (watched is self.scroll and event.type() == QEvent.Type.Resize):
+            self._sync_clock_height()
+        return super().eventFilter(watched, event)
+
+    def _sync_clock_height(self) -> None:
+        width = self.clock_column.contentsRect().width()
+        if width <= 0:
+            return
+        if self.day_column.isHidden():
+            self._clock_sync_key = None
+            self._clock_seen_widths.clear()
+            self._set_clock_vertical_policy(QSizePolicy.Policy.Ignored)
+            if self.clock.minimumHeight() != 0:
+                self.clock.setMinimumHeight(0)
+            if self.clock.maximumHeight() != width:
+                self.clock.setMaximumHeight(width)
+            return
+        self._set_clock_vertical_policy(QSizePolicy.Policy.Expanding)
+        day_hint = self.day_column.sizeHint()
+        key = (
+            self.scroll.width(),
+            self.scroll.height(),
+            self._wide,
+            day_hint.width(),
+            day_hint.height(),
+            self.finished_container.sizeHint().height(),
+        )
+        if key != self._clock_sync_key:
+            self._clock_sync_key = key
+            self._clock_seen_widths.clear()
+        if width in self._clock_seen_widths and width > self.clock.minimumHeight():
+            # Scrollbar hide/show oscillated between two widths; keep the shorter
+            # height that fits without the scrollbar so layout converges.
+            return
+        self._clock_seen_widths.add(width)
+        if self.clock.minimumHeight() != width or self.clock.maximumHeight() != width:
+            self.clock.setFixedHeight(width)
+
+    def _set_clock_vertical_policy(self, vertical: QSizePolicy.Policy) -> None:
+        policy = self.clock.sizePolicy()
+        if policy.verticalPolicy() != vertical:
+            policy.setVerticalPolicy(vertical)
+            self.clock.setSizePolicy(policy)
+
+    def _size_strip(self, viewport_height: int, wide: bool) -> None:
         strip_ratio = 0.13 if wide else 0.064
         strip_h = max(44, min(120, round(viewport_height * strip_ratio)))
         self.strip_button.setMaximumHeight(strip_h)
         self.strip_button.setMinimumHeight(strip_h)
-        if self._device_role == "dial":
-            dial_side = max(200, round(min(viewport_width, viewport_height) * 0.72))
-        elif wide:
-            dial_side = max(200, min(360, round(min(viewport_width * 0.34, viewport_height * 0.44))))
-        else:
-            dial_side = max(168, min(250, round(min(viewport_width * 0.58, viewport_height * 0.25))))
-        self.clock.setMaximumSize(QSize(dial_side, dial_side))
-        self.clock.setMinimumSize(QSize(dial_side, dial_side))
 
     def _arrange_wide(self) -> None:
         self._split.setDirection(QBoxLayout.Direction.LeftToRight)

@@ -712,6 +712,11 @@ class AtomicCanonicalInstaller:
             return
         settings["selectedPhase"] = derived
         self._dependencies._set_meta("settings", settings)
+        self._dependencies._set_meta("automaticPhaseAdvance", {
+            "timer_id": source["timerId"], "source_phase": current,
+            "advanced_phase": derived,
+            "selected_phase_version": int(self._dependencies.get_meta("selectedPhaseVersion", 0)),
+        })
 
     def apply_resolution(
         self,

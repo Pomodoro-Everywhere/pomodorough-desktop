@@ -503,7 +503,8 @@ class DesktopUiAndPolishTests(unittest.TestCase):
 
             window.desktop_settings.set_role("dial")
             QApplication.processEvents()
-            self.assertEqual(window.today_screen._clock_col_layout.stretch(0), 1)
+            self.assertTrue(window.today_screen.clock.isVisibleTo(window))
+            self.assertGreater(window.today_screen.clock.height(), 0)
             move = QMouseEvent(
                 QEvent.Type.MouseMove,
                 QPointF(20, 20),
