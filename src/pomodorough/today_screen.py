@@ -505,10 +505,11 @@ class TodayScreen(QWidget):
         return hero_width
 
     def _dial_height_cap(
-        self, viewport_height: int, side_controls: bool
+        self, viewport_height: int, wide: bool, side_controls: bool
     ) -> int:
         if not self.day_column.isHidden():
-            return round(viewport_height * (0.78 if side_controls else 0.64))
+            ratio = 0.78 if (wide and side_controls) else 0.64
+            return round(viewport_height * ratio)
         scroll_h = self.scroll.viewport().height()
         usable_h = min(viewport_height, scroll_h) if scroll_h > 0 else viewport_height
         margins = self._body_layout.contentsMargins()
@@ -532,7 +533,7 @@ class TodayScreen(QWidget):
             ClockWidget.round_minimum().width(),
             ClockWidget.round_minimum().height(),
         )
-        height_cap = self._dial_height_cap(viewport_height, side_controls)
+        height_cap = self._dial_height_cap(viewport_height, wide, side_controls)
         if side_controls:
             gap = self._hero_layout.spacing() if controls_w > 0 else 0
             available_w = max(min_side, hero_width - controls_w - gap)
