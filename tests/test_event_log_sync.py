@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import sqlite3
-from pathlib import Path
 
 from pomodorough.event_log_sync import CompactionPolicy, EventLogSyncStore
 from pomodorough.shared_core import SharedCore
@@ -136,3 +135,52 @@ def test_desktop_iroh_v3_compaction_and_long_offline_peer_catchup() -> None:
     assert res_b["history"] == res_o["history"]
     assert [t["id"] for t in res_b["tasks"]] == [t_new]
     assert len(res_b["history"]) == 2
+
+
+def test_desktop_handles_null_seq_advances_clock_and_resets_origin_seq() -> None:
+    core = _make_core()
+    store = _make_store("desk-rehyd", core)
+    base_ms = 1_766_728_800_000
+
+    # B3 + B4 + B5: null seq from Android/JSON + compactedAtMs + own vectorClock advance.
+    store.apply_iroh_delta(
+        {
+            "type": "event_log_delta",
+            "roomId": "r",
+            "deviceId": "android-1",
+            "snapshot": {"version": 1, "compactedAtMs": base_ms + 100_000, "vectorClock": {"desk-rehyd": 4}},
+            "events": [
+                {
+                    "seq": None,
+                    "id": "and-1",
+                    "deviceId": "android-1",
+                    "originSeq": 1,
+                    "atMs": base_ms + 90_000,
+                    "action": {"type": "pref.autoStart", "enabled": True},
+                }
+            ],
+            "vectorClock": {"desk-rehyd": 4, "android-1": 1},
+            "compactedClock": {"desk-rehyd": 4},
+        },
+        base_ms + 100_000,
+    )
+    ev1 = store.record_local_action({"type": "pref.autoStart", "enabled": False}, base_ms + 50_000)
+    assert ev1["originSeq"] == 5
+    assert ev1["atMs"] == base_ms + 100_001
+
+    # Log epoch reset restarts next_origin_seq at 1.
+    store.apply_sync_response(
+        {
+            "serverTimeMs": base_ms + 200_000,
+            "logEpoch": 2,
+            "reset": True,
+            "headSeq": 0,
+            "baseSeq": 0,
+            "hasMore": False,
+            "snapshot": None,
+            "acks": [{"id": ev1["id"], "status": "accepted"}],
+            "events": [],
+        }
+    )
+    ev2 = store.record_local_action({"type": "pref.autoStart", "enabled": True}, base_ms + 200_000)
+    assert ev2["originSeq"] == 1

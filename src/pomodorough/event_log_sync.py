@@ -162,8 +162,10 @@ class EventLogSyncStore:
         rejected: list[dict[str, Any]] = []
         with self._conn:
             meta = self._meta()
+            device_id = str(meta["device_id"])
             log_epoch = int(meta["log_epoch"])
             last_seq = int(meta["last_seq"])
+            next_origin_seq = 1 if response.get("reset") else int(meta["next_origin_seq"])
             max_at_ms = int(meta["max_at_ms"])
             snapshot_json = meta["snapshot_json"]
             if response.get("reset") or response.get("snapshot") is not None:
@@ -172,20 +174,21 @@ class EventLogSyncStore:
                 self._conn.execute("DELETE FROM event_log_synced")
                 log_epoch = int(response.get("logEpoch", log_epoch))
                 last_seq = int(response.get("baseSeq", 0))
-                if snap and int(snap.get("compactedAtMs", 0)) > max_at_ms:
+                if snap and int(snap.get("compactedAtMs") or 0) > max_at_ms:
                     max_at_ms = int(snap["compactedAtMs"])
             for ev in response.get("events", []):
                 self._upsert_synced_event(ev)
-                last_seq = max(last_seq, int(ev.get("seq", 0)))
+                last_seq = max(last_seq, int(ev.get("seq") or 0))
                 max_at_ms = max(max_at_ms, int(ev["atMs"]))
             for ack in response.get("acks", []):
                 self._conn.execute("DELETE FROM event_log_pending WHERE id = ?", (ack["id"],))
                 if ack.get("status") == "rejected":
                     rejected.append(ack)
+            next_origin_seq = max(next_origin_seq, self._max_own_origin_seq(device_id, snapshot_json) + 1)
             self._conn.execute(
-                "UPDATE event_log_meta SET log_epoch = ?, last_seq = ?, max_at_ms = ?, snapshot_json = ? "
-                "WHERE singleton = 1",
-                (log_epoch, last_seq, max_at_ms, snapshot_json),
+                "UPDATE event_log_meta SET log_epoch = ?, last_seq = ?, next_origin_seq = ?, "
+                "max_at_ms = ?, snapshot_json = ? WHERE singleton = 1",
+                (log_epoch, last_seq, next_origin_seq, max_at_ms, snapshot_json),
             )
         return {
             "rejected": rejected,
@@ -248,8 +251,11 @@ class EventLogSyncStore:
     def apply_iroh_delta(self, delta: dict[str, Any], now_ms: int) -> None:
         with self._conn:
             meta = self._meta()
+            device_id = str(meta["device_id"])
             max_at_ms = int(meta["max_at_ms"])
-            snap = json.loads(meta["snapshot_json"]) if meta["snapshot_json"] else None
+            next_origin_seq = int(meta["next_origin_seq"])
+            snapshot_json = meta["snapshot_json"]
+            snap = json.loads(snapshot_json) if snapshot_json else None
             incoming_snap = delta.get("snapshot")
             if incoming_snap is not None:
                 snap = (
@@ -257,11 +263,14 @@ class EventLogSyncStore:
                     if snap is not None
                     else incoming_snap
                 )
+                snapshot_json = json.dumps(snap, separators=(",", ":"))
                 self._conn.execute(
                     "UPDATE event_log_meta SET snapshot_json = ? WHERE singleton = 1",
-                    (json.dumps(snap, separators=(",", ":")),),
+                    (snapshot_json,),
                 )
                 self._prune_covered(snap.get("vectorClock", {}))
+            if snap is not None:
+                max_at_ms = max(max_at_ms, int(snap.get("compactedAtMs") or 0))
             compacted = (snap or {}).get("vectorClock", {})
             for ev in delta.get("events", []):
                 if int(ev["originSeq"]) <= int(compacted.get(ev["deviceId"], 0)):
@@ -276,9 +285,10 @@ class EventLogSyncStore:
                     "vector_clock_json = excluded.vector_clock_json, last_seen_at_ms = excluded.last_seen_at_ms",
                     (peer_id, json.dumps(delta.get("vectorClock", {})), int(now_ms)),
                 )
+            next_origin_seq = max(next_origin_seq, self._max_own_origin_seq(device_id, snapshot_json) + 1)
             self._conn.execute(
-                "UPDATE event_log_meta SET max_at_ms = ? WHERE singleton = 1",
-                (max_at_ms,),
+                "UPDATE event_log_meta SET next_origin_seq = ?, max_at_ms = ? WHERE singleton = 1",
+                (next_origin_seq, max_at_ms),
             )
 
     def maybe_compact_local(self, now_ms: int, policy: CompactionPolicy | None = None) -> bool:
@@ -327,13 +337,25 @@ class EventLogSyncStore:
             safe[dev] = bound
         return safe
 
+    def _max_own_origin_seq(self, device_id: str, snapshot_json: str | None) -> int:
+        snap = json.loads(snapshot_json) if snapshot_json else None
+        max_seq = int((snap or {}).get("vectorClock", {}).get(device_id, 0))
+        for table in ("event_log_synced", "event_log_pending"):
+            row = self._conn.execute(
+                f"SELECT MAX(origin_seq) AS max_seq FROM {table} WHERE device_id = ?",
+                (device_id,),
+            ).fetchone()
+            if row and row["max_seq"] is not None:
+                max_seq = max(max_seq, int(row["max_seq"]))
+        return max_seq
+
     def _upsert_synced_event(self, ev: dict[str, Any]) -> None:
         self._conn.execute(
             "INSERT INTO event_log_synced(id, seq, device_id, origin_seq, at_ms, action_json) "
             "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET seq = MAX(seq, excluded.seq)",
             (
                 ev["id"],
-                int(ev.get("seq", 0)),
+                int(ev.get("seq") or 0),
                 ev["deviceId"],
                 int(ev["originSeq"]),
                 int(ev["atMs"]),
