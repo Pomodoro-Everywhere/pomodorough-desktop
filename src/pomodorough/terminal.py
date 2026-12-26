@@ -80,7 +80,7 @@ class LocalTimer:
                 physical_ms=physical_now_ms,
             )
         state = self.store.load(projection=True)
-        projection = self.store.projected_state(now_ms=now_ms, state=state)
+        projection = self.store.timer_action_projection(state, now_ms)
         self.settings = self.store.projected_settings(state, projection)
         snapshot = state["snapshot"]
         self.pending = state["pending"]

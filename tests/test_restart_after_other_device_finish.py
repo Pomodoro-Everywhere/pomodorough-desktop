@@ -19,6 +19,7 @@ import pytest
 from pomodorough.core import task_from_title
 from pomodorough.shared_core import SharedCore
 from pomodorough.storage import Store, utc_timestamp
+from pomodorough.terminal import LocalTimer
 from test_inflight_start_projection import BREAK_MS, DURATIONS, _response, _timer
 
 TIMER_ID = "11111111-1111-4111-8111-111111111111"
@@ -65,6 +66,39 @@ def test_offline_next_session_keeps_exact_retry(tmp_path, finish):
     if not finish:
         assert timer["taskId"] == task["id"]
     assert store.sync_payload() == retry
+
+
+def test_terminal_can_cancel_claimed_pause(tmp_path):
+    store = Store(tmp_path / "state.sqlite3", shared_core=SharedCore())
+    start = int(time.time() * 1000) - 5_000
+    running = _running_break(store, start)
+    request = store.sync_payload()
+    store.apply_sync(_response(request, 1, running, [], start, (start, 0)), request)
+    store.queue_command("pause", running, "short_break", DURATIONS)
+    retry = store.sync_payload()
+    terminal = LocalTimer(store)
+    assert terminal.timer["status"] == "paused"
+    terminal.issue("cancel")
+    assert terminal.timer is None
+    assert store.sync_payload() == retry
+
+
+def test_legacy_claim_projects_finite_start_and_corrupt_claim_falls_back(tmp_path):
+    store = Store(tmp_path / "state.sqlite3", shared_core=SharedCore())
+    start = int(time.time() * 1000) - 5_000
+    request = store.sync_payload()
+    store.apply_sync(_response(request, 1, None, [], start, (start, 0)), request)
+    store.set_server_supports_open_ended(False)
+    store.queue_command("start", None, "focus", DURATIONS, open_ended=True)
+    retry = store.sync_payload()
+    assert "openEnded" not in retry["commands"][0]
+    timer = LocalTimer(store).timer
+    assert timer["status"] == "running"
+    assert not timer.get("openEnded")
+    store.set_meta("pendingSync", {"commands": "bad"})
+    assert LocalTimer(store).timer is None
+    with pytest.raises(ValueError, match="corrupted"):
+        store.sync_payload()
 
 
 def _other_device_finish(running: dict[str, Any], end_ms: int) -> tuple[dict[str, Any], list[Any]]:

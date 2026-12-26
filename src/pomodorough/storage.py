@@ -2299,7 +2299,7 @@ class Store:
         if rows is None:
             effective_ms = int(time.time() * 1000) if now_ms is None else now_ms
             state = self.load(projection=True)
-            rows = self.projected_state(now_ms=effective_ms, state=state).history
+            rows = self.timer_action_projection(state, effective_ms).history
         core = self._shared_core or _default_shared_core()
         try:
             return timer_break_length_v1(core, break_phase, durations_ms, core_history(rows))
@@ -2522,8 +2522,13 @@ class Store:
     ) -> ProjectionApplyV2:
         """Keep local timer actions visible while their exact request awaits retry."""
         commands = state["projectionPending"]
-        claimed = (self.pending_sync() or {}).get("commands", []) if commands else []
-        if not claimed or claimed != state["pending"][:len(claimed)]:
+        try:
+            claimed = (self.pending_sync() or {}).get("commands", []) if commands else []
+        except ValueError:
+            # A corrupt claim still blocks sync, but cannot authorize local replay.
+            claimed = []
+        wire = self._sync_storage._wire_commands
+        if not claimed or claimed != wire(state["pending"][:len(claimed)]):
             return self.projected_state(now_ms=now_ms, state=state)
         # Claiming retires delivery proof. Only presentation and validation
         # can include this prefix; reconciliation must still use real proof.
@@ -2532,7 +2537,7 @@ class Store:
         if head and not request["pending"]["commands"]:
             ids = self.delivery_proof()["commands"] + [item["id"] for item in claimed]
             if self._safe_domain_queue(ids, commands, head):
-                request["pending"]["commands"] = [self._with_device_id(c) for c in commands]
+                request["pending"]["commands"] = [self._with_device_id(c) for c in wire(commands)]
         return self._apply_projection(request)
 
     def _terminal_action_context(self, timer: dict[str, Any], now_ms: int,
