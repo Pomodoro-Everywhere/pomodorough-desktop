@@ -56,6 +56,13 @@ _SCHEMA_STATEMENTS = (
     )
     """,
     """
+    CREATE TABLE IF NOT EXISTS event_log_displaced (
+        position INTEGER PRIMARY KEY,
+        log_epoch INTEGER NOT NULL,
+        event_json TEXT NOT NULL
+    )
+    """,
+    """
     CREATE TABLE IF NOT EXISTS event_log_peers (
         peer_device_id TEXT PRIMARY KEY,
         vector_clock_json TEXT NOT NULL,
@@ -128,6 +135,10 @@ class EventLogSyncStore:
             "FROM event_log_pending ORDER BY origin_seq ASC"
         ).fetchall()
         return [_row_to_event(row, include_seq=False) for row in rows]
+
+    def displaced_events(self) -> list[dict[str, Any]]:
+        rows = self._conn.execute("SELECT event_json FROM event_log_displaced ORDER BY position")
+        return [json.loads(row["event_json"]) for row in rows]
 
     def synced_events(self) -> list[dict[str, Any]]:
         rows = self._conn.execute(
@@ -206,6 +217,11 @@ class EventLogSyncStore:
         accepted = {ack["id"] for ack in response.get("acks", []) if ack["status"] == "accepted"}
         self._conn.execute("DELETE FROM event_log_peers")
         displaced = {ev["id"]: ev for ev in self.pending_events() if ev["id"] not in accepted}
+        epoch = self._meta()["log_epoch"]
+        self._conn.executemany(
+            "INSERT INTO event_log_displaced(log_epoch, event_json) VALUES (?, ?)",
+            ((epoch, json.dumps(event, separators=(",", ":"))) for event in displaced.values()),
+        )
         self._conn.executemany("DELETE FROM event_log_pending WHERE id = ?", [(key,) for key in displaced])
         return displaced
 
