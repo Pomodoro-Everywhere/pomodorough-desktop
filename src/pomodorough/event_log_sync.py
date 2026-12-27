@@ -56,6 +56,13 @@ _SCHEMA_STATEMENTS = (
     )
     """,
     """
+    CREATE TABLE IF NOT EXISTS event_log_displaced (
+        position INTEGER PRIMARY KEY,
+        log_epoch INTEGER NOT NULL,
+        event_json TEXT NOT NULL
+    )
+    """,
+    """
     CREATE TABLE IF NOT EXISTS event_log_peers (
         peer_device_id TEXT PRIMARY KEY,
         vector_clock_json TEXT NOT NULL,
@@ -129,6 +136,10 @@ class EventLogSyncStore:
         ).fetchall()
         return [_row_to_event(row, include_seq=False) for row in rows]
 
+    def displaced_events(self) -> list[dict[str, Any]]:
+        rows = self._conn.execute("SELECT event_json FROM event_log_displaced ORDER BY position")
+        return [json.loads(row["event_json"]) for row in rows]
+
     def synced_events(self) -> list[dict[str, Any]]:
         rows = self._conn.execute(
             "SELECT seq, id, device_id, origin_seq, at_ms, action_json "
@@ -155,35 +166,41 @@ class EventLogSyncStore:
             "afterSeq": int(meta["last_seq"]),
             "expectedLogEpoch": int(meta["log_epoch"]),
             "limit": limit,
-            "push": self.pending_events(),
+            "push": self.pending_events()[:500],
         }
 
     def apply_sync_response(self, response: dict[str, Any]) -> dict[str, Any]:
-        rejected: list[dict[str, Any]] = []
         with self._conn:
             meta = self._meta()
             device_id = str(meta["device_id"])
             log_epoch = int(meta["log_epoch"])
             last_seq = int(meta["last_seq"])
-            next_origin_seq = 1 if response.get("reset") else int(meta["next_origin_seq"])
+            complete_reset = response.get("reset") and not response.get("hasMore")
+            replaced = response.get("reset") and int(response.get("logEpoch", log_epoch)) != log_epoch
+            displaced = self._replace_epoch(response) if replaced else {}
+            next_origin_seq = (int(response.get("originHead", 0)) + 1
+                               if complete_reset or replaced else int(meta["next_origin_seq"]))
             max_at_ms = int(meta["max_at_ms"])
             snapshot_json = meta["snapshot_json"]
             if response.get("reset") or response.get("snapshot") is not None:
                 snap = response.get("snapshot")
                 snapshot_json = json.dumps(snap, separators=(",", ":")) if snap else None
                 self._conn.execute("DELETE FROM event_log_synced")
+                if snap:
+                    self._prune_covered(snap.get("vectorClock", {}), server_confirmed=True)
                 log_epoch = int(response.get("logEpoch", log_epoch))
                 last_seq = int(response.get("baseSeq", 0))
                 if snap and int(snap.get("compactedAtMs") or 0) > max_at_ms:
                     max_at_ms = int(snap["compactedAtMs"])
             for ev in response.get("events", []):
                 self._upsert_synced_event(ev)
+                self._conn.execute(
+                    "DELETE FROM event_log_pending WHERE id = ? AND device_id = ? AND origin_seq = ?",
+                    (ev["id"], ev["deviceId"], ev["originSeq"]),
+                )
                 last_seq = max(last_seq, int(ev.get("seq") or 0))
                 max_at_ms = max(max_at_ms, int(ev["atMs"]))
-            for ack in response.get("acks", []):
-                self._conn.execute("DELETE FROM event_log_pending WHERE id = ?", (ack["id"],))
-                if ack.get("status") == "rejected":
-                    rejected.append(ack)
+            rejected = self._apply_receipts(response, bool(complete_reset and response.get("headSeq") == 0))
             next_origin_seq = max(next_origin_seq, self._max_own_origin_seq(device_id, snapshot_json) + 1)
             self._conn.execute(
                 "UPDATE event_log_meta SET log_epoch = ?, last_seq = ?, next_origin_seq = ?, "
@@ -191,10 +208,44 @@ class EventLogSyncStore:
                 (log_epoch, last_seq, next_origin_seq, max_at_ms, snapshot_json),
             )
         return {
-            "rejected": rejected,
+            "rejected": self._rejections(rejected, displaced),
             "hasMore": bool(response.get("hasMore", False)),
             "headSeq": int(response.get("headSeq", last_seq)),
         }
+
+    def _replace_epoch(self, response: dict[str, Any]) -> dict[str, Any]:
+        accepted = {ack["id"] for ack in response.get("acks", []) if ack["status"] == "accepted"}
+        self._conn.execute("DELETE FROM event_log_peers")
+        displaced = {ev["id"]: ev for ev in self.pending_events() if ev["id"] not in accepted}
+        epoch = self._meta()["log_epoch"]
+        self._conn.executemany(
+            "INSERT INTO event_log_displaced(log_epoch, event_json) VALUES (?, ?)",
+            ((epoch, json.dumps(event, separators=(",", ":"))) for event in displaced.values()),
+        )
+        self._conn.executemany("DELETE FROM event_log_pending WHERE id = ?", [(key,) for key in displaced])
+        return displaced
+
+    @staticmethod
+    def _rejections(rejected: list[dict[str, Any]], displaced: dict[str, Any]) -> list[dict[str, Any]]:
+        receipts = {ack["id"]: ack for ack in rejected}
+        for key, event in displaced.items():
+            ack = receipts.get(key, {"id": key, "status": "rejected", "reason": "log epoch mismatch"})
+            receipts[key] = {**ack, "event": event}
+        return list(receipts.values())
+
+    def _apply_receipts(self, response: dict[str, Any], empty_reset: bool) -> list[dict[str, Any]]:
+        rejected = []
+        for ack in response.get("acks", []):
+            status = ack.get("status")
+            if status == "rejected":
+                rejected.append(ack)
+            elif status == "duplicate" or (status == "accepted" and not empty_reset):
+                # A push can be acknowledged several pages before its delta arrives.
+                continue
+            elif status != "accepted":
+                raise ValueError("Unknown sync acknowledgement")
+            self._conn.execute("DELETE FROM event_log_pending WHERE id = ?", (ack["id"],))
+        return rejected
 
     def reduce(self, now_ms: int) -> dict[str, Any]:
         merged: dict[str, dict[str, Any]] = {ev["id"]: ev for ev in self.synced_events()}
@@ -363,16 +414,17 @@ class EventLogSyncStore:
             ),
         )
 
-    def _prune_covered(self, compacted_clock: dict[str, int]) -> None:
+    def _prune_covered(self, compacted_clock: dict[str, int], *, server_confirmed: bool = False) -> None:
         for dev, seq in compacted_clock.items():
             self._conn.execute(
                 "DELETE FROM event_log_synced WHERE device_id = ? AND origin_seq <= ?",
                 (dev, int(seq)),
             )
-            self._conn.execute(
-                "DELETE FROM event_log_pending WHERE device_id = ? AND origin_seq <= ?",
-                (dev, int(seq)),
-            )
+            if server_confirmed:
+                self._conn.execute(
+                    "DELETE FROM event_log_pending WHERE device_id = ? AND origin_seq <= ?",
+                    (dev, int(seq)),
+                )
 
 
 def _row_to_event(row: sqlite3.Row, include_seq: bool) -> dict[str, Any]:
