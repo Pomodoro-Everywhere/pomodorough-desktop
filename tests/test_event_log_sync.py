@@ -31,8 +31,11 @@ def test_delivery_without_repeated_ack_and_paginated_reset() -> None:
     assert store.pending_events() == []
 
 
-def test_epoch_change_rejects_overflow_and_restarts_origin() -> None:
-    store = _make_store("desktop", _make_core())
+def test_epoch_change_rejects_overflow_and_restarts_origin(tmp_path: Path) -> None:
+    core = _make_core()
+    path = tmp_path / "events.db"
+    conn = sqlite3.connect(path)
+    store = EventLogSyncStore(conn, "desktop", core.dispatch)
     action = {"type": "pref.autoStart", "enabled": True}
     events = [store.record_local_action(action, 1000) for _ in range(501)]
     result = store.apply_sync_response({
@@ -40,6 +43,10 @@ def test_epoch_change_rejects_overflow_and_restarts_origin() -> None:
         "acks": [{"id": event["id"], "status": "rejected"} for event in events[:500]],
     })
     assert {ack["id"] for ack in result["rejected"]} == {event["id"] for event in events}
+    conn.close()
+    conn = sqlite3.connect(path)
+    store = EventLogSyncStore(conn, "desktop", core.dispatch)
+    assert store.displaced_events() == events
     assert store.build_sync_request()["push"] == []
     store.apply_sync_response({"logEpoch": 2, "hasMore": False})
     assert store.record_local_action(action, 2000)["originSeq"] == 1
@@ -48,6 +55,8 @@ def test_epoch_change_rejects_overflow_and_restarts_origin() -> None:
     })
     assert len(restored["rejected"]) == 1
     assert store.record_local_action(action, 3000)["originSeq"] == 3
+    assert store.displaced_events() == events + [restored["rejected"][0]["event"]]
+    conn.close()
 
 
 def test_push_pages_retained_acknowledgements() -> None:
