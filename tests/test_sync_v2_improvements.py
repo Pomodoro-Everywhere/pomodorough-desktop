@@ -18,130 +18,136 @@ def _core_call(op: str, payload: dict) -> dict:
 def test_desktop_event_log_uses_trusted_clock_and_restamps_clock_skew() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         store = Store(Path(tmp) / "state.sqlite3")
-        store.begin_event_log_adoption(0)
-        server_now = 1_766_728_800_000
-        # Simulate +15m skewed local clock calibrated via serverClockSample -> trusted clock fixes stamp!
-        with store._immediate_transaction():
-            store._set_meta(
-                "serverClockSample",
-                {
-                    "offsetMs": -900_000,
-                    "uncertaintyMs": 0,
-                    "acquiredPhysicalMs": server_now + 900_000,
-                    "acquiredMonotonicMs": 1000,
-                    "acquiredTrustedMs": server_now,
-                },
-            )
-        req0 = store._event_log_runtime.build_sync_request()
-        store._event_log_runtime.apply_sync_response(
-            {
-                "serverTimeMs": server_now,
-                "logEpoch": 1,
-                "reset": False,
-                "headSeq": 0,
-                "baseSeq": 0,
-                "hasMore": False,
-                "originHead": 0,
-                "snapshot": None,
-                "acks": [],
-                "events": [],
-            },
-            req0,
-        )
-        # Explicitly push a skewed event (as if recorded offline before calibration)
-        store._event_log_runtime.record_actions(
-            [{"type": "pref.autoStart", "enabled": True}],
-            now_ms=server_now + 900_000,
-        )
-        req1 = store._event_log_runtime.build_sync_request()
-        ev = req1["push"][0]
-        outcome = store._event_log_runtime.apply_sync_response(
-            {
-                "serverTimeMs": server_now + 1000,
-                "logEpoch": 1,
-                "reset": False,
-                "headSeq": 0,
-                "baseSeq": 0,
-                "hasMore": False,
-                "originHead": 0,
-                "snapshot": None,
-                "acks": [
+        try:
+            store.begin_event_log_adoption(0)
+            server_now = 1_766_728_800_000
+            # Simulate +15m skewed local clock calibrated via serverClockSample -> trusted clock fixes stamp!
+            with store._immediate_transaction():
+                store._set_meta(
+                    "serverClockSample",
                     {
-                        "id": ev["id"],
-                        "status": "rejected",
-                        "code": "clock_skew",
-                        "reason": "event timestamp outside allowed bounds",
-                    }
-                ],
-                "events": [],
-            },
-            req1,
-        )
-        assert outcome["restampedCount"] == 1
-        assert outcome["more"] is True
-        assert store._event_log_runtime.rejected_events() == []
-        req2 = store._event_log_runtime.build_sync_request()
-        assert len(req2["push"]) == 1
-        assert req2["push"][0]["atMs"] < server_now + 10_000
+                        "offsetMs": -900_000,
+                        "uncertaintyMs": 0,
+                        "acquiredPhysicalMs": server_now + 900_000,
+                        "acquiredMonotonicMs": 1000,
+                        "acquiredTrustedMs": server_now,
+                    },
+                )
+            req0 = store._event_log_runtime.build_sync_request()
+            store._event_log_runtime.apply_sync_response(
+                {
+                    "serverTimeMs": server_now,
+                    "logEpoch": 1,
+                    "reset": False,
+                    "headSeq": 0,
+                    "baseSeq": 0,
+                    "hasMore": False,
+                    "originHead": 0,
+                    "snapshot": None,
+                    "acks": [],
+                    "events": [],
+                },
+                req0,
+            )
+            # Explicitly push a skewed event (as if recorded offline before calibration)
+            store._event_log_runtime.record_actions(
+                [{"type": "pref.autoStart", "enabled": True}],
+                now_ms=server_now + 900_000,
+            )
+            req1 = store._event_log_runtime.build_sync_request()
+            ev = req1["push"][0]
+            outcome = store._event_log_runtime.apply_sync_response(
+                {
+                    "serverTimeMs": server_now + 1000,
+                    "logEpoch": 1,
+                    "reset": False,
+                    "headSeq": 0,
+                    "baseSeq": 0,
+                    "hasMore": False,
+                    "originHead": 0,
+                    "snapshot": None,
+                    "acks": [
+                        {
+                            "id": ev["id"],
+                            "status": "rejected",
+                            "code": "clock_skew",
+                            "reason": "event timestamp outside allowed bounds",
+                        }
+                    ],
+                    "events": [],
+                },
+                req1,
+            )
+            assert outcome["restampedCount"] == 1
+            assert outcome["more"] is True
+            assert store._event_log_runtime.rejected_events() == []
+            req2 = store._event_log_runtime.build_sync_request()
+            assert len(req2["push"]) == 1
+            assert req2["push"][0]["atMs"] < server_now + 10_000
+        finally:
+            store.close()
 
 
 def test_desktop_unverified_compacted_archive_restore_rotation_and_divergence() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         store = Store(Path(tmp) / "state.sqlite3")
-        store.begin_event_log_adoption(0)
-        now_ms = 1_766_728_800_000
-        req0 = store._event_log_runtime.build_sync_request()
-        store._event_log_runtime.apply_sync_response(
-            {
-                "serverTimeMs": now_ms,
-                "logEpoch": 1,
-                "reset": False,
-                "headSeq": 0,
-                "baseSeq": 0,
-                "hasMore": False,
-                "originHead": 0,
-                "snapshot": None,
-                "acks": [],
-                "events": [],
-            },
-            req0,
-        )
-        store._event_log_runtime.record_actions(
-            [{"type": "pref.autoStart", "enabled": True}], now_ms=now_ms + 1000
-        )
-        req1 = store._event_log_runtime.build_sync_request()
-        ev = req1["push"][0]
-        store._event_log_runtime.apply_sync_response(
-            {
-                "serverTimeMs": now_ms + 2000,
-                "logEpoch": 1,
-                "reset": False,
-                "headSeq": 0,
-                "baseSeq": 0,
-                "hasMore": False,
-                "originHead": 5,
-                "snapshot": None,
-                "acks": [
-                    {
-                        "id": ev["id"],
-                        "status": "unverified_compacted",
-                        "code": "compacted_unverified",
-                        "reason": "origin sequence already compacted",
-                    }
-                ],
-                "events": [],
-            },
-            req1,
-        )
-        rejected = store._event_log_runtime.rejected_events()
-        assert len(rejected) == 1
-        assert rejected[0]["code"] == "compacted_unverified"
-        restored = store._event_log_runtime.restore_rejected_edit(ev["id"])
-        assert restored["originSeq"] == 6
-        assert store._event_log_runtime.rejected_events() == []
-        rebased = store._event_log_runtime.rotate_device_id("desktop-restored-99")
-        assert rebased == 1
-        assert store.device_id == "desktop-restored-99"
+        try:
+            store.begin_event_log_adoption(0)
+            now_ms = 1_766_728_800_000
+            req0 = store._event_log_runtime.build_sync_request()
+            store._event_log_runtime.apply_sync_response(
+                {
+                    "serverTimeMs": now_ms,
+                    "logEpoch": 1,
+                    "reset": False,
+                    "headSeq": 0,
+                    "baseSeq": 0,
+                    "hasMore": False,
+                    "originHead": 0,
+                    "snapshot": None,
+                    "acks": [],
+                    "events": [],
+                },
+                req0,
+            )
+            store._event_log_runtime.record_actions(
+                [{"type": "pref.autoStart", "enabled": True}], now_ms=now_ms + 1000
+            )
+            req1 = store._event_log_runtime.build_sync_request()
+            ev = req1["push"][0]
+            store._event_log_runtime.apply_sync_response(
+                {
+                    "serverTimeMs": now_ms + 2000,
+                    "logEpoch": 1,
+                    "reset": False,
+                    "headSeq": 0,
+                    "baseSeq": 0,
+                    "hasMore": False,
+                    "originHead": 5,
+                    "snapshot": None,
+                    "acks": [
+                        {
+                            "id": ev["id"],
+                            "status": "unverified_compacted",
+                            "code": "compacted_unverified",
+                            "reason": "origin sequence already compacted",
+                        }
+                    ],
+                    "events": [],
+                },
+                req1,
+            )
+            rejected = store._event_log_runtime.rejected_events()
+            assert len(rejected) == 1
+            assert rejected[0]["code"] == "compacted_unverified"
+            restored = store._event_log_runtime.restore_rejected_edit(ev["id"])
+            assert restored["originSeq"] == 6
+            assert store._event_log_runtime.rejected_events() == []
+            rebased = store._event_log_runtime.rotate_device_id("desktop-restored-99")
+            assert rebased == 1
+            assert store.device_id == "desktop-restored-99"
+        finally:
+            store.close()
 
 
 def test_desktop_iroh_v3_event_log_sync_and_member_key_rotation() -> None:
