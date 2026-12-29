@@ -33,7 +33,7 @@ concurrency:
 env:
   CORE_COMMIT: "eb28422d7490fc482644cf8d0ac619a5732e0d05"
   CORE_RELEASE_TAG: "v0.65.0"
-  CORE_SHA256: "6a580f5ac3ed00072a0208d7b4819bcb597bcf8540b7683a7633ba12a60fe49f"
+  CORE_SHA256: "2f2c1fb2d8ce47cdb0ac7d587afd07d22b4bea5d48c45a442d758670c6eddc70"
 
 jobs:
   candidate-source:
