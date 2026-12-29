@@ -12,8 +12,6 @@ from PySide6.QtCore import QCoreApplication
 
 from pomodorough.controller_outcomes import (
     EmitFailure,
-    LoadState,
-    Render,
     SetAccountState,
     Synchronize,
 )
