@@ -534,8 +534,18 @@ class Store:
     def event_log_cursor(self) -> tuple[int, int]:
         return self._event_log_runtime.stream_cursor()
 
-    def begin_event_log_adoption(self, cutover_revision: int) -> None:
-        self._event_log_runtime.begin_adoption(cutover_revision)
+    def begin_event_log_adoption(
+        self,
+        cutover_revision: int,
+        *,
+        user: dict[str, Any] | None = None,
+        require_clean_local: bool = False,
+    ) -> None:
+        self._event_log_runtime.begin_adoption(
+            cutover_revision,
+            user=user,
+            require_clean_local=require_clean_local,
+        )
 
     def v2_sync_payload(self) -> dict[str, Any]:
         return self._event_log_runtime.build_sync_request()

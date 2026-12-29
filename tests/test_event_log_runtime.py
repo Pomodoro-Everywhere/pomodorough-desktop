@@ -547,3 +547,118 @@ def test_active_v2_stale_auto_break_trigger_does_not_block_later_auto_breaks(
         assert current["status"] == "running"
     finally:
         store.close()
+
+
+def test_backfilled_legacy_plan_edit_id_normalizes_to_uuidv4_for_plan_day(
+    tmp_path: Path,
+) -> None:
+    store = Store(tmp_path / "legacy-plan.sqlite3")
+    try:
+        task = task_from_title("Migrated Day Plan")
+        store.begin_event_log_adoption(0)
+        req = store.v2_sync_payload()
+        store.apply_v2_sync(
+            {
+                "logEpoch": 1,
+                "baseSeq": 0,
+                "headSeq": 2,
+                "serverTimeMs": 1_750_000_010_000,
+                "hasMore": False,
+                "reset": False,
+                "acks": [],
+                "events": [
+                    {
+                        "id": f"legacy:task:{task['id']}",
+                        "seq": 1,
+                        "deviceId": "legacy-backfill",
+                        "originSeq": 1,
+                        "atMs": 1_750_000_001_000,
+                        "action": {"type": "task.upsert", "taskId": task["id"], "title": task["title"]},
+                    },
+                    {
+                        "id": f"legacy:plan:{task['id']}:orig-edit-1",
+                        "seq": 2,
+                        "deviceId": "legacy-backfill",
+                        "originSeq": 2,
+                        "atMs": 1_750_000_002_000,
+                        "action": {
+                            "type": "task.plan",
+                            "taskId": task["id"],
+                            "day": "2026-12-29",
+                            "rank": 1000,
+                            "estimate": 2,
+                        },
+                    },
+                ],
+            },
+            req,
+        )
+        # Day-plan operations through Core task.planDay.v1 must accept the normalized editId.
+        result = store.apply_day_plan_action(
+            {"type": "estimate", "taskId": task["id"], "estimate": 3},
+            today="2026-12-29",
+            now_ms=1_750_000_020_000,
+        )
+        assert result.today[0]["taskId"] == task["id"]
+        assert result.today[0]["estimate"] == 3
+    finally:
+        store.close()
+
+
+def test_bootstrap_preview_409_sync_v2_required_adopts_clean_workspace(
+    tmp_path: Path,
+) -> None:
+    _qt_app()
+    store = Store(tmp_path / "bootstrap-v2.sqlite3")
+    try:
+        user = {"id": "user-v2", "email": "v2@example.com", "name": "V2 User"}
+        store.begin_event_log_adoption(0, user=user, require_clean_local=True)
+        marker = store.event_log_cutover()
+        assert marker == {"ownerId": "user-v2", "revision": 0, "active": False}
+        assert store.load()["snapshot"]["user"]["id"] == "user-v2"
+
+        # Dirty local workspace must fail closed during bootstrap adoption.
+        dirty = Store(tmp_path / "dirty-bootstrap-v2.sqlite3")
+        try:
+            dirty.queue_task_operation("upsert", task_from_title("Unsynced Local"))
+            with pytest.raises(ValueError, match="Drain pending changes"):
+                dirty.begin_event_log_adoption(0, user=user, require_clean_local=True)
+        finally:
+            dirty.close()
+    finally:
+        store.close()
+
+    # CloudService.preview_bootstrap emits bootstrap_v2_required on 409 "sync v2 required".
+    class _FakeTokenStore:
+        revocations = None
+        def bind_api(self, _api_base: str) -> None: pass
+        def load(self) -> dict[str, Any] | None:
+            return {"accessToken": "tok", "refreshToken": "ref", "expiresAt": "2099-01-01T00:00:00Z"}
+        def save(self, _response: dict[str, Any]) -> None: pass
+        def clear(self) -> None: pass
+
+    service = CloudService(
+        "dev-1",
+        api_base="https://example.test",
+        token_store=_FakeTokenStore(),  # type: ignore[arg-type]
+    )
+    service._state.authenticated = True
+    service._state.access_token = "tok"
+    service._start = lambda fn, ok, err: _run_sync_call(fn, ok, err)  # type: ignore[method-assign]
+    service._authorized_request = lambda method, path, payload=None: (_ for _ in ()).throw(  # type: ignore[method-assign]
+        ApiError("sync v2 required", status=409, document={"error": "sync v2 required"})
+    )
+    signaled: list[bool] = []
+    failures: list[str] = []
+    service.bootstrap_v2_required.connect(lambda: signaled.append(True))
+    service.failure.connect(failures.append)
+    service.preview_bootstrap()
+    assert signaled == [True]
+    assert failures == []
+
+
+def _run_sync_call(fn: Any, ok: Any, err: Any) -> None:
+    try:
+        ok(fn())
+    except Exception as exc:
+        err(exc)

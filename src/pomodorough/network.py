@@ -1430,6 +1430,7 @@ class CloudService(QObject):
     bootstrap_ready = Signal(object)
     bootstrap_resolved = Signal(object)
     bootstrap_conflict = Signal(object)
+    bootstrap_v2_required = Signal()
     revision_available = Signal(object)
     event_log_head_available = Signal(object)
     revision_stream_state_changed = Signal(bool)
@@ -2005,6 +2006,14 @@ class CloudService(QObject):
         def failed(error: Exception) -> None:
             if isinstance(error, ApiError) and error.status == 401:
                 self._expire_session()
+                return
+            if (
+                isinstance(error, ApiError)
+                and error.status == 409
+                and isinstance(error.document, dict)
+                and error.document.get("error") == "sync v2 required"
+            ):
+                self.bootstrap_v2_required.emit()
                 return
             _report_cloud_credential("preview_bootstrap", error)
             self.status_changed.emit(self.strings.text("cloud.status.history_preserved"))
