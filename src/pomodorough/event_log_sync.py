@@ -4,8 +4,9 @@ import copy
 import json
 import sqlite3
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 CoreCall = Callable[[str, dict[str, Any]], dict[str, Any]]
 
@@ -81,8 +82,24 @@ class EventLogSyncStore:
         self._core_call = core_call
         self._init_schema(device_id)
 
+    @contextmanager
+    def _tx(self) -> Iterator[None]:
+        if not self._conn.in_transaction:
+            with self._conn:
+                yield
+            return
+        sp = f"evlog_{uuid.uuid4().hex}"
+        self._conn.execute(f"SAVEPOINT {sp}")
+        try:
+            yield
+        except BaseException:
+            self._conn.execute(f"ROLLBACK TO SAVEPOINT {sp}")
+            self._conn.execute(f"RELEASE SAVEPOINT {sp}")
+            raise
+        self._conn.execute(f"RELEASE SAVEPOINT {sp}")
+
     def _init_schema(self, device_id: str) -> None:
-        with self._conn:
+        with self._tx():
             for stmt in _SCHEMA_STATEMENTS:
                 self._conn.execute(stmt)
             self._conn.execute(
@@ -105,7 +122,7 @@ class EventLogSyncStore:
         wall_now_ms: int,
         event_id: str | None = None,
     ) -> dict[str, Any]:
-        with self._conn:
+        with self._tx():
             meta = self._meta()
             at_ms = max(int(wall_now_ms), int(meta["max_at_ms"]) + 1, 1)
             origin_seq = int(meta["next_origin_seq"])
@@ -174,7 +191,7 @@ class EventLogSyncStore:
         }
 
     def apply_sync_response(self, response: dict[str, Any]) -> dict[str, Any]:
-        with self._conn:
+        with self._tx():
             meta = self._meta()
             device_id = str(meta["device_id"])
             log_epoch = int(meta["log_epoch"])
@@ -307,7 +324,7 @@ class EventLogSyncStore:
         }
 
     def apply_iroh_delta(self, delta: dict[str, Any], now_ms: int) -> None:
-        with self._conn:
+        with self._tx():
             meta = self._meta()
             device_id = str(meta["device_id"])
             max_at_ms = int(meta["max_at_ms"])

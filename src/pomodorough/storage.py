@@ -26,6 +26,7 @@ from .core import (
     titled_task,
 )
 from .day_plan import DayPlanStorage, PlanBatch
+from .event_log_runtime import EventLogRuntime
 from .pending_task_deletion import PENDING_TASK_DELETION_KEY
 from .secure_store import PlatformSecretStore, SecretMutationJournal
 from .shared_core import (
@@ -339,6 +340,7 @@ class Store:
             lambda: self._shared_core,
             self._immediate_transaction,
         )
+        self._event_log_runtime = EventLogRuntime(self)
 
     def _sync_dependencies(self) -> SyncStorageDependencies:
         return SyncStorageDependencies(
@@ -519,7 +521,38 @@ class Store:
         return self._sync_storage.discard_saved_sync_claim(confirmed=confirmed)
 
     def has_sendable_sync_operations(self) -> bool:
+        if self._event_log_runtime.cutover() is not None:
+            return self._event_log_runtime.has_pending()
         return self._sync_storage.has_sendable_sync_operations()
+
+    def event_log_cutover(self) -> dict[str, Any] | None:
+        return self._event_log_runtime.cutover()
+
+    def is_event_log_active(self) -> bool:
+        return self._event_log_runtime.is_active()
+
+    def event_log_cursor(self) -> tuple[int, int]:
+        return self._event_log_runtime.stream_cursor()
+
+    def begin_event_log_adoption(self, cutover_revision: int) -> None:
+        self._event_log_runtime.begin_adoption(cutover_revision)
+
+    def v2_sync_payload(self) -> dict[str, Any]:
+        return self._event_log_runtime.build_sync_request()
+
+    def apply_v2_sync(
+        self,
+        response: dict[str, Any],
+        request: dict[str, Any],
+    ) -> dict[str, Any]:
+        return self._event_log_runtime.apply_sync_response(response, request)
+
+    def record_event_log_actions(
+        self,
+        actions: list[dict[str, Any]],
+        now_ms: int | None = None,
+    ) -> dict[str, Any]:
+        return self._event_log_runtime.record_actions(actions, now_ms=now_ms)
 
     def pending_resolution(
         self, user_id: str | None = None
@@ -4139,4 +4172,5 @@ class Store:
                       "pending_auto_break_starts", "pending_phase_advances"):
             self.connection.execute(f"DELETE FROM {table}")
         self._day_plans.clear_all_locked()
+        self._event_log_runtime.clear_locked()
         delete_projection_checkpoint(self.connection)
