@@ -1951,6 +1951,15 @@ class CloudService(QObject):
 
         self._start(synchronize, synchronized, failed)
 
+    def report_sync_divergence(self, report: dict[str, Any]) -> None:
+        if not self._state.authenticated or self._state.shutting_down:
+            return
+
+        def send() -> dict[str, Any]:
+            return self._authorized_request("POST", "/api/v2/sync/divergence", report)
+
+        self._start(send, lambda _: None, lambda _: None)
+
     def exchange_completions(
         self, batch: CompletionBatch, ready: Callable[[dict[str, Any]], None],
         failed: Callable[[Exception], None],

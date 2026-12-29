@@ -9,15 +9,19 @@ import uuid
 from typing import Any
 
 from .core import PHASES, task_from_title
-from .event_log_sync import EventLogSyncStore
+from .event_log_sync import EventLogSyncStore, _normalize_response
 from .storage_model import DELIVERY_QUEUE_DOMAINS, _default_shared_core
 from .storage_projection_checkpoint import delete_projection_checkpoint
+
+_MAX_SAFE_INT = 9_007_199_254_740_991
 
 _EVENT_LOG_TABLES = (
     "event_log_meta",
     "event_log_synced",
     "event_log_pending",
     "event_log_displaced",
+    "event_log_rejected",
+    "event_log_restamp",
     "event_log_peers",
 )
 
@@ -188,7 +192,7 @@ def _validate_page_events_and_acks(
     for ack in page.get("acks") or ():
         ack_id = ack.get("id") if isinstance(ack, dict) else None
         status = ack.get("status") if isinstance(ack, dict) else None
-        if ack_id not in pending or status not in ("accepted", "duplicate", "rejected"):
+        if ack_id not in pending or status not in ("accepted", "duplicate", "rejected", "unverified_compacted"):
             raise ValueError("Unexpected event receipt.")
         pending.remove(ack_id)
     if pending:
@@ -285,6 +289,9 @@ class EventLogRuntime:
     def clear_locked(self) -> None:
         clear_event_log_tables(self._store.connection)
         self._store._set_meta("eventLogCutover", None)
+        self._store._set_meta("eventLogDivergenceHealing", False)
+        self._store._set_meta("eventLogHealingStaging", None)
+        self._store._set_meta("eventLogLastDivergence", None)
 
     def begin_adoption(
         self,
@@ -344,7 +351,12 @@ class EventLogRuntime:
         marker = self.cutover()
         if not marker:
             raise ValueError("Event log cutover not started.")
-        request = self._log_store().build_sync_request()
+        log_store = self._log_store()
+        want_fp = marker.get("active") is True and len(log_store.pending_events()) == 0
+        request = log_store.build_sync_request(include_fingerprint=want_fp)
+        staging = self._store.get_meta("eventLogHealingStaging", None)
+        if isinstance(staging, dict):
+            request["afterSeq"] = int(staging.get("lastSeq") or 0)
         if marker.get("active") is not True:
             revision = marker.get("revision")
             if not _valid_int(revision):
@@ -364,9 +376,10 @@ class EventLogRuntime:
         was_active = marker.get("active") is True
         log_store = self._log_store()
         with self._store._immediate_transaction():
-            outcome = log_store.apply_sync_response(response)
-            has_more = bool(outcome["hasMore"])
             now_ms = int(response["serverTimeMs"])
+            sample = self._calibrate_clock_locked(now_ms)
+            outcome, healed = self._apply_page_locked(log_store, response)
+            has_more = bool(outcome["hasMore"])
             projection = log_store.reduce(now_ms)
             next_marker = dict(marker)
             if not has_more:
@@ -376,16 +389,166 @@ class EventLogRuntime:
             self._install_projection_locked(projection)
             pending_count = len(log_store.pending_events())
             log_epoch, last_seq = self.stream_cursor()
+        set_anchor = getattr(self._store, "_set_trusted_time_anchor", None)
+        if sample is not None and callable(set_anchor):
+            set_anchor(sample)
         return {
             "hasMore": has_more,
             "pendingCount": pending_count,
-            "more": has_more or pending_count > 0,
+            "more": has_more or healed or bool(outcome.get("retrySuggested")) or pending_count > 0,
             "rejected": outcome["rejected"],
+            "restampedCount": int(outcome.get("restampedCount") or 0),
+            "divergence": outcome.get("fingerprintMismatch"),
+            "deviceId": str(request.get("deviceId") or ""),
             "activated": (not was_active) and (next_marker.get("active") is True),
             "logEpoch": log_epoch,
             "lastSeq": last_seq,
             "projection": projection,
         }
+
+    def _apply_page_locked(
+        self,
+        log_store: EventLogSyncStore,
+        response: dict[str, Any],
+    ) -> tuple[dict[str, Any], bool]:
+        staging = self._store.get_meta("eventLogHealingStaging", None)
+        if isinstance(staging, dict):
+            return self._apply_healing_page_locked(log_store, staging, response)
+        outcome = log_store.apply_sync_response(response)
+        healed = self._handle_divergence_locked(
+            outcome.get("fingerprintMismatch"),
+            bool(outcome["hasMore"]),
+            has_fingerprint=bool(response.get("fingerprint")),
+        )
+        return outcome, healed
+
+    def _apply_healing_page_locked(
+        self,
+        log_store: EventLogSyncStore,
+        staging: dict[str, Any],
+        response: dict[str, Any],
+    ) -> tuple[dict[str, Any], bool]:
+        live_state = log_store._load_engine_state()
+        staged_input = {
+            **live_state,
+            "lastSeq": int(staging.get("lastSeq") or 0),
+            "snapshot": staging.get("snapshot"),
+            "syncedEvents": dict(staging.get("syncedEvents") or {}),
+        }
+        out = self._core_call(
+            "eventLog.engine.applySyncResponse.v1",
+            {"state": staged_input, "response": _normalize_response(response, staged_input)},
+        )
+        next_state = out["state"]
+        outcome = out["outcome"]
+        log_store.archive_displaced(int(live_state["logEpoch"]), outcome.get("displaced") or ())
+        has_more = bool(outcome.get("hasMore"))
+        if not has_more:
+            log_store._save_engine_state(next_state)
+            self._store._set_meta("eventLogHealingStaging", None)
+            still_healing = bool(outcome.get("fingerprintMismatch")) or not bool(response.get("fingerprint"))
+            self._store._set_meta("eventLogDivergenceHealing", still_healing)
+            return outcome, False
+        staged_synced = dict(next_state.get("syncedEvents") or {})
+        self._store._set_meta(
+            "eventLogHealingStaging",
+            {
+                "lastSeq": int(next_state["lastSeq"]),
+                "snapshot": next_state.get("snapshot"),
+                "syncedEvents": staged_synced,
+            },
+        )
+        merged_synced = dict(live_state["syncedEvents"])
+        for eid in live_state["pendingEvents"]:
+            if eid in staged_synced:
+                merged_synced[eid] = staged_synced[eid]
+        preserved = {
+            **next_state,
+            "lastSeq": live_state["lastSeq"],
+            "snapshot": live_state["snapshot"],
+            "syncedEvents": merged_synced,
+        }
+        log_store._save_engine_state(preserved)
+        return outcome, True
+
+    def _calibrate_clock_locked(self, server_time_ms: int) -> dict[str, int] | None:
+        physical_ms = int(time.time() * 1000)
+        monotonic_ms = time.monotonic_ns() // 1_000_000
+        offset_ms = int(server_time_ms) - physical_ms
+        if physical_ms < 1 or abs(offset_ms) > _MAX_SAFE_INT or server_time_ms > _MAX_SAFE_INT:
+            return None
+        sample = {
+            "offsetMs": offset_ms,
+            "uncertaintyMs": 0,
+            "acquiredPhysicalMs": physical_ms,
+            "acquiredMonotonicMs": monotonic_ms,
+            "acquiredTrustedMs": int(server_time_ms),
+        }
+        self._store._set_meta("serverClockSample", sample)
+        return sample
+
+    def _handle_divergence_locked(
+        self,
+        divergence: Any,
+        has_more: bool,
+        *,
+        has_fingerprint: bool = False,
+    ) -> bool:
+        if divergence and not self._store.get_meta("eventLogDivergenceHealing", False):
+            # Keep confirmed snapshot/events intact while replacement catch-up stages.
+            self._store._set_meta("eventLogLastDivergence", divergence)
+            self._store._set_meta("eventLogDivergenceHealing", True)
+            self._store._set_meta(
+                "eventLogHealingStaging",
+                {"lastSeq": 0, "snapshot": None, "syncedEvents": {}},
+            )
+            return True
+        if not divergence and not has_more and has_fingerprint:
+            self._store._set_meta("eventLogDivergenceHealing", False)
+        return False
+
+    def rejected_events(self) -> list[dict[str, Any]]:
+        if not self.cutover():
+            return []
+        return self._log_store().rejected_events()
+
+    def restore_rejected_edit(self, event_id: str) -> dict[str, Any]:
+        now_ms = self._trusted_now_ms()
+        with self._store._immediate_transaction():
+            log_store = self._log_store()
+            restored = log_store.restore_rejected_edit(event_id, now_ms)
+            projection = log_store.reduce(restored["atMs"])
+            self._install_projection_locked(projection)
+            return restored
+
+    def dismiss_rejected_edit(self, event_id: str) -> bool:
+        with self._store._immediate_transaction():
+            return self._log_store().dismiss_rejected_edit(event_id)
+
+    def rotate_device_id(self, new_device_id: str) -> int:
+        if (
+            not isinstance(new_device_id, str)
+            or not (1 <= len(new_device_id) <= 128)
+            or new_device_id.strip() != new_device_id
+            or new_device_id.startswith("mig-")
+        ):
+            raise ValueError("Invalid new deviceId.")
+        with self._store._immediate_transaction():
+            self._store._set_meta("deviceId", new_device_id)
+            if not self.cutover():
+                return 0
+            log_store = self._log_store()
+            rebased = log_store.rotate_device_id(new_device_id)
+            if rebased > 0:
+                projection = log_store.reduce(self._trusted_now_ms())
+                self._install_projection_locked(projection)
+            return rebased
+
+    def _trusted_now_ms(self) -> int:
+        trusted = getattr(self._store, "_trusted_now_ms", None)
+        if callable(trusted):
+            return int(trusted())
+        return int(time.time() * 1000)
 
     def record_actions(
         self,
@@ -396,7 +559,7 @@ class EventLogRuntime:
             raise ValueError("Event log cutover incomplete.")
         if not actions:
             raise ValueError("No event log actions provided.")
-        wall_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+        wall_ms = int(now_ms if now_ms is not None else self._trusted_now_ms())
         with self._store._immediate_transaction():
             return self._record_actions_locked([(None, action) for action in actions], wall_ms)
 
@@ -435,12 +598,12 @@ class EventLogRuntime:
             "deliveryProof", {domain: [] for domain in DELIVERY_QUEUE_DOMAINS}
         )
         self._store._set_meta("commandPhysicalTimes", {})
-        self._record_actions_locked(actions, int(time.time() * 1000))
+        self._record_actions_locked(actions, self._trusted_now_ms())
 
     def task_completions(self) -> list[dict[str, Any]]:
         if not self.is_active():
             return []
-        projection = self._log_store().reduce(int(time.time() * 1000))
+        projection = self._log_store().reduce(self._trusted_now_ms())
         return list(projection.get("taskCompletions") or [])
 
     def _install_projection_locked(self, projection: dict[str, Any]) -> None:
