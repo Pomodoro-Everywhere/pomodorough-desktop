@@ -297,14 +297,16 @@ class EventLogRuntime:
             raise ValueError("Invalid cutover revision.")
         with self._store._immediate_transaction():
             marker = self.cutover()
-            if marker and marker.get("active") is True:
-                return
             snapshot = self._store.get_meta("snapshot", {})
             existing_user = snapshot.get("user") if isinstance(snapshot, dict) else None
-            existing_owner = _account_owner_id(existing_user)
+            existing_owner = _account_owner_id(existing_user) or (
+                marker.get("ownerId") if isinstance(marker, dict) else None
+            )
             target_owner = _account_owner_id(user) if user is not None else existing_owner
             if user is not None and existing_owner and target_owner and existing_owner != target_owner:
                 raise ValueError("Sign out before switching accounts.")
+            if marker and marker.get("active") is True:
+                return
             self._assert_legacy_queues_drained_locked()
             if require_clean_local:
                 self._assert_clean_local_workspace_locked(snapshot)
