@@ -125,6 +125,9 @@ class SynchronizationController:
         if context.history_resolution_active:
             self._ports.continue_history_resolution()
             return done()
+        cutover_fn = getattr(context.store, "event_log_cutover", None)
+        if callable(cutover_fn) and isinstance(cutover_fn(), dict):
+            return self._sync_event_log(context)
         try:
             payload = context.store.sync_payload()
         except (OSError, sqlite3.Error, SharedCoreError) as error:
@@ -149,6 +152,97 @@ class SynchronizationController:
             return done()
         self.sync_request = payload
         context.cloud.sync(payload)
+        return done()
+
+    def _sync_event_log(
+        self, context: SynchronizationContext
+    ) -> ControllerOutcome[None]:
+        try:
+            payload = context.store.v2_sync_payload()
+        except (OSError, sqlite3.Error, SharedCoreError) as error:
+            capture_exception(error)
+            return done(EmitFailure(error))
+        except (KeyError, TypeError, ValueError) as error:
+            return done(EmitFailure(error))
+        has_pending = bool(payload.get("push")) or "cutoverRevision" in payload
+        if has_pending:
+            self._ports.apply_outcome(done(SetAccountState(False)))
+        if context.cloud.busy:
+            if has_pending or self.sync_request is None:
+                self._deferred_local_sync = True
+                return self.sync_when_available()
+            return done()
+        self.sync_request = payload
+        context.cloud.sync_v2(payload)
+        return done()
+
+    def sync_v2_required(self) -> ControllerOutcome[None]:
+        request = self.sync_request
+        self.sync_request = None
+        context = self._context()
+        last_revision = (
+            int(request["lastRevision"])
+            if isinstance(request, dict) and isinstance(request.get("lastRevision"), int)
+            else int(context.revision)
+        )
+        try:
+            context.store.begin_event_log_adoption(last_revision)
+        except (OSError, sqlite3.Error, SharedCoreError) as error:
+            capture_exception(error)
+            return done(SetAccountState(False), EmitFailure(error))
+        except ValueError as error:
+            return done(SetAccountState(False), EmitFailure(error))
+        return done(SetAccountState(False), Synchronize())
+
+    def apply_sync_v2(self, response: dict[str, Any]) -> ControllerOutcome[None]:
+        context = self._context()
+        request = self.sync_request
+        self.sync_request = None
+        if request is None:
+            return done(
+                SetAccountState(False),
+                EmitNotice(context.strings.text("resolution.stale_response")),
+            )
+        try:
+            result = context.store.apply_v2_sync(response, request)
+        except (OSError, sqlite3.Error, SharedCoreError) as error:
+            capture_exception(error)
+            self._ports.apply_outcome(
+                self.cloud_failure(describe_failure(context.strings, error).sentence)
+            )
+            return done(EmitFailure(error))
+        except (KeyError, TypeError, ValueError) as error:
+            self._ports.apply_outcome(
+                self.cloud_failure(describe_failure(context.strings, error).sentence)
+            )
+            return done(EmitFailure(error))
+        self._last_rejected_error = None
+        if result.get("activated") and hasattr(context.cloud, "set_event_log_stream"):
+            context.cloud.set_event_log_stream(True)
+        self._ports.apply_outcome(
+            done(LoadState(), Render(), MaybeAutoStartBreak(sync=False, allow_busy=True))
+        )
+        effects: list[Any] = [SetAccountState(not result.get("more"))]
+        if result.get("more"):
+            effects.append(Synchronize())
+        rejected = result.get("rejected") or ()
+        if rejected:
+            reasons = tuple(str(ack.get("reason") or "Event rejected") for ack in rejected)
+            effects.append(NoteRefusedChanges(reasons))
+        return done(*effects)
+
+    def event_log_head_available(self, head: Any) -> ControllerOutcome[None]:
+        context = self._context()
+        cursor_fn = getattr(context.store, "event_log_cursor", None)
+        if not callable(cursor_fn):
+            return done()
+        log_epoch, last_seq = cursor_fn()
+        if head.log_epoch == log_epoch and head.head_seq <= last_seq:
+            return done()
+        if self.sync_request is not None or context.cloud.busy:
+            self._deferred_local_sync = True
+            return self.sync_when_available()
+        self._ports.synchronize()
         return done()
 
     def sync_when_available(self) -> ControllerOutcome[None]:

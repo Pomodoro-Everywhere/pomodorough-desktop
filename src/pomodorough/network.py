@@ -53,7 +53,11 @@ from .network_account import (
     _replace_file_for_durable_commit,
     _sync_replaced_file_directory,
 )
-from .network_revision import RevisionEventParser, RevisionStream
+from .network_revision import (
+    EventLogHeadHint,
+    RevisionEventParser,
+    RevisionStream,
+)
 from .network_session import (
     ApiError,
     AuthenticatedSession,
@@ -1421,10 +1425,13 @@ class CloudService(QObject):
     signed_out = Signal()
     session_expired = Signal()
     sync_ready = Signal(object)
+    sync_v2_ready = Signal(object)
+    sync_v2_required = Signal()
     bootstrap_ready = Signal(object)
     bootstrap_resolved = Signal(object)
     bootstrap_conflict = Signal(object)
     revision_available = Signal(object)
+    event_log_head_available = Signal(object)
     revision_stream_state_changed = Signal(bool)
     authorization_stale = Signal()
     sync_rejected = Signal(str)
@@ -1505,6 +1512,7 @@ class CloudService(QObject):
         self._prepare_sign_out: Callable[[], bool] | None = None
         self._restore_attempt = self._restore_epoch = 0
         self._restore_enabled = True
+        self._event_log_stream = False
         self._configure_sign_out_cleanup()
 
     # Compatibility methods remain patchable, but resolve the current collaborator
@@ -1888,6 +1896,14 @@ class CloudService(QObject):
             if isinstance(error, ApiError) and error.status == 401:
                 self._expire_session()
                 return
+            if (
+                isinstance(error, ApiError)
+                and error.status == 409
+                and isinstance(error.document, dict)
+                and error.document.get("error") == "sync v2 required"
+            ):
+                self.sync_v2_required.emit()
+                return
             _report_cloud_credential("sync", error)
             if isinstance(error, ApiError) and error.status == 400:
                 self.status_changed.emit(
@@ -1895,6 +1911,40 @@ class CloudService(QObject):
                 )
                 self.sync_rejected.emit(describe_failure(self.strings, error).sentence)
                 return
+            self.status_changed.emit(self.strings.text("cloud.status.offline_retrying"))
+            self.failure.emit(describe_failure(self.strings, error).sentence)
+
+        self._start(synchronize, synchronized, failed)
+
+    def set_event_log_stream(self, enabled: bool) -> None:
+        target = bool(enabled)
+        if self._event_log_stream == target:
+            return
+        self._event_log_stream = target
+        if self._revisions.state.reply is not None:
+            self.stop_revision_stream()
+            self.start_revision_stream()
+
+    def sync_v2(self, payload: dict[str, Any]) -> None:
+        if self._state.busy or not self._state.authenticated:
+            return
+        self.status_changed.emit(self.strings.text("cloud.status.syncing"))
+
+        def synchronize() -> dict[str, Any]:
+            return self._authorized_request("POST", "/api/v2/sync", payload)
+
+        def synchronized(response: dict[str, Any]) -> None:
+            note_cloud_credential_recovery()
+            self._event_log_stream = True
+            self.sync_v2_ready.emit(response)
+            self.status_changed.emit(self.strings.text("cloud.status.synced"))
+            self.start_revision_stream()
+
+        def failed(error: Exception) -> None:
+            if isinstance(error, ApiError) and error.status == 401:
+                self._expire_session()
+                return
+            _report_cloud_credential("sync_v2", error)
             self.status_changed.emit(self.strings.text("cloud.status.offline_retrying"))
             self.failure.emit(describe_failure(self.strings, error).sentence)
 
@@ -2009,6 +2059,7 @@ class CloudService(QObject):
             _report_cloud_credential("revision_stream", error)
             self.failure.emit(describe_failure(self.strings, error).sentence)
             return
+        self._revisions.protocol_version = 2 if self._event_log_stream else 1
         self._revisions.start(
             self._state.access_token,
             self._read_revision_stream,
@@ -2016,9 +2067,15 @@ class CloudService(QObject):
             self.revision_stream_state_changed.emit,
         )
 
+    def _emit_stream_hint(self, item: Any) -> None:
+        if isinstance(item, EventLogHeadHint):
+            self.event_log_head_available.emit(item)
+        else:
+            self.revision_available.emit(item)
+
     def _read_revision_stream(self, reply: QNetworkReply) -> None:
-        for revision in self._revisions.read(reply):
-            self.revision_available.emit(revision)
+        for item in self._revisions.read(reply):
+            self._emit_stream_hint(item)
 
     def _schedule_revision_reconnect(self) -> None:
         self._revisions.schedule_reconnect()
@@ -2027,8 +2084,8 @@ class CloudService(QObject):
         finished = self._revisions.finish(reply)
         if not finished.was_active:
             return
-        for revision in finished.revisions:
-            self.revision_available.emit(revision)
+        for item in finished.revisions:
+            self._emit_stream_hint(item)
         if self._state.shutting_down or not self._state.authenticated:
             return
         if finished.status == 401:
@@ -2041,6 +2098,7 @@ class CloudService(QObject):
         self._revisions.stop()
 
     def _expire_session(self) -> None:
+        self._event_log_stream = False
         self.stop_revision_stream()
         self._state.supports_open_ended = None
         self._accounts.expire_session()

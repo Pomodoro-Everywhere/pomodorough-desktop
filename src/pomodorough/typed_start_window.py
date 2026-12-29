@@ -160,7 +160,10 @@ class TypedStartWindowMixin:
                 "upsert", {"id": task_id, "title": str(task["title"])}
             )
         if task_id.lower() in self._typed_start_done_ids():
-            self.completions.toggle(task_id)
+            if hasattr(self, "_toggle_task_completion"):
+                self._toggle_task_completion(task_id)
+            else:
+                self.completions.toggle(task_id)
         return task_id
 
     def _plan_typed_task(self: Any, task_id: str, position: str) -> None:

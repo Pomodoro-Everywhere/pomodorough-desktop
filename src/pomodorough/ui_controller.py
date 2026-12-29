@@ -150,7 +150,13 @@ _CONTROLLER_METHODS: dict[str, tuple[str, str]] = {
         "synchronization",
         "remote_revision_available",
     ),
+    "_event_log_head_available": (
+        "synchronization",
+        "event_log_head_available",
+    ),
     "_apply_sync": ("synchronization", "apply_sync"),
+    "_apply_sync_v2": ("synchronization", "apply_sync_v2"),
+    "_sync_v2_required": ("synchronization", "sync_v2_required"),
     "_cloud_failure": ("synchronization", "cloud_failure"),
     "_sync_rejected": ("synchronization", "sync_rejected"),
     "_activate_persisted_resolution": (
@@ -398,7 +404,8 @@ class ApplicationController:
         self, snapshot: dict[str, Any], *, force: bool = False
     ) -> None:
         if (self._closed or self._history_resolution_active or not self.user
-                or self.replication_mode != "centralized"):
+                or self.replication_mode != "centralized"
+                or getattr(self.store, "is_event_log_active", lambda: False)()):
             return
         self._exchange_task_plans(snapshot, force=force)
         journal = self.completions
@@ -876,6 +883,12 @@ class ApplicationController:
             self.known_tasks[task["id"]] = task
 
     def _refresh_loaded_controls(self) -> None:
+        if (
+            hasattr(self, "completions")
+            and getattr(self.store, "is_event_log_active", lambda: False)()
+            and hasattr(self.completions, "install_v2_completions")
+        ):
+            self.completions.install_v2_completions(self.store.v2_task_completions())
         if hasattr(self, "settings_screen"):
             self.settings_screen.refresh_durations(self.settings)
             self.settings_screen.refresh_auto_breaks(self.settings)
@@ -888,10 +901,23 @@ class ApplicationController:
         self.cloud.signed_out.connect(self._signed_out)
         self.cloud.session_expired.connect(self._session_expired)
         self.cloud.sync_ready.connect(self._apply_sync)
+        if hasattr(self.cloud, "sync_v2_ready"):
+            self.cloud.sync_v2_ready.connect(self._apply_sync_v2)
+        if hasattr(self.cloud, "sync_v2_required"):
+            self.cloud.sync_v2_required.connect(self._sync_v2_required)
         self.cloud.bootstrap_ready.connect(self._bootstrap_ready)
         self.cloud.bootstrap_resolved.connect(self._apply_resolution)
         self.cloud.bootstrap_conflict.connect(self._bootstrap_conflict)
         self.cloud.revision_available.connect(self._remote_revision_available)
+        if hasattr(self.cloud, "event_log_head_available"):
+            self.cloud.event_log_head_available.connect(
+                self._event_log_head_available
+            )
+        if (
+            hasattr(self.cloud, "set_event_log_stream")
+            and getattr(self.store, "is_event_log_active", lambda: False)()
+        ):
+            self.cloud.set_event_log_stream(True)
         if hasattr(self.cloud, "revision_stream_state_changed"):
             self.cloud.revision_stream_state_changed.connect(
                 self._revision_stream_state_changed
