@@ -219,6 +219,7 @@ class SynchronizationController:
         self._last_rejected_error = None
         if result.get("activated") and hasattr(context.cloud, "set_event_log_stream"):
             context.cloud.set_event_log_stream(True)
+        self._report_divergence(context, result)
         self._ports.apply_outcome(
             done(LoadState(), Render(), MaybeAutoStartBreak(sync=False, allow_busy=True))
         )
@@ -230,6 +231,19 @@ class SynchronizationController:
             reasons = tuple(str(ack.get("reason") or "Event rejected") for ack in rejected)
             effects.append(NoteRefusedChanges(reasons))
         return done(*effects)
+
+    def _report_divergence(self, context: Any, result: dict[str, Any]) -> None:
+        mismatch = result.get("divergence")
+        reporter = getattr(context.cloud, "report_sync_divergence", None)
+        if not isinstance(mismatch, dict) or not callable(reporter):
+            return
+        reporter({
+            "deviceId": str(result.get("deviceId") or ""),
+            "logEpoch": int(mismatch.get("logEpoch") or result.get("logEpoch") or 1),
+            "headSeq": int(mismatch.get("headSeq") or result.get("lastSeq") or 0),
+            "expectedFingerprint": str(mismatch.get("expected") or ""),
+            "localFingerprint": str(mismatch.get("actual") or ""),
+        })
 
     def event_log_head_available(self, head: Any) -> ControllerOutcome[None]:
         context = self._context()

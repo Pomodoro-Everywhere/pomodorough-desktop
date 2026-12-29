@@ -13,6 +13,8 @@ from .event_log_sync import EventLogSyncStore
 from .storage_model import DELIVERY_QUEUE_DOMAINS, _default_shared_core
 from .storage_projection_checkpoint import delete_projection_checkpoint
 
+_MAX_SAFE_INT = 9_007_199_254_740_991
+
 _EVENT_LOG_TABLES = (
     "event_log_meta",
     "event_log_synced",
@@ -287,6 +289,8 @@ class EventLogRuntime:
     def clear_locked(self) -> None:
         clear_event_log_tables(self._store.connection)
         self._store._set_meta("eventLogCutover", None)
+        self._store._set_meta("eventLogDivergenceHealing", False)
+        self._store._set_meta("eventLogLastDivergence", None)
 
     def begin_adoption(
         self,
@@ -371,10 +375,13 @@ class EventLogRuntime:
             outcome = log_store.apply_sync_response(response)
             has_more = bool(outcome["hasMore"])
             now_ms = int(response["serverTimeMs"])
-            self._calibrate_clock_locked(now_ms)
-            divergence = outcome.get("fingerprintMismatch")
-            healed = self._handle_divergence_locked(log_store, divergence, has_more)
+            sample = self._calibrate_clock_locked(now_ms)
+            # Compute projection BEFORE resetting confirmed cursor for heal so UI stays intact if offline.
             projection = log_store.reduce(now_ms)
+            divergence = outcome.get("fingerprintMismatch")
+            healed = self._handle_divergence_locked(
+                log_store, divergence, has_more, has_fingerprint=bool(response.get("fingerprint"))
+            )
             next_marker = dict(marker)
             if not has_more:
                 next_marker["active"] = True
@@ -383,6 +390,9 @@ class EventLogRuntime:
             self._install_projection_locked(projection)
             pending_count = len(log_store.pending_events())
             log_epoch, last_seq = self.stream_cursor()
+        set_anchor = getattr(self._store, "_set_trusted_time_anchor", None)
+        if sample is not None and callable(set_anchor):
+            set_anchor(sample)
         return {
             "hasMore": has_more,
             "pendingCount": pending_count,
@@ -390,33 +400,43 @@ class EventLogRuntime:
             "rejected": outcome["rejected"],
             "restampedCount": int(outcome.get("restampedCount") or 0),
             "divergence": divergence,
+            "deviceId": str(request.get("deviceId") or ""),
             "activated": (not was_active) and (next_marker.get("active") is True),
             "logEpoch": log_epoch,
             "lastSeq": last_seq,
             "projection": projection,
         }
 
-    def _calibrate_clock_locked(self, server_time_ms: int) -> None:
+    def _calibrate_clock_locked(self, server_time_ms: int) -> dict[str, int] | None:
         physical_ms = int(time.time() * 1000)
         monotonic_ms = time.monotonic_ns() // 1_000_000
+        offset_ms = int(server_time_ms) - physical_ms
+        if physical_ms < 1 or abs(offset_ms) > _MAX_SAFE_INT or server_time_ms > _MAX_SAFE_INT:
+            return None
         sample = {
-            "offsetMs": int(server_time_ms) - physical_ms,
+            "offsetMs": offset_ms,
             "uncertaintyMs": 0,
             "acquiredPhysicalMs": physical_ms,
             "acquiredMonotonicMs": monotonic_ms,
             "acquiredTrustedMs": int(server_time_ms),
         }
         self._store._set_meta("serverClockSample", sample)
+        return sample
 
     def _handle_divergence_locked(
-        self, log_store: EventLogSyncStore, divergence: Any, has_more: bool
+        self,
+        log_store: EventLogSyncStore,
+        divergence: Any,
+        has_more: bool,
+        *,
+        has_fingerprint: bool = False,
     ) -> bool:
         if divergence and not self._store.get_meta("eventLogDivergenceHealing", False):
             self._store._set_meta("eventLogLastDivergence", divergence)
             self._store._set_meta("eventLogDivergenceHealing", True)
             log_store.reset_confirmed_cursor_for_heal()
             return True
-        if not divergence and not has_more:
+        if not divergence and not has_more and has_fingerprint:
             self._store._set_meta("eventLogDivergenceHealing", False)
         return False
 
@@ -439,11 +459,23 @@ class EventLogRuntime:
             return self._log_store().dismiss_rejected_edit(event_id)
 
     def rotate_device_id(self, new_device_id: str) -> int:
+        if (
+            not isinstance(new_device_id, str)
+            or not (1 <= len(new_device_id) <= 128)
+            or new_device_id.strip() != new_device_id
+            or new_device_id.startswith("mig-")
+        ):
+            raise ValueError("Invalid new deviceId.")
         with self._store._immediate_transaction():
             self._store._set_meta("deviceId", new_device_id)
             if not self.cutover():
                 return 0
-            return self._log_store().rotate_device_id(new_device_id)
+            log_store = self._log_store()
+            rebased = log_store.rotate_device_id(new_device_id)
+            if rebased > 0:
+                projection = log_store.reduce(self._trusted_now_ms())
+                self._install_projection_locked(projection)
+            return rebased
 
     def _trusted_now_ms(self) -> int:
         trusted = getattr(self._store, "_trusted_now_ms", None)

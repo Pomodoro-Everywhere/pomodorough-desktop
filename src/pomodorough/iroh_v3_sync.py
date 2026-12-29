@@ -83,19 +83,25 @@ def create_invite_v3(
     return INVITE_V3_PREFIX + b64url_encode(encoded)
 
 
+def _strict_epoch(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not (1 <= value <= 9_007_199_254_740_991):
+        raise IrohProtocolError("Invalid v3 keyEpoch.")
+    return value
+
+
 def parse_invite_v3(value: str) -> RoomInviteV3:
     if not isinstance(value, str) or not value.startswith(INVITE_V3_PREFIX):
         raise IrohProtocolError("Invalid v3 invite prefix.")
     raw = b64url_decode(value[len(INVITE_V3_PREFIX) :], label="v3 invite")
     data = json.loads(raw.decode("utf-8"))
-    if not isinstance(data, dict) or data.get("v") != PROTOCOL_VERSION_V3:
+    if not isinstance(data, dict) or data.get("v") != PROTOCOL_VERSION_V3 or isinstance(data.get("v"), bool):
         raise IrohProtocolError("Unsupported v3 invite version.")
     secret = b64url_decode(str(data.get("roomSecret") or ""), label="room secret")
-    key_epoch = data.get("keyEpoch")
+    key_epoch = _strict_epoch(data.get("keyEpoch"))
     room_id = data.get("roomId")
     ticket = data.get("endpointTicket")
-    if len(secret) != 32 or not isinstance(key_epoch, int) or key_epoch < 1:
-        raise IrohProtocolError("Invalid v3 invite secret or keyEpoch.")
+    if len(secret) != 32:
+        raise IrohProtocolError("Invalid v3 invite secret.")
     if not isinstance(room_id, str) or not room_id or not isinstance(ticket, str) or not ticket.startswith("endpoint"):
         raise IrohProtocolError("Invalid v3 invite room or ticket.")
     return RoomInviteV3(
@@ -152,14 +158,20 @@ class IrohV3RoomSession:
 
     def handle_hello_frame(self, peer_id: str, frame: bytes) -> bytes:
         hello = decode_epoch_frame(frame, self.room_secret, self.key_epoch)
-        if not self.authorize_peer(peer_id, int(hello.get("keyEpoch") or 0)):
+        if hello.get("type") != "event_log_hello" or hello.get("roomId") != self.room_id:
+            raise IrohProtocolError("Unexpected v3 hello frame type or roomId.")
+        peer_epoch = _strict_epoch(hello.get("keyEpoch"))
+        if not self.authorize_peer(peer_id, peer_epoch):
             raise IrohProtocolError("Peer is revoked or on a stale key epoch.")
         delta = self._log.build_iroh_delta(self.room_id, hello, key_epoch=self.key_epoch)
         return encode_epoch_frame(self.room_secret, self.key_epoch, delta)
 
     def apply_delta_frame(self, peer_id: str, frame: bytes, now_ms: int) -> int:
         delta = decode_epoch_frame(frame, self.room_secret, self.key_epoch)
-        if not self.authorize_peer(peer_id, int(delta.get("keyEpoch") or 0)):
+        if delta.get("type") != "event_log_delta" or delta.get("roomId") != self.room_id:
+            raise IrohProtocolError("Unexpected v3 delta frame type or roomId.")
+        peer_epoch = _strict_epoch(delta.get("keyEpoch"))
+        if not self.authorize_peer(peer_id, peer_epoch):
             raise IrohProtocolError("Peer is revoked or on a stale key epoch.")
         return self._log.apply_iroh_delta(delta, now_ms)
 
@@ -178,9 +190,10 @@ class IrohV3RoomSession:
                 "rotatedAtMs": max(int(now_ms), 1),
             },
         )
+        # Encode BEFORE mutating local session state so encoding failures leave state consistent.
+        frame = encode_epoch_frame(old_secret, old_epoch, out["rotation"])
         self.membership = out["state"]
         self.room_secret = new_secret
-        frame = encode_epoch_frame(old_secret, old_epoch, out["rotation"])
         return list(out["retainedPeerIds"]), frame
 
     def apply_rotation_frame(self, local_peer_id: str, frame: bytes) -> bool:
@@ -189,8 +202,11 @@ class IrohV3RoomSession:
             "iroh.applyRotation.v1",
             {"state": self.membership, "localPeerId": local_peer_id, "rotation": rotation},
         )
+        new_secret = b64url_decode(str(out["newRoomSecret"]), label="newRoomSecret")
+        if len(new_secret) != 32:
+            raise IrohProtocolError("Decoded rotation secret must be 32 bytes.")
         self.membership = out["state"]
-        self.room_secret = b64url_decode(str(out["newRoomSecret"]), label="newRoomSecret")
+        self.room_secret = new_secret
         return bool(out["localRevoked"])
 
 

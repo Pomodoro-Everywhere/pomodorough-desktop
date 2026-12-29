@@ -111,8 +111,13 @@ class EventLogSyncStore:
     @contextmanager
     def _tx(self) -> Iterator[None]:
         if not self._conn.in_transaction:
-            with self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
                 yield
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            self._conn.execute("COMMIT")
             return
         sp = f"evlog_{uuid.uuid4().hex}"
         self._conn.execute(f"SAVEPOINT {sp}")
