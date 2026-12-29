@@ -175,6 +175,7 @@ _CONTROLLER_METHODS: dict[str, tuple[str, str]] = {
     "_confirm_history_resolution": ("account", "confirm_history_resolution"),
     "_apply_resolution": ("account", "apply_resolution"),
     "_bootstrap_conflict": ("account", "bootstrap_conflict"),
+    "_bootstrap_v2_required": ("account", "bootstrap_v2_required"),
     "_signed_in": ("account", "signed_in"),
     "_begin_history_resolution": ("account", "begin_history_resolution"),
     "_clear_history_resolution": ("account", "clear_history_resolution"),
@@ -908,6 +909,8 @@ class ApplicationController:
         self.cloud.bootstrap_ready.connect(self._bootstrap_ready)
         self.cloud.bootstrap_resolved.connect(self._apply_resolution)
         self.cloud.bootstrap_conflict.connect(self._bootstrap_conflict)
+        if hasattr(self.cloud, "bootstrap_v2_required"):
+            self.cloud.bootstrap_v2_required.connect(self._bootstrap_v2_required)
         self.cloud.revision_available.connect(self._remote_revision_available)
         if hasattr(self.cloud, "event_log_head_available"):
             self.cloud.event_log_head_available.connect(

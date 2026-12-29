@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import sqlite3
 import time
+import uuid
 from typing import Any
 
 from .core import PHASES, task_from_title
@@ -214,6 +217,24 @@ def _account_owner_id(user: Any) -> str | None:
     return None
 
 
+_UUID_V4_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+)
+
+
+def _normalize_plan_edit_id(plan: dict[str, Any]) -> dict[str, Any]:
+    edit_id = plan.get("editId")
+    if isinstance(edit_id, str) and _UUID_V4_RE.match(edit_id):
+        return plan
+    raw = str(edit_id or plan.get("taskId") or "")
+    digest = bytearray(hashlib.sha256(raw.encode("utf-8")).digest()[:16])
+    digest[6] = (digest[6] & 0x0F) | 0x40
+    digest[8] = (digest[8] & 0x3F) | 0x80
+    updated = dict(plan)
+    updated["editId"] = str(uuid.UUID(bytes=bytes(digest)))
+    return updated
+
+
 def _pending_sync_is_empty(claim: Any) -> bool:
     if claim is None:
         return True
@@ -265,7 +286,13 @@ class EventLogRuntime:
         clear_event_log_tables(self._store.connection)
         self._store._set_meta("eventLogCutover", None)
 
-    def begin_adoption(self, cutover_revision: int) -> None:
+    def begin_adoption(
+        self,
+        cutover_revision: int,
+        *,
+        user: dict[str, Any] | None = None,
+        require_clean_local: bool = False,
+    ) -> None:
         if not _valid_int(cutover_revision):
             raise ValueError("Invalid cutover revision.")
         with self._store._immediate_transaction():
@@ -273,13 +300,34 @@ class EventLogRuntime:
             if marker and marker.get("active") is True:
                 return
             snapshot = self._store.get_meta("snapshot", {})
-            owner_id = _account_owner_id(snapshot.get("user") if isinstance(snapshot, dict) else None)
+            existing_user = snapshot.get("user") if isinstance(snapshot, dict) else None
+            existing_owner = _account_owner_id(existing_user)
+            target_owner = _account_owner_id(user) if user is not None else existing_owner
+            if user is not None and existing_owner and target_owner and existing_owner != target_owner:
+                raise ValueError("Sign out before switching accounts.")
             self._assert_legacy_queues_drained_locked()
+            if require_clean_local:
+                self._assert_clean_local_workspace_locked(snapshot)
+            if user is not None:
+                next_snapshot = dict(snapshot) if isinstance(snapshot, dict) else {}
+                next_snapshot["user"] = dict(user)
+                self._store._set_meta("snapshot", next_snapshot)
             self._store._set_meta("pendingSync", None)
             self._store._set_meta(
                 "eventLogCutover",
-                {"ownerId": owner_id, "revision": cutover_revision, "active": False},
+                {"ownerId": target_owner, "revision": cutover_revision, "active": False},
             )
+
+    def _assert_clean_local_workspace_locked(self, snapshot: Any) -> None:
+        if isinstance(snapshot, dict) and (
+            snapshot.get("canonicalTimer") is not None
+            or snapshot.get("history")
+            or snapshot.get("tasks")
+        ):
+            raise ValueError("Drain pending changes before cutover.")
+        plans = self._store.connection.execute("SELECT COUNT(*) FROM task_plans").fetchone()[0]
+        if plans > 0:
+            raise ValueError("Drain pending changes before cutover.")
 
     def _assert_legacy_queues_drained_locked(self) -> None:
         claim = self._store.get_meta("pendingSync", None)
@@ -459,7 +507,8 @@ class EventLogRuntime:
         for plan in plans:
             task_id = plan.get("taskId")
             if isinstance(task_id, str) and task_id:
+                normalized = _normalize_plan_edit_id(plan)
                 conn.execute(
                     "INSERT INTO task_plans(task_id, payload) VALUES (?, ?)",
-                    (task_id, json.dumps(plan, separators=(",", ":"))),
+                    (task_id, json.dumps(normalized, separators=(",", ":"))),
                 )

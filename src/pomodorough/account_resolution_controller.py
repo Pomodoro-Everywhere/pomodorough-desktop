@@ -480,6 +480,28 @@ class AccountResolutionController:
             effects.append(NoteRefusedChanges(tuple(notices)))
         return done(*effects)
 
+    def bootstrap_v2_required(self) -> ControllerOutcome[None]:
+        if self._sign_out_phase is not None:
+            return done()
+        if not self.history_resolution_active or self.resolution_user is None:
+            return done()
+        context = self._context()
+        try:
+            context.store.begin_event_log_adoption(
+                0,
+                user=self.resolution_user,
+                require_clean_local=True,
+            )
+        except (OSError, sqlite3.Error, SharedCoreError) as error:
+            capture_exception(error)
+            self.resolution_retry_paused = True
+            return done(EmitFailure(error))
+        except ValueError as error:
+            self.resolution_retry_paused = True
+            return done(EmitFailure(error))
+        self._clear_history_resolution_value()
+        return done(LoadState(), Render(), SetAccountState(False), Synchronize())
+
     def bootstrap_conflict(self, details: dict[str, Any]) -> ControllerOutcome[None]:
         if not self.history_resolution_active or self.resolution_user is None:
             return done()
