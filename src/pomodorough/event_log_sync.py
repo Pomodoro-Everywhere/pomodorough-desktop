@@ -149,14 +149,18 @@ class EventLogSyncStore:
 
     def vector_clock(self) -> dict[str, int]:
         snap = self.snapshot()
-        clock: dict[str, int] = dict((snap or {}).get("vectorClock", {}))
+        clock: dict[str, int] = {str(dev): int(seq) for dev, seq in (snap or {}).get("vectorClock", {}).items()}
+        by_device: dict[str, set[int]] = {}
         for table in ("event_log_synced", "event_log_pending"):
-            rows = self._conn.execute(
-                f"SELECT device_id, MAX(origin_seq) AS max_seq FROM {table} GROUP BY device_id"
-            ).fetchall()
+            rows = self._conn.execute(f"SELECT device_id, origin_seq FROM {table}").fetchall()
             for row in rows:
-                dev = str(row["device_id"])
-                clock[dev] = max(clock.get(dev, 0), int(row["max_seq"]))
+                by_device.setdefault(str(row["device_id"]), set()).add(int(row["origin_seq"]))
+        for dev, seqs in by_device.items():
+            head = clock.get(dev, 0)
+            while head + 1 in seqs:
+                head += 1
+            if head > 0:
+                clock[dev] = head
         return clock
 
     def build_sync_request(self, limit: int = DEFAULT_PULL_LIMIT) -> dict[str, Any]:
@@ -284,11 +288,14 @@ class EventLogSyncStore:
         all_events = {ev["id"]: ev for ev in self.synced_events()}
         for ev in self.pending_events():
             all_events[ev["id"]] = ev
-        delta_events = [
-            ev
-            for ev in all_events.values()
-            if ev["deviceId"] in send_after and ev["originSeq"] > send_after[ev["deviceId"]]
-        ]
+        delta_events = sorted(
+            (
+                ev
+                for ev in all_events.values()
+                if ev["deviceId"] in send_after and ev["originSeq"] > send_after[ev["deviceId"]]
+            ),
+            key=lambda ev: (str(ev["deviceId"]), int(ev["originSeq"]), str(ev["id"])),
+        )
         return {
             "type": "event_log_delta",
             "roomId": room_id,

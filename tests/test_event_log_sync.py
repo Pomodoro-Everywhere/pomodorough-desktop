@@ -74,6 +74,27 @@ def test_push_pages_retained_acknowledgements() -> None:
     assert store.build_sync_request()["push"] == [extra]
 
 
+def test_restarted_peer_requests_missing_origin_after_newer_event(tmp_path: Path) -> None:
+    core = _make_core()
+    sender = _make_store("origin", core)
+    path = tmp_path / "receiver.db"
+    conn = sqlite3.connect(path)
+    receiver = EventLogSyncStore(conn, "other", core.dispatch)
+    now = 1_766_728_800_000
+    first = sender.record_local_action({"type": "pref.autoStart", "enabled": True}, now)
+    second = sender.record_local_action({"type": "pref.autoStart", "enabled": False}, now + 1)
+    receiver.apply_iroh_delta({"events": [second]}, now + 2)
+    conn.close()
+    conn = sqlite3.connect(path)
+    restarted = EventLogSyncStore(conn, "other", core.dispatch)
+    delta = sender.build_iroh_delta("room", restarted.build_iroh_hello("room"))
+    assert delta["events"] == [first, second]
+    restarted.apply_iroh_delta(delta, now + 3)
+    assert restarted.build_iroh_hello("room")["vectorClock"] == {"origin": 2}
+    assert sender.build_iroh_delta("room", restarted.build_iroh_hello("room"))["events"] == []
+    conn.close()
+
+
 def test_ack_before_delta_survives_restart(tmp_path: Path) -> None:
     core = _make_core()
     path = tmp_path / "events.db"
