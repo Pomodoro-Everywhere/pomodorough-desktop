@@ -349,13 +349,16 @@ class EventLogSyncStore:
             )
             self._save_engine_state(out["state"])
             outcome = out["outcome"]
-            displaced = outcome.get("displaced") or []
-            if displaced:
-                self._conn.executemany(
-                    "INSERT INTO event_log_displaced(log_epoch, event_json) VALUES (?, ?)",
-                    ((prev_epoch, json.dumps(ev, separators=(",", ":"))) for ev in displaced),
-                )
+            self.archive_displaced(prev_epoch, outcome.get("displaced") or ())
         return outcome
+
+    def archive_displaced(self, prev_epoch: int, displaced: Any) -> None:
+        if not displaced:
+            return
+        self._conn.executemany(
+            "INSERT INTO event_log_displaced(log_epoch, event_json) VALUES (?, ?)",
+            ((prev_epoch, json.dumps(ev, separators=(",", ":"))) for ev in displaced),
+        )
 
     def restore_rejected_edit(self, event_id: str, wall_now_ms: int) -> dict[str, Any]:
         with self._tx():

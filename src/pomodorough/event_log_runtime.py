@@ -9,7 +9,7 @@ import uuid
 from typing import Any
 
 from .core import PHASES, task_from_title
-from .event_log_sync import EventLogSyncStore
+from .event_log_sync import EventLogSyncStore, _normalize_response
 from .storage_model import DELIVERY_QUEUE_DOMAINS, _default_shared_core
 from .storage_projection_checkpoint import delete_projection_checkpoint
 
@@ -437,10 +437,11 @@ class EventLogRuntime:
         }
         out = self._core_call(
             "eventLog.engine.applySyncResponse.v1",
-            {"state": staged_input, "response": log_store._normalize_response(response)},
+            {"state": staged_input, "response": _normalize_response(response, staged_input)},
         )
         next_state = out["state"]
         outcome = out["outcome"]
+        log_store.archive_displaced(int(live_state["logEpoch"]), outcome.get("displaced") or ())
         has_more = bool(outcome.get("hasMore"))
         if not has_more:
             log_store._save_engine_state(next_state)
@@ -448,19 +449,24 @@ class EventLogRuntime:
             still_healing = bool(outcome.get("fingerprintMismatch")) or not bool(response.get("fingerprint"))
             self._store._set_meta("eventLogDivergenceHealing", still_healing)
             return outcome, False
+        staged_synced = dict(next_state.get("syncedEvents") or {})
         self._store._set_meta(
             "eventLogHealingStaging",
             {
                 "lastSeq": int(next_state["lastSeq"]),
                 "snapshot": next_state.get("snapshot"),
-                "syncedEvents": dict(next_state.get("syncedEvents") or {}),
+                "syncedEvents": staged_synced,
             },
         )
+        merged_synced = dict(live_state["syncedEvents"])
+        for eid in live_state["pendingEvents"]:
+            if eid in staged_synced:
+                merged_synced[eid] = staged_synced[eid]
         preserved = {
             **next_state,
             "lastSeq": live_state["lastSeq"],
             "snapshot": live_state["snapshot"],
-            "syncedEvents": live_state["syncedEvents"],
+            "syncedEvents": merged_synced,
         }
         log_store._save_engine_state(preserved)
         return outcome, True

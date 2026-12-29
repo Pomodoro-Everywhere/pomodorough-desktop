@@ -257,8 +257,70 @@ def test_desktop_divergence_heal_preserves_confirmed_state_across_failed_pull_an
             completions = rt.task_completions()
             assert len(completions) == 1 and completions[0]["taskId"] == task_id and completions[0]["done"] is True
 
-            # Next sync request starts staged replacement pull at afterSeq=0.
+            # Next sync request starts staged replacement pull at afterSeq=0,
+            # and applying partial + final healing pages preserves promoted local edits and completes heal.
             req2 = rt.build_sync_request()
             assert req2["afterSeq"] == 0
+            pushed_ev = req2["push"][0]
+            out2 = rt.apply_sync_response(
+                {
+                    "serverTimeMs": now_ms + 3000,
+                    "logEpoch": 1,
+                    "reset": False,
+                    "headSeq": 4,
+                    "baseSeq": 0,
+                    "hasMore": True,
+                    "acks": [{"id": pushed_ev["id"], "status": "accepted", "seq": 3}],
+                    "events": [
+                        {
+                            "seq": 1,
+                            "id": "ev-desktop-task-1",
+                            "deviceId": "peer-1",
+                            "originSeq": 1,
+                            "atMs": now_ms,
+                            "action": {"type": "task.upsert", "taskId": task_id, "title": "Keep Desktop"},
+                        },
+                        {
+                            "seq": 3,
+                            "id": pushed_ev["id"],
+                            "deviceId": pushed_ev["deviceId"],
+                            "originSeq": pushed_ev["originSeq"],
+                            "atMs": pushed_ev["atMs"],
+                            "action": pushed_ev["action"],
+                        },
+                    ],
+                },
+                req2,
+            )
+            assert out2["more"] is True
+            assert store.get_meta("snapshot", {}).get("autoStartBreaks") is True
+
+            req3 = rt.build_sync_request()
+            assert req3["afterSeq"] == 3
+            rt.apply_sync_response(
+                {
+                    "serverTimeMs": now_ms + 4000,
+                    "logEpoch": 1,
+                    "reset": False,
+                    "headSeq": 4,
+                    "baseSeq": 3,
+                    "hasMore": False,
+                    "acks": [],
+                    "events": [
+                        {
+                            "seq": 4,
+                            "id": "ev-desktop-done-2",
+                            "deviceId": "peer-1",
+                            "originSeq": 3,
+                            "atMs": now_ms + 3500,
+                            "action": {"type": "task.complete", "taskId": task_id, "done": True},
+                        }
+                    ],
+                },
+                req3,
+            )
+            assert store.get_meta("eventLogHealingStaging", None) is None
+            assert [t["title"] for t in store.get_meta("snapshot", {}).get("tasks", [])] == ["Keep Desktop"]
+            assert store.get_meta("snapshot", {}).get("autoStartBreaks") is True
         finally:
             store.close()
