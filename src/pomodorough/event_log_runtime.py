@@ -18,6 +18,8 @@ _EVENT_LOG_TABLES = (
     "event_log_synced",
     "event_log_pending",
     "event_log_displaced",
+    "event_log_rejected",
+    "event_log_restamp",
     "event_log_peers",
 )
 
@@ -188,7 +190,7 @@ def _validate_page_events_and_acks(
     for ack in page.get("acks") or ():
         ack_id = ack.get("id") if isinstance(ack, dict) else None
         status = ack.get("status") if isinstance(ack, dict) else None
-        if ack_id not in pending or status not in ("accepted", "duplicate", "rejected"):
+        if ack_id not in pending or status not in ("accepted", "duplicate", "rejected", "unverified_compacted"):
             raise ValueError("Unexpected event receipt.")
         pending.remove(ack_id)
     if pending:
@@ -344,7 +346,9 @@ class EventLogRuntime:
         marker = self.cutover()
         if not marker:
             raise ValueError("Event log cutover not started.")
-        request = self._log_store().build_sync_request()
+        log_store = self._log_store()
+        want_fp = marker.get("active") is True and len(log_store.pending_events()) == 0
+        request = log_store.build_sync_request(include_fingerprint=want_fp)
         if marker.get("active") is not True:
             revision = marker.get("revision")
             if not _valid_int(revision):
@@ -367,6 +371,9 @@ class EventLogRuntime:
             outcome = log_store.apply_sync_response(response)
             has_more = bool(outcome["hasMore"])
             now_ms = int(response["serverTimeMs"])
+            self._calibrate_clock_locked(now_ms)
+            divergence = outcome.get("fingerprintMismatch")
+            healed = self._handle_divergence_locked(log_store, divergence, has_more)
             projection = log_store.reduce(now_ms)
             next_marker = dict(marker)
             if not has_more:
@@ -379,13 +386,70 @@ class EventLogRuntime:
         return {
             "hasMore": has_more,
             "pendingCount": pending_count,
-            "more": has_more or pending_count > 0,
+            "more": has_more or healed or bool(outcome.get("retrySuggested")) or pending_count > 0,
             "rejected": outcome["rejected"],
+            "restampedCount": int(outcome.get("restampedCount") or 0),
+            "divergence": divergence,
             "activated": (not was_active) and (next_marker.get("active") is True),
             "logEpoch": log_epoch,
             "lastSeq": last_seq,
             "projection": projection,
         }
+
+    def _calibrate_clock_locked(self, server_time_ms: int) -> None:
+        physical_ms = int(time.time() * 1000)
+        monotonic_ms = time.monotonic_ns() // 1_000_000
+        sample = {
+            "offsetMs": int(server_time_ms) - physical_ms,
+            "uncertaintyMs": 0,
+            "acquiredPhysicalMs": physical_ms,
+            "acquiredMonotonicMs": monotonic_ms,
+            "acquiredTrustedMs": int(server_time_ms),
+        }
+        self._store._set_meta("serverClockSample", sample)
+
+    def _handle_divergence_locked(
+        self, log_store: EventLogSyncStore, divergence: Any, has_more: bool
+    ) -> bool:
+        if divergence and not self._store.get_meta("eventLogDivergenceHealing", False):
+            self._store._set_meta("eventLogLastDivergence", divergence)
+            self._store._set_meta("eventLogDivergenceHealing", True)
+            log_store.reset_confirmed_cursor_for_heal()
+            return True
+        if not divergence and not has_more:
+            self._store._set_meta("eventLogDivergenceHealing", False)
+        return False
+
+    def rejected_events(self) -> list[dict[str, Any]]:
+        if not self.cutover():
+            return []
+        return self._log_store().rejected_events()
+
+    def restore_rejected_edit(self, event_id: str) -> dict[str, Any]:
+        now_ms = self._trusted_now_ms()
+        with self._store._immediate_transaction():
+            log_store = self._log_store()
+            restored = log_store.restore_rejected_edit(event_id, now_ms)
+            projection = log_store.reduce(restored["atMs"])
+            self._install_projection_locked(projection)
+            return restored
+
+    def dismiss_rejected_edit(self, event_id: str) -> bool:
+        with self._store._immediate_transaction():
+            return self._log_store().dismiss_rejected_edit(event_id)
+
+    def rotate_device_id(self, new_device_id: str) -> int:
+        with self._store._immediate_transaction():
+            self._store._set_meta("deviceId", new_device_id)
+            if not self.cutover():
+                return 0
+            return self._log_store().rotate_device_id(new_device_id)
+
+    def _trusted_now_ms(self) -> int:
+        trusted = getattr(self._store, "_trusted_now_ms", None)
+        if callable(trusted):
+            return int(trusted())
+        return int(time.time() * 1000)
 
     def record_actions(
         self,
@@ -396,7 +460,7 @@ class EventLogRuntime:
             raise ValueError("Event log cutover incomplete.")
         if not actions:
             raise ValueError("No event log actions provided.")
-        wall_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+        wall_ms = int(now_ms if now_ms is not None else self._trusted_now_ms())
         with self._store._immediate_transaction():
             return self._record_actions_locked([(None, action) for action in actions], wall_ms)
 
@@ -435,12 +499,12 @@ class EventLogRuntime:
             "deliveryProof", {domain: [] for domain in DELIVERY_QUEUE_DOMAINS}
         )
         self._store._set_meta("commandPhysicalTimes", {})
-        self._record_actions_locked(actions, int(time.time() * 1000))
+        self._record_actions_locked(actions, self._trusted_now_ms())
 
     def task_completions(self) -> list[dict[str, Any]]:
         if not self.is_active():
             return []
-        projection = self._log_store().reduce(int(time.time() * 1000))
+        projection = self._log_store().reduce(self._trusted_now_ms())
         return list(projection.get("taskCompletions") or [])
 
     def _install_projection_locked(self, projection: dict[str, Any]) -> None:

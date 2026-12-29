@@ -64,6 +64,19 @@ _SCHEMA_STATEMENTS = (
     )
     """,
     """
+    CREATE TABLE IF NOT EXISTS event_log_rejected (
+        position INTEGER PRIMARY KEY,
+        id TEXT NOT NULL UNIQUE,
+        payload_json TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS event_log_restamp (
+        id TEXT PRIMARY KEY,
+        attempts INTEGER NOT NULL
+    )
+    """,
+    """
     CREATE TABLE IF NOT EXISTS event_log_peers (
         peer_device_id TEXT PRIMARY KEY,
         vector_clock_json TEXT NOT NULL,
@@ -73,8 +86,21 @@ _SCHEMA_STATEMENTS = (
 )
 
 
+def _normalize_snapshot(snap: Any) -> Any:
+    if not isinstance(snap, dict):
+        return snap
+    if "version" in snap and "compactedUpToSeq" in snap and "compactedAtMs" in snap:
+        return snap
+    return {
+        "version": 2,
+        "compactedUpToSeq": 0,
+        "compactedAtMs": 0,
+        **snap,
+    }
+
+
 class EventLogSyncStore:
-    """SQLite-backed append-only event log shared by HTTP Sync v2 and Iroh v3."""
+    """SQLite-backed append-only event log delegating state transitions to Core."""
 
     def __init__(self, conn: sqlite3.Connection, device_id: str, core_call: CoreCall) -> None:
         self._conn = conn
@@ -108,13 +134,117 @@ class EventLogSyncStore:
             )
 
     def _meta(self) -> sqlite3.Row:
-        return self._conn.execute(
-            "SELECT * FROM event_log_meta WHERE singleton = 1"
-        ).fetchone()
+        return self._conn.execute("SELECT * FROM event_log_meta WHERE singleton = 1").fetchone()
 
     def snapshot(self) -> dict[str, Any] | None:
         raw = self._meta()["snapshot_json"]
         return json.loads(raw) if raw else None
+
+    def _load_engine_state(self) -> dict[str, Any]:
+        meta = self._meta()
+        peers = {
+            str(r["peer_device_id"]): {
+                "vectorClock": json.loads(r["vector_clock_json"]),
+                "lastSeenAtMs": int(r["last_seen_at_ms"]),
+            }
+            for r in self._conn.execute("SELECT * FROM event_log_peers").fetchall()
+        }
+        rejected = [
+            json.loads(r["payload_json"])
+            for r in self._conn.execute("SELECT payload_json FROM event_log_rejected ORDER BY position").fetchall()
+        ]
+        restamps = {
+            str(r["id"]): int(r["attempts"])
+            for r in self._conn.execute("SELECT id, attempts FROM event_log_restamp").fetchall()
+        }
+        return {
+            "deviceId": str(meta["device_id"]),
+            "logEpoch": int(meta["log_epoch"]),
+            "lastSeq": int(meta["last_seq"]),
+            "nextOriginSeq": int(meta["next_origin_seq"]),
+            "maxAtMs": int(meta["max_at_ms"]),
+            "snapshot": _normalize_snapshot(self.snapshot()),
+            "syncedEvents": {ev["id"]: ev for ev in self.synced_events()},
+            "pendingEvents": {ev["id"]: ev for ev in self.pending_events()},
+            "rejectedEvents": rejected,
+            "peerCursors": peers,
+            "restampAttempts": restamps,
+        }
+
+    def _save_engine_state(self, state: dict[str, Any]) -> None:
+        snap = state.get("snapshot")
+        snap_json = json.dumps(snap, separators=(",", ":")) if snap is not None else None
+        self._conn.execute(
+            "UPDATE event_log_meta SET device_id = ?, log_epoch = ?, last_seq = ?, "
+            "next_origin_seq = ?, max_at_ms = ?, snapshot_json = ? WHERE singleton = 1",
+            (
+                str(state["deviceId"]),
+                int(state["logEpoch"]),
+                int(state["lastSeq"]),
+                int(state["nextOriginSeq"]),
+                int(state["maxAtMs"]),
+                snap_json,
+            ),
+        )
+        self._replace_events_tables(state)
+        self._replace_auxiliary_tables(state)
+
+    def _replace_events_tables(self, state: dict[str, Any]) -> None:
+        self._conn.execute("DELETE FROM event_log_synced")
+        self._conn.execute("DELETE FROM event_log_pending")
+        self._conn.executemany(
+            "INSERT INTO event_log_synced(id, seq, device_id, origin_seq, at_ms, action_json) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                (
+                    ev["id"],
+                    int(ev.get("seq") or 0),
+                    ev["deviceId"],
+                    int(ev["originSeq"]),
+                    int(ev["atMs"]),
+                    json.dumps(ev["action"], separators=(",", ":"), sort_keys=True),
+                )
+                for ev in (state.get("syncedEvents") or {}).values()
+            ),
+        )
+        self._conn.executemany(
+            "INSERT INTO event_log_pending(id, device_id, origin_seq, at_ms, action_json) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (
+                (
+                    ev["id"],
+                    ev["deviceId"],
+                    int(ev["originSeq"]),
+                    int(ev["atMs"]),
+                    json.dumps(ev["action"], separators=(",", ":"), sort_keys=True),
+                )
+                for ev in (state.get("pendingEvents") or {}).values()
+            ),
+        )
+
+    def _replace_auxiliary_tables(self, state: dict[str, Any]) -> None:
+        self._conn.execute("DELETE FROM event_log_rejected")
+        self._conn.executemany(
+            "INSERT INTO event_log_rejected(id, payload_json) VALUES (?, ?)",
+            (
+                (item["id"], json.dumps(item, separators=(",", ":")))
+                for item in (state.get("rejectedEvents") or ())
+            ),
+        )
+        self._conn.execute("DELETE FROM event_log_restamp")
+        self._conn.executemany(
+            "INSERT INTO event_log_restamp(id, attempts) VALUES (?, ?)",
+            ((eid, int(cnt)) for eid, cnt in (state.get("restampAttempts") or {}).items()),
+        )
+        self._conn.execute("DELETE FROM event_log_peers")
+        self._conn.executemany(
+            "INSERT INTO event_log_peers(peer_device_id, vector_clock_json, last_seen_at_ms) "
+            "VALUES (?, ?, ?)",
+            (
+                (pid, json.dumps(cur.get("vectorClock") or {}), int(cur.get("lastSeenAtMs") or 0))
+                for pid, cur in (state.get("peerCursors") or {}).items()
+            ),
+        )
 
     def record_local_action(
         self,
@@ -123,28 +253,43 @@ class EventLogSyncStore:
         event_id: str | None = None,
     ) -> dict[str, Any]:
         with self._tx():
-            meta = self._meta()
-            at_ms = max(int(wall_now_ms), int(meta["max_at_ms"]) + 1, 1)
-            origin_seq = int(meta["next_origin_seq"])
-            device_id = str(meta["device_id"])
             eid = event_id or str(uuid.uuid4())
-            action_json = json.dumps(action, separators=(",", ":"), sort_keys=True)
+            meta = self._meta()
+            # Core only needs identity/counters to mint and validate a local event (O(1)).
+            slice_state = {
+                "deviceId": str(meta["device_id"]),
+                "logEpoch": int(meta["log_epoch"]),
+                "lastSeq": int(meta["last_seq"]),
+                "nextOriginSeq": int(meta["next_origin_seq"]),
+                "maxAtMs": int(meta["max_at_ms"]),
+            }
+            out = self._core_call(
+                "eventLog.engine.recordAction.v1",
+                {
+                    "state": slice_state,
+                    "action": copy.deepcopy(action),
+                    "nowMs": max(int(wall_now_ms), 1),
+                    "eventId": eid,
+                },
+            )
+            ev = out["event"]
+            next_state = out["state"]
             self._conn.execute(
                 "INSERT INTO event_log_pending(id, device_id, origin_seq, at_ms, action_json) "
                 "VALUES (?, ?, ?, ?, ?)",
-                (eid, device_id, origin_seq, at_ms, action_json),
+                (
+                    ev["id"],
+                    ev["deviceId"],
+                    int(ev["originSeq"]),
+                    int(ev["atMs"]),
+                    json.dumps(ev["action"], separators=(",", ":"), sort_keys=True),
+                ),
             )
             self._conn.execute(
                 "UPDATE event_log_meta SET next_origin_seq = ?, max_at_ms = ? WHERE singleton = 1",
-                (origin_seq + 1, at_ms),
+                (int(next_state["nextOriginSeq"]), int(next_state["maxAtMs"])),
             )
-        return {
-            "id": eid,
-            "deviceId": device_id,
-            "originSeq": origin_seq,
-            "atMs": at_ms,
-            "action": copy.deepcopy(action),
-        }
+            return ev
 
     def pending_events(self) -> list[dict[str, Any]]:
         rows = self._conn.execute(
@@ -157,6 +302,10 @@ class EventLogSyncStore:
         rows = self._conn.execute("SELECT event_json FROM event_log_displaced ORDER BY position")
         return [json.loads(row["event_json"]) for row in rows]
 
+    def rejected_events(self) -> list[dict[str, Any]]:
+        rows = self._conn.execute("SELECT payload_json FROM event_log_rejected ORDER BY position")
+        return [json.loads(row["payload_json"]) for row in rows]
+
     def synced_events(self) -> list[dict[str, Any]]:
         rows = self._conn.execute(
             "SELECT seq, id, device_id, origin_seq, at_ms, action_json "
@@ -165,290 +314,170 @@ class EventLogSyncStore:
         return [_row_to_event(row, include_seq=True) for row in rows]
 
     def vector_clock(self) -> dict[str, int]:
-        snap = self.snapshot()
-        clock: dict[str, int] = {str(dev): int(seq) for dev, seq in (snap or {}).get("vectorClock", {}).items()}
-        by_device: dict[str, set[int]] = {}
-        for table in ("event_log_synced", "event_log_pending"):
-            rows = self._conn.execute(f"SELECT device_id, origin_seq FROM {table}").fetchall()
-            for row in rows:
-                by_device.setdefault(str(row["device_id"]), set()).add(int(row["origin_seq"]))
-        for dev, seqs in by_device.items():
-            head = clock.get(dev, 0)
-            while head + 1 in seqs:
-                head += 1
-            if head > 0:
-                clock[dev] = head
-        return clock
+        out = self._core_call("eventLog.engine.vectorClock.v1", {"state": self._load_engine_state()})
+        return {str(k): int(v) for k, v in (out.get("vectorClock") or {}).items()}
 
-    def build_sync_request(self, limit: int = DEFAULT_PULL_LIMIT) -> dict[str, Any]:
+    def build_sync_request(
+        self, limit: int = DEFAULT_PULL_LIMIT, *, include_fingerprint: bool = False
+    ) -> dict[str, Any]:
         meta = self._meta()
-        return {
+        req: dict[str, Any] = {
             "deviceId": str(meta["device_id"]),
             "afterSeq": int(meta["last_seq"]),
             "expectedLogEpoch": int(meta["log_epoch"]),
             "limit": limit,
             "push": self.pending_events()[:500],
         }
+        if include_fingerprint:
+            req["includeFingerprint"] = True
+        return req
 
     def apply_sync_response(self, response: dict[str, Any]) -> dict[str, Any]:
         with self._tx():
-            meta = self._meta()
-            device_id = str(meta["device_id"])
-            log_epoch = int(meta["log_epoch"])
-            last_seq = int(meta["last_seq"])
-            complete_reset = response.get("reset") and not response.get("hasMore")
-            replaced = response.get("reset") and int(response.get("logEpoch", log_epoch)) != log_epoch
-            displaced = self._replace_epoch(response) if replaced else {}
-            next_origin_seq = (int(response.get("originHead", 0)) + 1
-                               if complete_reset or replaced else int(meta["next_origin_seq"]))
-            max_at_ms = int(meta["max_at_ms"])
-            snapshot_json = meta["snapshot_json"]
-            if response.get("reset") or response.get("snapshot") is not None:
-                snap = response.get("snapshot")
-                snapshot_json = json.dumps(snap, separators=(",", ":")) if snap else None
-                self._conn.execute("DELETE FROM event_log_synced")
-                if snap:
-                    self._prune_covered(snap.get("vectorClock", {}), server_confirmed=True)
-                log_epoch = int(response.get("logEpoch", log_epoch))
-                last_seq = int(response.get("baseSeq", 0))
-                if snap and int(snap.get("compactedAtMs") or 0) > max_at_ms:
-                    max_at_ms = int(snap["compactedAtMs"])
-            for ev in response.get("events", []):
-                self._upsert_synced_event(ev)
-                self._conn.execute(
-                    "DELETE FROM event_log_pending WHERE id = ? AND device_id = ? AND origin_seq = ?",
-                    (ev["id"], ev["deviceId"], ev["originSeq"]),
-                )
-                last_seq = max(last_seq, int(ev.get("seq") or 0))
-                max_at_ms = max(max_at_ms, int(ev["atMs"]))
-            rejected = self._apply_receipts(response, bool(complete_reset and response.get("headSeq") == 0))
-            next_origin_seq = max(next_origin_seq, self._max_own_origin_seq(device_id, snapshot_json) + 1)
-            self._conn.execute(
-                "UPDATE event_log_meta SET log_epoch = ?, last_seq = ?, next_origin_seq = ?, "
-                "max_at_ms = ?, snapshot_json = ? WHERE singleton = 1",
-                (log_epoch, last_seq, next_origin_seq, max_at_ms, snapshot_json),
+            state = self._load_engine_state()
+            prev_epoch = int(state["logEpoch"])
+            normalized = _normalize_response(response, state)
+            out = self._core_call(
+                "eventLog.engine.applySyncResponse.v1",
+                {"state": state, "response": normalized},
             )
-        return {
-            "rejected": self._rejections(rejected, displaced),
-            "hasMore": bool(response.get("hasMore", False)),
-            "headSeq": int(response.get("headSeq", last_seq)),
-        }
+            self._save_engine_state(out["state"])
+            outcome = out["outcome"]
+            displaced = outcome.get("displaced") or []
+            if displaced:
+                self._conn.executemany(
+                    "INSERT INTO event_log_displaced(log_epoch, event_json) VALUES (?, ?)",
+                    ((prev_epoch, json.dumps(ev, separators=(",", ":"))) for ev in displaced),
+                )
+        return outcome
 
-    def _replace_epoch(self, response: dict[str, Any]) -> dict[str, Any]:
-        accepted = {ack["id"] for ack in response.get("acks", []) if ack["status"] == "accepted"}
-        self._conn.execute("DELETE FROM event_log_peers")
-        displaced = {ev["id"]: ev for ev in self.pending_events() if ev["id"] not in accepted}
-        epoch = self._meta()["log_epoch"]
-        self._conn.executemany(
-            "INSERT INTO event_log_displaced(log_epoch, event_json) VALUES (?, ?)",
-            ((epoch, json.dumps(event, separators=(",", ":"))) for event in displaced.values()),
-        )
-        self._conn.executemany("DELETE FROM event_log_pending WHERE id = ?", [(key,) for key in displaced])
-        return displaced
+    def restore_rejected_edit(self, event_id: str, wall_now_ms: int) -> dict[str, Any]:
+        with self._tx():
+            out = self._core_call(
+                "eventLog.engine.restoreRejected.v1",
+                {
+                    "state": self._load_engine_state(),
+                    "eventId": event_id,
+                    "newEventId": str(uuid.uuid4()),
+                    "nowMs": max(int(wall_now_ms), 1),
+                },
+            )
+            self._save_engine_state(out["state"])
+            return out["restoredEvent"]
 
-    @staticmethod
-    def _rejections(rejected: list[dict[str, Any]], displaced: dict[str, Any]) -> list[dict[str, Any]]:
-        receipts = {ack["id"]: ack for ack in rejected}
-        for key, event in displaced.items():
-            ack = receipts.get(key, {"id": key, "status": "rejected", "reason": "log epoch mismatch"})
-            receipts[key] = {**ack, "event": event}
-        return list(receipts.values())
+    def dismiss_rejected_edit(self, event_id: str) -> bool:
+        with self._tx():
+            out = self._core_call(
+                "eventLog.engine.dismissRejected.v1",
+                {"state": self._load_engine_state(), "eventId": event_id},
+            )
+            self._save_engine_state(out["state"])
+            return bool(out["dismissed"])
 
-    def _apply_receipts(self, response: dict[str, Any], empty_reset: bool) -> list[dict[str, Any]]:
-        rejected = []
-        for ack in response.get("acks", []):
-            status = ack.get("status")
-            if status == "rejected":
-                rejected.append(ack)
-            elif status == "duplicate" or (status == "accepted" and not empty_reset):
-                # A push can be acknowledged several pages before its delta arrives.
-                continue
-            elif status != "accepted":
-                raise ValueError("Unknown sync acknowledgement")
-            self._conn.execute("DELETE FROM event_log_pending WHERE id = ?", (ack["id"],))
-        return rejected
+    def rotate_device_id(self, new_device_id: str) -> int:
+        with self._tx():
+            out = self._core_call(
+                "eventLog.engine.rotateDeviceId.v1",
+                {"state": self._load_engine_state(), "newDeviceId": new_device_id},
+            )
+            self._save_engine_state(out["state"])
+            return int(out["rebasedCount"])
 
-    def reduce(self, now_ms: int) -> dict[str, Any]:
+    def reset_confirmed_cursor_for_heal(self) -> None:
+        with self._tx():
+            self._conn.execute("DELETE FROM event_log_synced")
+            self._conn.execute(
+                "UPDATE event_log_meta SET last_seq = 0, snapshot_json = NULL WHERE singleton = 1"
+            )
+
+    def reduce(self, now_ms: int, *, include_fingerprint: bool = False) -> dict[str, Any]:
         merged: dict[str, dict[str, Any]] = {ev["id"]: ev for ev in self.synced_events()}
         for ev in self.pending_events():
             merged[ev["id"]] = ev
         payload: dict[str, Any] = {"events": list(merged.values()), "nowMs": int(now_ms)}
+        if include_fingerprint:
+            payload["includeFingerprint"] = True
         snap = self.snapshot()
         if snap is not None:
             payload["snapshot"] = snap
         return self._core_call("eventLog.reduce.v1", payload)
 
-    def build_iroh_hello(self, room_id: str) -> dict[str, Any]:
-        snap = self.snapshot()
-        return {
-            "type": "event_log_hello",
-            "roomId": room_id,
-            "deviceId": str(self._meta()["device_id"]),
-            "vectorClock": self.vector_clock(),
-            "compactedClock": dict((snap or {}).get("vectorClock", {})),
-        }
+    def build_iroh_hello(self, room_id: str, *, key_epoch: int | None = None) -> dict[str, Any]:
+        payload: dict[str, Any] = {"state": self._load_engine_state(), "roomId": room_id}
+        if key_epoch is not None:
+            payload["keyEpoch"] = int(key_epoch)
+        return self._core_call("eventLog.engine.buildIrohHello.v1", payload)["hello"]
 
-    def build_iroh_delta(self, room_id: str, remote_hello: dict[str, Any]) -> dict[str, Any]:
-        snap = self.snapshot()
-        local_clock = self.vector_clock()
-        local_compacted = dict((snap or {}).get("vectorClock", {}))
-        plan = self._core_call(
-            "eventLog.planPeerDelta.v1",
-            {
-                "localClock": local_clock,
-                "localCompactedClock": local_compacted,
-                "remoteClock": remote_hello.get("vectorClock", {}),
-                "remoteCompactedClock": remote_hello.get("compactedClock", {}),
-            },
-        )
-        send_after: dict[str, int] = plan.get("sendAfter", {})
-        all_events = {ev["id"]: ev for ev in self.synced_events()}
-        for ev in self.pending_events():
-            all_events[ev["id"]] = ev
-        delta_events = sorted(
-            (
-                ev
-                for ev in all_events.values()
-                if ev["deviceId"] in send_after and ev["originSeq"] > send_after[ev["deviceId"]]
-            ),
-            key=lambda ev: (str(ev["deviceId"]), int(ev["originSeq"]), str(ev["id"])),
-        )
-        return {
-            "type": "event_log_delta",
+    def build_iroh_delta(
+        self, room_id: str, remote_hello: dict[str, Any], *, key_epoch: int | None = None
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "state": self._load_engine_state(),
             "roomId": room_id,
-            "deviceId": str(self._meta()["device_id"]),
-            "snapshot": snap if plan.get("sendSnapshot") else None,
-            "events": delta_events,
-            "vectorClock": local_clock,
-            "compactedClock": local_compacted,
+            "remoteHello": remote_hello,
         }
+        if key_epoch is not None:
+            payload["keyEpoch"] = int(key_epoch)
+        return self._core_call("eventLog.engine.buildIrohDelta.v1", payload)["delta"]
 
-    def apply_iroh_delta(self, delta: dict[str, Any], now_ms: int) -> None:
+    def apply_iroh_delta(self, delta: dict[str, Any], now_ms: int) -> int:
         with self._tx():
-            meta = self._meta()
-            device_id = str(meta["device_id"])
-            max_at_ms = int(meta["max_at_ms"])
-            next_origin_seq = int(meta["next_origin_seq"])
-            snapshot_json = meta["snapshot_json"]
-            snap = json.loads(snapshot_json) if snapshot_json else None
-            incoming_snap = delta.get("snapshot")
-            if incoming_snap is not None:
-                snap = (
-                    self._core_call("eventLog.mergeSnapshots.v1", {"left": snap, "right": incoming_snap})["snapshot"]
-                    if snap is not None
-                    else incoming_snap
-                )
-                snapshot_json = json.dumps(snap, separators=(",", ":"))
-                self._conn.execute(
-                    "UPDATE event_log_meta SET snapshot_json = ? WHERE singleton = 1",
-                    (snapshot_json,),
-                )
-                self._prune_covered(snap.get("vectorClock", {}))
-            if snap is not None:
-                max_at_ms = max(max_at_ms, int(snap.get("compactedAtMs") or 0))
-            compacted = (snap or {}).get("vectorClock", {})
-            for ev in delta.get("events", []):
-                if int(ev["originSeq"]) <= int(compacted.get(ev["deviceId"], 0)):
-                    continue
-                self._upsert_synced_event(ev)
-                max_at_ms = max(max_at_ms, int(ev["atMs"]))
-            peer_id = delta.get("deviceId")
-            if peer_id:
-                self._conn.execute(
-                    "INSERT INTO event_log_peers(peer_device_id, vector_clock_json, last_seen_at_ms) "
-                    "VALUES (?, ?, ?) ON CONFLICT(peer_device_id) DO UPDATE SET "
-                    "vector_clock_json = excluded.vector_clock_json, last_seen_at_ms = excluded.last_seen_at_ms",
-                    (peer_id, json.dumps(delta.get("vectorClock", {})), int(now_ms)),
-                )
-            next_origin_seq = max(next_origin_seq, self._max_own_origin_seq(device_id, snapshot_json) + 1)
-            self._conn.execute(
-                "UPDATE event_log_meta SET next_origin_seq = ?, max_at_ms = ? WHERE singleton = 1",
-                (next_origin_seq, max_at_ms),
+            normalized = {
+                "type": delta.get("type") or "event_log_delta",
+                "roomId": delta.get("roomId") or "",
+                "deviceId": delta.get("deviceId") or "",
+                "snapshot": _normalize_snapshot(delta.get("snapshot")),
+                "events": list(delta.get("events") or ()),
+                "vectorClock": dict(delta.get("vectorClock") or {}),
+                "compactedClock": dict(delta.get("compactedClock") or {}),
+            }
+            out = self._core_call(
+                "eventLog.engine.applyIrohDelta.v1",
+                {
+                    "state": self._load_engine_state(),
+                    "delta": normalized,
+                    "nowMs": max(int(now_ms), 1),
+                },
             )
+            self._save_engine_state(out["state"])
+            return int(out["acceptedCount"])
 
     def maybe_compact_local(self, now_ms: int, policy: CompactionPolicy | None = None) -> bool:
         pol = policy or CompactionPolicy()
-        synced = self.synced_events()
-        if len(synced) < pol.trigger_row_count or len(synced) <= pol.min_tail_events:
-            return False
-        force = len(synced) >= pol.max_uncompacted_rows
-        safe_clock = None if force else self._peer_safe_clock(now_ms, pol.active_window_ms)
-        candidates = [
-            ev
-            for ev in synced[: len(synced) - pol.min_tail_events]
-            if force or int(ev["originSeq"]) <= int((safe_clock or {}).get(ev["deviceId"], 0))
-        ]
-        if not candidates:
-            return False
-        meta = self._meta()
-        payload: dict[str, Any] = {
-            "events": candidates,
-            "compactedUpToSeq": int(meta["last_seq"]),
-            "nowMs": int(now_ms),
-        }
-        snap = self.snapshot()
-        if snap is not None:
-            payload["snapshot"] = snap
-        new_snap = self._core_call("eventLog.compact.v1", payload)["snapshot"]
-        with self._conn:
-            self._conn.execute(
-                "UPDATE event_log_meta SET snapshot_json = ? WHERE singleton = 1",
-                (json.dumps(new_snap, separators=(",", ":")),),
+        with self._tx():
+            out = self._core_call(
+                "eventLog.engine.maybeCompact.v1",
+                {
+                    "state": self._load_engine_state(),
+                    "nowMs": max(int(now_ms), 1),
+                    "policy": {
+                        "triggerRowCount": pol.trigger_row_count,
+                        "minTailEvents": pol.min_tail_events,
+                        "maxUncompactedRows": pol.max_uncompacted_rows,
+                        "activeWindowMs": pol.active_window_ms,
+                    },
+                },
             )
-            self._prune_covered(new_snap.get("vectorClock", {}))
-        return True
+            if out.get("compacted"):
+                self._save_engine_state(out["state"])
+                return True
+            return False
 
-    def _peer_safe_clock(self, now_ms: int, active_window_ms: int) -> dict[str, int]:
-        rows = self._conn.execute(
-            "SELECT vector_clock_json FROM event_log_peers WHERE last_seen_at_ms >= ?",
-            (int(now_ms) - int(active_window_ms),),
-        ).fetchall()
-        peer_clocks = [json.loads(row["vector_clock_json"]) for row in rows]
-        safe: dict[str, int] = {}
-        for dev, seq in self.vector_clock().items():
-            bound = seq
-            for peer_clock in peer_clocks:
-                bound = min(bound, int(peer_clock.get(dev, 0)))
-            safe[dev] = bound
-        return safe
 
-    def _max_own_origin_seq(self, device_id: str, snapshot_json: str | None) -> int:
-        snap = json.loads(snapshot_json) if snapshot_json else None
-        max_seq = int((snap or {}).get("vectorClock", {}).get(device_id, 0))
-        for table in ("event_log_synced", "event_log_pending"):
-            row = self._conn.execute(
-                f"SELECT MAX(origin_seq) AS max_seq FROM {table} WHERE device_id = ?",
-                (device_id,),
-            ).fetchone()
-            if row and row["max_seq"] is not None:
-                max_seq = max(max_seq, int(row["max_seq"]))
-        return max_seq
-
-    def _upsert_synced_event(self, ev: dict[str, Any]) -> None:
-        self._conn.execute(
-            "INSERT INTO event_log_synced(id, seq, device_id, origin_seq, at_ms, action_json) "
-            "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET seq = MAX(seq, excluded.seq)",
-            (
-                ev["id"],
-                int(ev.get("seq") or 0),
-                ev["deviceId"],
-                int(ev["originSeq"]),
-                int(ev["atMs"]),
-                json.dumps(ev["action"], separators=(",", ":"), sort_keys=True),
-            ),
-        )
-
-    def _prune_covered(self, compacted_clock: dict[str, int], *, server_confirmed: bool = False) -> None:
-        for dev, seq in compacted_clock.items():
-            self._conn.execute(
-                "DELETE FROM event_log_synced WHERE device_id = ? AND origin_seq <= ?",
-                (dev, int(seq)),
-            )
-            if server_confirmed:
-                self._conn.execute(
-                    "DELETE FROM event_log_pending WHERE device_id = ? AND origin_seq <= ?",
-                    (dev, int(seq)),
-                )
+def _normalize_response(response: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "serverTimeMs": max(int(response.get("serverTimeMs") or state.get("maxAtMs") or 1), 1),
+        "logEpoch": int(response.get("logEpoch") or state["logEpoch"]),
+        "reset": bool(response.get("reset", False)),
+        "headSeq": int(response.get("headSeq", state["lastSeq"])),
+        "baseSeq": int(response.get("baseSeq", 0)),
+        "hasMore": bool(response.get("hasMore", False)),
+        "originHead": response.get("originHead"),
+        "snapshot": _normalize_snapshot(response.get("snapshot")),
+        "acks": list(response.get("acks") or ()),
+        "events": list(response.get("events") or ()),
+        "fingerprint": response.get("fingerprint"),
+    }
 
 
 def _row_to_event(row: sqlite3.Row, include_seq: bool) -> dict[str, Any]:
