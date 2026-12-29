@@ -183,8 +183,82 @@ def test_desktop_iroh_v3_event_log_sync_and_member_key_rotation() -> None:
 
     # Removed peer still holds epoch 1 secret and is cryptographically locked out!
     stale_hello = sess_c.build_hello_frame()
-    try:
+    import pytest
+    from pomodorough.iroh_protocol import IrohProtocolError
+
+    with pytest.raises(IrohProtocolError):
         sess_a.handle_hello_frame("peer-removed", stale_hello)
-        raise AssertionError("revoked peer frame must be rejected")
-    except Exception:
-        pass
+
+
+def test_desktop_divergence_heal_preserves_confirmed_state_across_failed_pull_and_local_edit() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        store = Store(Path(tmp) / "state.sqlite3")
+        try:
+            rt = store._event_log_runtime
+            rt.begin_adoption(0, user={"id": "u1", "accountIncarnation": "inc-1"})
+            now_ms = 1_766_728_800_000
+            task_id = _core_call("task.identity.v1", {"title": "Keep Desktop"})["id"]
+            req0 = rt.build_sync_request()
+            rt.apply_sync_response(
+                {
+                    "serverTimeMs": now_ms,
+                    "logEpoch": 1,
+                    "reset": False,
+                    "headSeq": 2,
+                    "baseSeq": 0,
+                    "hasMore": False,
+                    "acks": [],
+                    "events": [
+                        {
+                            "seq": 1,
+                            "id": "ev-desktop-task-1",
+                            "deviceId": "peer-1",
+                            "originSeq": 1,
+                            "atMs": now_ms,
+                            "action": {"type": "task.upsert", "taskId": task_id, "title": "Keep Desktop"},
+                        },
+                        {
+                            "seq": 2,
+                            "id": "ev-desktop-done-1",
+                            "deviceId": "peer-1",
+                            "originSeq": 2,
+                            "atMs": now_ms + 1,
+                            "action": {"type": "task.complete", "taskId": task_id, "done": True},
+                        },
+                    ],
+                },
+                req0,
+            )
+
+            # Valid unequal fingerprint triggers staged heal while preserving confirmed state.
+            req1 = rt.build_sync_request()
+            assert req1["includeFingerprint"] is True
+            out1 = rt.apply_sync_response(
+                {
+                    "serverTimeMs": now_ms + 1000,
+                    "logEpoch": 1,
+                    "reset": False,
+                    "headSeq": 2,
+                    "baseSeq": 2,
+                    "hasMore": False,
+                    "acks": [],
+                    "events": [],
+                    "fingerprint": "0.65.0:0000000000000000000000000000000000000000000000000000000000000000",
+                },
+                req1,
+            )
+            assert out1["more"] is True
+            assert out1["divergence"] is not None
+
+            # Follow-up pull fails (offline): reads and a local preference edit must preserve confirmed tasks/completions.
+            rt.record_actions([{"type": "pref.autoStart", "enabled": True}], now_ms=now_ms + 2000)
+            snap = store.get_meta("snapshot", {})
+            assert [t["title"] for t in snap.get("tasks", [])] == ["Keep Desktop"]
+            completions = rt.task_completions()
+            assert len(completions) == 1 and completions[0]["taskId"] == task_id and completions[0]["done"] is True
+
+            # Next sync request starts staged replacement pull at afterSeq=0.
+            req2 = rt.build_sync_request()
+            assert req2["afterSeq"] == 0
+        finally:
+            store.close()

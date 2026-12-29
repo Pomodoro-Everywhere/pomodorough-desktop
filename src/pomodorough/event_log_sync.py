@@ -114,20 +114,21 @@ class EventLogSyncStore:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 yield
+                self._conn.execute("COMMIT")
             except BaseException:
-                self._conn.execute("ROLLBACK")
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK")
                 raise
-            self._conn.execute("COMMIT")
             return
         sp = f"evlog_{uuid.uuid4().hex}"
         self._conn.execute(f"SAVEPOINT {sp}")
         try:
             yield
+            self._conn.execute(f"RELEASE SAVEPOINT {sp}")
         except BaseException:
             self._conn.execute(f"ROLLBACK TO SAVEPOINT {sp}")
             self._conn.execute(f"RELEASE SAVEPOINT {sp}")
             raise
-        self._conn.execute(f"RELEASE SAVEPOINT {sp}")
 
     def _init_schema(self, device_id: str) -> None:
         with self._tx():
