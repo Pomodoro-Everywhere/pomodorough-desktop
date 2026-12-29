@@ -422,7 +422,25 @@ class EventLogRuntime:
         self._store._set_meta("canonicalDurationsMs", dict(durations_ms))
         self._store._set_meta("pendingSync", None)
         self._install_task_plans_locked(projection.get("taskPlans") or [])
+        self._prune_auto_breaks_locked(projection)
         delete_projection_checkpoint(self._store.connection)
+
+    def _prune_auto_breaks_locked(self, projection: dict[str, Any]) -> None:
+        conn = self._store.connection
+        timer = projection.get("canonicalTimer")
+        if (
+            projection.get("autoStartBreaks") is True
+            and isinstance(timer, dict)
+            and timer.get("phase") == "focus"
+            and timer.get("status") == "completed"
+            and isinstance(timer.get("id"), str)
+        ):
+            conn.execute(
+                "DELETE FROM pending_auto_breaks WHERE timer_id != ?",
+                (timer["id"],),
+            )
+            return
+        conn.execute("DELETE FROM pending_auto_breaks")
 
     @staticmethod
     def _durations_ms_from_projection(projection: dict[str, Any]) -> dict[str, int]:

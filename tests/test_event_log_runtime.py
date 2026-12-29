@@ -488,3 +488,62 @@ def test_active_v2_gui_finish_triggers_delayed_auto_start_break(tmp_path: Path) 
         assert actions[-1]["phase"] == "short_break"
     finally:
         store.close()
+
+
+def test_active_v2_stale_auto_break_trigger_does_not_block_later_auto_breaks(
+    tmp_path: Path,
+) -> None:
+    _qt_app()
+    store = Store(tmp_path / "stale_auto_break.sqlite3")
+    try:
+        store.begin_event_log_adoption(0)
+        req = store.v2_sync_payload()
+        store.apply_v2_sync(
+            {
+                "logEpoch": 1,
+                "baseSeq": 0,
+                "headSeq": 0,
+                "serverTimeMs": 1_750_000_000_000,
+                "hasMore": False,
+                "reset": False,
+                "acks": [],
+                "events": [],
+            },
+            req,
+        )
+        store.set_auto_start_breaks(True, now_ms=1_750_000_001_000)
+        durations = store.load()["settings"]["durationsMs"]
+
+        # Finish focus 1, then immediately skip break by starting focus 2 within 1.2s.
+        store.queue_command("start", None, "focus", durations, None, now_ms=1_750_000_002_000)
+        focus1 = store.load()["snapshot"]["canonicalTimer"]
+        assert focus1 is not None
+        store.queue_command("finish", focus1, "focus", durations, None, now_ms=1_750_000_010_000)
+        assert store.has_pending_auto_break() is True
+
+        store.queue_command("start", None, "focus", durations, None, now_ms=1_750_000_010_500)
+        assert store.has_pending_auto_break() is False
+        assert store.process_auto_break(require_canonical=True, now_ms=1_750_000_012_000) == []
+
+        # Finish focus 2 -> delayed auto-break must fire (not blocked by focus 1).
+        focus2 = store.load()["snapshot"]["canonicalTimer"]
+        assert focus2 is not None and focus2["status"] == "running"
+        store.queue_command("finish", focus2, "focus", durations, None, now_ms=1_750_000_020_000)
+        assert store.has_pending_auto_break() is True
+
+        # Even if a stale trigger sat ahead in pending_auto_breaks, v2 discards it and advances.
+        with store._immediate_transaction():
+            store.connection.execute(
+                "INSERT INTO pending_auto_breaks("
+                "rowid, finish_command_id, timer_id, finish_device_sequence) VALUES (?, ?, ?, ?)",
+                (0, "stale-finish-cmd", "stale-timer-id", 0),
+            )
+        started = store.process_auto_break(require_canonical=True, now_ms=1_750_000_022_000)
+        assert len(started) == 1
+        assert store.has_pending_auto_break() is False
+        current = store.load()["snapshot"]["canonicalTimer"]
+        assert current is not None
+        assert current["phase"] == "short_break"
+        assert current["status"] == "running"
+    finally:
+        store.close()

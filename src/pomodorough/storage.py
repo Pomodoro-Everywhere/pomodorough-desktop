@@ -3832,6 +3832,9 @@ class Store:
                 require_canonical, now_ms,
             )
             if context is None:
+                if self.is_event_log_active():
+                    self._discard_auto_break(trigger.timer_id)
+                    continue
                 return []
             trusted_ms, sequences, clocks = self._reserve_generation(
                 now_ms, sequence_count=1, clock_count=1,
