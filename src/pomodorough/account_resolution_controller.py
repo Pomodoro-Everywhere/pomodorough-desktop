@@ -481,9 +481,12 @@ class AccountResolutionController:
         return done(*effects)
 
     def bootstrap_v2_required(self) -> ControllerOutcome[None]:
-        if self._sign_out_phase is not None:
-            return done()
-        if not self.history_resolution_active or self.resolution_user is None:
+        if (
+            self._sign_out_phase is not None
+            or not self.history_resolution_active
+            or self.resolution_user is None
+            or self.account_switch_user is not None
+        ):
             return done()
         context = self._context()
         try:
