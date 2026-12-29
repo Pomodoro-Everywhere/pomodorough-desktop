@@ -554,6 +554,9 @@ class Store:
     ) -> dict[str, Any]:
         return self._event_log_runtime.record_actions(actions, now_ms=now_ms)
 
+    def v2_task_completions(self) -> list[dict[str, Any]]:
+        return self._event_log_runtime.task_completions()
+
     def pending_resolution(
         self, user_id: str | None = None
     ) -> dict[str, Any] | None:
@@ -717,6 +720,7 @@ class Store:
 
     def _after_local_mutation_locked(self) -> None:
         """Run inside every local mutation transaction, after the write."""
+        self._event_log_runtime.capture_local_mutation_locked()
         self._capture_iroh_after_mutation_locked()
         # R55-D10: Iroh capture reads the full queue first; the checkpoint
         # never removes a row from it.
@@ -739,7 +743,11 @@ class Store:
         try:
             # Raw metadata: this also runs during schema migration, before
             # the replication storage exists.
-            if self.get_meta("replicationMode") == "iroh" or self.canonical_head() is not None:
+            if (
+                self.get_meta("replicationMode") == "iroh"
+                or self.canonical_head() is not None
+                or self.get_meta("eventLogCutover") is not None
+            ):
                 return False
             in_flight = ("pendingSync", "pendingResolution", "accountDeletionCleanup")
             if any(self.get_meta(key) is not None for key in in_flight):
@@ -4069,6 +4077,7 @@ class Store:
             now_ms=now_ms,
             change_id=change_id,
             before_plan=before_plan,
+            after_plan=self._event_log_runtime.capture_local_mutation_locked,
         )
         if self.replication_mode == "iroh":
             self._replication_storage._capture_iroh_after_mutation()
@@ -4091,6 +4100,7 @@ class Store:
             done_ids=done_ids,
             today=today,
             now_ms=now_ms,
+            after_plan=self._event_log_runtime.capture_local_mutation_locked,
         )
         if result is not None and self.replication_mode == "iroh":
             self._replication_storage._capture_iroh_after_mutation()

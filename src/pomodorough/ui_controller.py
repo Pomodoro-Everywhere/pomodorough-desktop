@@ -883,6 +883,12 @@ class ApplicationController:
             self.known_tasks[task["id"]] = task
 
     def _refresh_loaded_controls(self) -> None:
+        if (
+            hasattr(self, "completions")
+            and getattr(self.store, "is_event_log_active", lambda: False)()
+            and hasattr(self.completions, "install_v2_completions")
+        ):
+            self.completions.install_v2_completions(self.store.v2_task_completions())
         if hasattr(self, "settings_screen"):
             self.settings_screen.refresh_durations(self.settings)
             self.settings_screen.refresh_auto_breaks(self.settings)

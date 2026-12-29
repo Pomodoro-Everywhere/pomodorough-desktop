@@ -5,9 +5,9 @@ import sqlite3
 import time
 from typing import Any
 
-from .core import PHASES
+from .core import PHASES, task_from_title
 from .event_log_sync import EventLogSyncStore
-from .storage_model import _default_shared_core
+from .storage_model import DELIVERY_QUEUE_DOMAINS, _default_shared_core
 from .storage_projection_checkpoint import delete_projection_checkpoint
 
 _EVENT_LOG_TABLES = (
@@ -27,6 +27,12 @@ _LEGACY_QUEUE_TABLES = (
     "pending_task_plan_edits",
 )
 
+_AUXILIARY_QUEUE_TABLES = (
+    "pending_auto_breaks",
+    "pending_auto_break_starts",
+    "pending_phase_advances",
+)
+
 _PENDING_SYNC_DOMAINS = (
     "commands",
     "taskOperations",
@@ -34,6 +40,90 @@ _PENDING_SYNC_DOMAINS = (
     "autoStartOperations",
     "selectedTaskOperations",
 )
+
+
+def _command_row_to_action(
+    cmd: dict[str, Any],
+    depends_on: str | None,
+    finish_timer_by_cmd_id: dict[str, str],
+) -> dict[str, Any]:
+    cmd_type = cmd["type"]
+    if cmd_type == "start":
+        action: dict[str, Any] = {
+            "type": "timer.start",
+            "timerId": cmd["timerId"],
+            "phase": cmd["phase"],
+            "plannedDurationMs": int(cmd["plannedDurationMs"]),
+        }
+        if cmd.get("taskId"):
+            action["taskId"] = cmd["taskId"]
+        if cmd.get("openEnded") is True:
+            action["openEnded"] = True
+        after_id = finish_timer_by_cmd_id.get(depends_on or "")
+        if after_id:
+            action["afterTimerId"] = after_id
+        return action
+    if cmd_type in ("pause", "resume", "cancel"):
+        return {
+            "type": f"timer.{cmd_type}",
+            "timerId": cmd["timerId"],
+            "observedElapsedMs": int(cmd["observedElapsedMs"]),
+        }
+    if cmd_type in ("finish", "clear"):
+        return {"type": f"timer.{cmd_type}", "timerId": cmd["timerId"]}
+    if cmd_type == "retarget":
+        return {"type": "timer.retarget", "timerId": cmd["timerId"], "taskId": cmd.get("taskId")}
+    raise ValueError(f"Unsupported timer command for event log: {cmd_type}")
+
+
+def _task_row_to_action(op: dict[str, Any]) -> dict[str, Any]:
+    op_type = op["type"]
+    if op_type == "upsert":
+        return {"type": "task.upsert", "taskId": op["taskId"], "title": op["title"]}
+    if op_type == "delete":
+        return {"type": "task.delete", "taskId": op["taskId"]}
+    if op_type == "rename":
+        new_id = task_from_title(op["title"])["id"]
+        return {"type": "task.rename", "taskId": op["taskId"], "newTaskId": new_id, "title": op["title"]}
+    raise ValueError(f"Unsupported task operation for event log: {op_type}")
+
+
+def _collect_legacy_actions(connection: sqlite3.Connection) -> list[dict[str, Any]]:
+    actions: list[dict[str, Any]] = []
+    for row in connection.execute("SELECT payload FROM pending_task_operations ORDER BY rowid"):
+        actions.append(_task_row_to_action(json.loads(row[0])))
+    for row in connection.execute("SELECT payload FROM pending_duration_operations ORDER BY rowid"):
+        op = json.loads(row[0])
+        actions.append({"type": "pref.duration", "phase": op["phase"], "durationMs": int(op["durationMs"])})
+    for row in connection.execute("SELECT payload FROM pending_auto_start_operations ORDER BY rowid"):
+        op = json.loads(row[0])
+        actions.append({"type": "pref.autoStart", "enabled": op["enabled"] is True})
+    for row in connection.execute("SELECT payload FROM pending_selected_task_operations ORDER BY rowid"):
+        op = json.loads(row[0])
+        actions.append({"type": "pref.selectedTask", "taskId": op.get("taskId")})
+    cmd_rows = [
+        (json.loads(row[0]), row[1])
+        for row in connection.execute(
+            "SELECT payload, depends_on_command_id FROM pending_commands ORDER BY device_sequence, rowid"
+        )
+    ]
+    finish_by_id = {
+        str(cmd["id"]): str(cmd["timerId"])
+        for cmd, _ in cmd_rows
+        if cmd.get("type") == "finish" and cmd.get("id") and cmd.get("timerId")
+    }
+    for cmd, depends_on in cmd_rows:
+        actions.append(_command_row_to_action(cmd, depends_on, finish_by_id))
+    for row in connection.execute("SELECT payload FROM pending_task_plan_edits ORDER BY rowid"):
+        plan = json.loads(row[0])
+        actions.append({
+            "type": "task.plan",
+            "taskId": plan["taskId"],
+            "day": plan.get("day"),
+            "rank": int(plan["rank"]),
+            "estimate": plan.get("estimate"),
+        })
+    return actions
 
 
 def _valid_int(value: Any) -> bool:
@@ -255,18 +345,48 @@ class EventLogRuntime:
         if not actions:
             raise ValueError("No event log actions provided.")
         wall_ms = int(now_ms if now_ms is not None else time.time() * 1000)
-        log_store = self._log_store()
         with self._store._immediate_transaction():
-            recorded = [log_store.record_local_action(action, wall_ms) for action in actions]
-            projection = log_store.reduce(recorded[-1]["atMs"])
-            outcomes = projection.get("outcomes") or {}
-            for event in recorded:
-                outcome = outcomes.get(event["id"])
-                if not isinstance(outcome, dict) or outcome.get("status") != "applied":
-                    reason = outcome.get("reason") if isinstance(outcome, dict) else None
-                    raise ValueError(reason or "Event was not applied.")
-            self._install_projection_locked(projection)
-            return projection
+            return self._record_actions_locked(actions, wall_ms)
+
+    def _record_actions_locked(
+        self,
+        actions: list[dict[str, Any]],
+        wall_ms: int,
+    ) -> dict[str, Any]:
+        log_store = self._log_store()
+        recorded = [log_store.record_local_action(action, wall_ms) for action in actions]
+        projection = log_store.reduce(recorded[-1]["atMs"])
+        outcomes = projection.get("outcomes") or {}
+        for event in recorded:
+            outcome = outcomes.get(event["id"])
+            if not isinstance(outcome, dict) or outcome.get("status") != "applied":
+                reason = outcome.get("reason") if isinstance(outcome, dict) else None
+                raise ValueError(reason or "Event was not applied.")
+        self._install_projection_locked(projection)
+        return projection
+
+    def capture_local_mutation_locked(self) -> None:
+        marker = self.cutover()
+        if marker is None:
+            return
+        if marker.get("active") is not True:
+            raise ValueError("Event log cutover incomplete.")
+        actions = _collect_legacy_actions(self._store.connection)
+        if not actions:
+            return
+        for table in (*_LEGACY_QUEUE_TABLES, *_AUXILIARY_QUEUE_TABLES):
+            self._store.connection.execute(f"DELETE FROM {table}")
+        self._store._set_meta(
+            "deliveryProof", {domain: [] for domain in DELIVERY_QUEUE_DOMAINS}
+        )
+        self._store._set_meta("commandPhysicalTimes", {})
+        self._record_actions_locked(actions, int(time.time() * 1000))
+
+    def task_completions(self) -> list[dict[str, Any]]:
+        if not self.is_active():
+            return []
+        projection = self._log_store().reduce(int(time.time() * 1000))
+        return list(projection.get("taskCompletions") or [])
 
     def _install_projection_locked(self, projection: dict[str, Any]) -> None:
         existing_snapshot = self._store.get_meta("snapshot", {})

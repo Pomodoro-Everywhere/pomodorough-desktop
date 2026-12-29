@@ -321,3 +321,126 @@ def test_cloud_service_emits_sync_v2_required_on_409(tmp_path: Path) -> None:
         ("POST", "https://example.test/api/v1/sync"),
         ("POST", "https://example.test/api/v2/sync"),
     ]
+
+
+def test_active_v2_routes_all_store_mutations_to_event_log_and_blocks_in_progress(
+    tmp_path: Path,
+) -> None:
+    _qt_app()
+    store = Store(tmp_path / "mutations.sqlite3")
+    try:
+        # Begin cutover (active == False) -> all local mutations fail closed.
+        store.begin_event_log_adoption(0)
+        task_a = task_from_title("Draft v2")
+        with pytest.raises(ValueError, match="cutover incomplete"):
+            store.queue_task_operation("upsert", task_a)
+        with pytest.raises(ValueError, match="cutover incomplete"):
+            store.queue_duration_operation("focus", 30 * 60_000)
+        with pytest.raises(ValueError, match="cutover incomplete"):
+            store.set_auto_start_breaks(True)
+        with pytest.raises(ValueError, match="cutover incomplete"):
+            store.set_selected_task_id(None)
+        with pytest.raises(ValueError, match="cutover incomplete"):
+            store.queue_command("start", None, "focus", {"focus": 1_500_000, "short_break": 300_000, "long_break": 900_000})
+
+        # Complete cutover -> Sync v2 is now active.
+        req = store.v2_sync_payload()
+        store.apply_v2_sync(
+            {
+                "logEpoch": 1,
+                "baseSeq": 0,
+                "headSeq": 0,
+                "serverTimeMs": 1_750_000_000_000,
+                "hasMore": False,
+                "reset": False,
+                "acks": [],
+                "events": [],
+            },
+            req,
+        )
+        assert store.is_event_log_active() is True
+
+        # Issue normal Store mutations across tasks, prefs, timer, and day plan.
+        task_b = task_from_title("Ship v2")
+        store.queue_task_operation("upsert", task_a, now_ms=1_750_000_001_000)
+        store.queue_task_rename(task_a, task_b, now_ms=1_750_000_002_000)
+        store.queue_duration_operation("focus", 30 * 60_000, now_ms=1_750_000_003_000)
+        store.set_auto_start_breaks(True, now_ms=1_750_000_004_000)
+        store.set_selected_task_id(task_b["id"], now_ms=1_750_000_005_000)
+        durations = store.load()["settings"]["durationsMs"]
+        store.queue_command("start", None, "focus", durations, task_b["id"], now_ms=1_750_000_006_000)
+        running = store.load()["snapshot"]["canonicalTimer"]
+        assert running is not None and running["status"] == "running"
+        store.queue_command("pause", running, "focus", durations, task_b["id"], now_ms=1_750_000_010_000)
+        paused = store.load()["snapshot"]["canonicalTimer"]
+        assert paused is not None and paused["status"] == "paused"
+        store.queue_command("resume", paused, "focus", durations, task_b["id"], now_ms=1_750_000_015_000)
+        resumed = store.load()["snapshot"]["canonicalTimer"]
+        store.queue_command("finish", resumed, "focus", durations, task_b["id"], now_ms=1_750_000_020_000)
+        completed = store.load()["snapshot"]["canonicalTimer"]
+        assert completed is not None and completed["status"] == "completed"
+        store.queue_command("clear", completed, "focus", durations, task_b["id"], now_ms=1_750_000_021_000)
+        assert store.load()["snapshot"]["canonicalTimer"] is None
+        store.apply_day_plan_action(
+            {"type": "plan", "taskId": task_b["id"], "position": "last", "anchorTaskId": None},
+            today="2026-12-29",
+            now_ms=1_750_000_022_000,
+        )
+
+        # Legacy queues must remain completely empty; all mutations live in event_log_pending.
+        for table in (
+            "pending_commands",
+            "pending_task_operations",
+            "pending_duration_operations",
+            "pending_auto_start_operations",
+            "pending_selected_task_operations",
+            "pending_task_plan_edits",
+        ):
+            assert store.connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
+
+        assert store.has_sendable_sync_operations() is True
+        push_req = store.v2_sync_payload()
+        action_types = [ev["action"]["type"] for ev in push_req["push"]]
+        for expected in (
+            "task.upsert",
+            "task.rename",
+            "pref.duration",
+            "pref.autoStart",
+            "pref.selectedTask",
+            "timer.start",
+            "timer.pause",
+            "timer.resume",
+            "timer.finish",
+            "timer.clear",
+            "task.plan",
+        ):
+            assert expected in action_types, f"missing {expected} in {action_types}"
+
+        # A pull response from the server before our push is acked must preserve all pending edits!
+        store.apply_v2_sync(
+            {
+                "logEpoch": 1,
+                "baseSeq": 0,
+                "headSeq": len(push_req["push"]),
+                "serverTimeMs": 1_750_000_030_000,
+                "hasMore": False,
+                "reset": False,
+                "acks": [
+                    {"id": ev["id"], "status": "accepted", "seq": idx + 1}
+                    for idx, ev in enumerate(push_req["push"])
+                ],
+                "events": [
+                    {**ev, "seq": idx + 1} for idx, ev in enumerate(push_req["push"])
+                ],
+            },
+            push_req,
+        )
+        assert store.has_sendable_sync_operations() is False
+        final_state = store.load()
+        assert [task["title"] for task in final_state["snapshot"]["tasks"]] == ["Ship v2"]
+        assert final_state["snapshot"]["autoStartBreaks"] is True
+        assert final_state["settings"]["durationsMs"]["focus"] == 30 * 60_000
+        assert len(final_state["snapshot"]["history"]) == 1
+        assert len(store.stored_task_plans()) == 1
+    finally:
+        store.close()

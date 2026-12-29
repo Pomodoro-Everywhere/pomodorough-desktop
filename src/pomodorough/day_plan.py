@@ -124,6 +124,7 @@ class DayPlanStorage:
         now_ms: int | None = None,
         change_id: str | None = None,
         before_plan: Callable[[], None] | None = None,
+        after_plan: Callable[[], None] | None = None,
     ) -> DayPlanResult:
         stamp = int(time.time() * 1000) if now_ms is None else now_ms
         day = today or local_today_iso(stamp)
@@ -138,6 +139,8 @@ class DayPlanStorage:
                 now_ms=stamp,
                 change_id=change_id or str(uuid4()),
             )
+            if after_plan is not None:
+                after_plan()
         return result
 
     def _run_plan_action_locked(
@@ -173,6 +176,7 @@ class DayPlanStorage:
         done_ids: set[str] | frozenset[str],
         today: str | None = None,
         now_ms: int | None = None,
+        after_plan: Callable[[], None] | None = None,
     ) -> DayPlanResult | None:
         if self._read_meta("taskPlansAdopted", False):
             return None
@@ -198,6 +202,8 @@ class DayPlanStorage:
                 change_id=str(uuid4()),
             )
             self._write_meta("taskPlansAdopted", True)
+            if after_plan is not None:
+                after_plan()
         return result
 
     def prepare_batch(

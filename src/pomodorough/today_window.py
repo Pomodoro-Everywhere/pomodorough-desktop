@@ -164,12 +164,23 @@ class TodayWindowMixin:
         self._render()
         self._sync()
 
+    def _toggle_task_completion(self: Any, task_id: str) -> None:
+        cutover_fn = getattr(self.store, "event_log_cutover", None)
+        if callable(cutover_fn) and isinstance(cutover_fn(), dict):
+            done = task_id.lower() not in self.completions.done
+            self.store.record_event_log_actions(
+                [{"type": "task.complete", "taskId": task_id, "done": done}]
+            )
+            self.completions.record_v2_toggle(task_id, done)
+            return
+        self.completions.toggle(task_id)
+
     def _today_start_task(self: Any, task_id: str) -> None:
         if self._history_resolution_active:
             return
         self._flush_today_pending_delete()
         if task_id.lower() in self.completions.done:
-            self.completions.toggle(task_id)
+            self._toggle_task_completion(task_id)
         state = self._render_timer_state()
         if state.active:
             self._apply_plan_action(
@@ -190,8 +201,8 @@ class TodayWindowMixin:
         if self._history_resolution_active:
             return
         try:
-            self.completions.toggle(task_id)
-        except OSError as error:
+            self._toggle_task_completion(task_id)
+        except (OSError, ValueError) as error:
             self._show_failure(EmitFailure(error))
             return
         self._render()
