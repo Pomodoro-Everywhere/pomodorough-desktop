@@ -442,3 +442,49 @@ def test_active_v2_routes_all_store_mutations_to_event_log_and_blocks_in_progres
         assert len(store.stored_task_plans()) == 1
     finally:
         store.close()
+
+
+def test_active_v2_gui_finish_triggers_delayed_auto_start_break(tmp_path: Path) -> None:
+    _qt_app()
+    store = Store(tmp_path / "auto_break.sqlite3")
+    try:
+        store.begin_event_log_adoption(0)
+        req = store.v2_sync_payload()
+        store.apply_v2_sync(
+            {
+                "logEpoch": 1,
+                "baseSeq": 0,
+                "headSeq": 0,
+                "serverTimeMs": 1_750_000_000_000,
+                "hasMore": False,
+                "reset": False,
+                "acks": [],
+                "events": [],
+            },
+            req,
+        )
+        store.set_auto_start_breaks(True, now_ms=1_750_000_001_000)
+        durations = store.load()["settings"]["durationsMs"]
+        store.queue_command("start", None, "focus", durations, None, now_ms=1_750_000_002_000)
+        running = store.load()["snapshot"]["canonicalTimer"]
+        assert running is not None and running["status"] == "running"
+
+        # GUI finish path leaves auto-break trigger in pending_auto_breaks.
+        store.queue_command("finish", running, "focus", durations, None, now_ms=1_750_000_010_000)
+        assert store.has_pending_auto_break() is True
+
+        # Delayed maybe_auto_start_break runs process_auto_break and records timer.start in v2.
+        started = store.process_auto_break(require_canonical=False, now_ms=1_750_000_012_000)
+        assert len(started) == 1
+        assert store.has_pending_auto_break() is False
+        current = store.load()["snapshot"]["canonicalTimer"]
+        assert current is not None
+        assert current["phase"] == "short_break"
+        assert current["status"] == "running"
+        assert store.connection.execute("SELECT COUNT(*) FROM pending_commands").fetchone()[0] == 0
+        actions = [ev["action"] for ev in store.v2_sync_payload()["push"]]
+        assert actions[-2]["type"] == "timer.finish"
+        assert actions[-1]["type"] == "timer.start"
+        assert actions[-1]["phase"] == "short_break"
+    finally:
+        store.close()

@@ -3961,6 +3961,7 @@ class Store:
                     int(self.get_meta("selectedPhaseVersion", 0)),
                 ),
             )
+        self._event_log_runtime.capture_local_mutation_locked()
         return command
 
     def reset_account_data(self) -> None:

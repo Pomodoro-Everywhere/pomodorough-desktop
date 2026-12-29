@@ -28,7 +28,6 @@ _LEGACY_QUEUE_TABLES = (
 )
 
 _AUXILIARY_QUEUE_TABLES = (
-    "pending_auto_breaks",
     "pending_auto_break_starts",
     "pending_phase_advances",
 )
@@ -88,19 +87,22 @@ def _task_row_to_action(op: dict[str, Any]) -> dict[str, Any]:
     raise ValueError(f"Unsupported task operation for event log: {op_type}")
 
 
-def _collect_legacy_actions(connection: sqlite3.Connection) -> list[dict[str, Any]]:
-    actions: list[dict[str, Any]] = []
+def _collect_legacy_actions(
+    connection: sqlite3.Connection,
+) -> list[tuple[str | None, dict[str, Any]]]:
+    actions: list[tuple[str | None, dict[str, Any]]] = []
     for row in connection.execute("SELECT payload FROM pending_task_operations ORDER BY rowid"):
-        actions.append(_task_row_to_action(json.loads(row[0])))
+        op = json.loads(row[0])
+        actions.append((op.get("id"), _task_row_to_action(op)))
     for row in connection.execute("SELECT payload FROM pending_duration_operations ORDER BY rowid"):
         op = json.loads(row[0])
-        actions.append({"type": "pref.duration", "phase": op["phase"], "durationMs": int(op["durationMs"])})
+        actions.append((op.get("id"), {"type": "pref.duration", "phase": op["phase"], "durationMs": int(op["durationMs"])}))
     for row in connection.execute("SELECT payload FROM pending_auto_start_operations ORDER BY rowid"):
         op = json.loads(row[0])
-        actions.append({"type": "pref.autoStart", "enabled": op["enabled"] is True})
+        actions.append((op.get("id"), {"type": "pref.autoStart", "enabled": op["enabled"] is True}))
     for row in connection.execute("SELECT payload FROM pending_selected_task_operations ORDER BY rowid"):
         op = json.loads(row[0])
-        actions.append({"type": "pref.selectedTask", "taskId": op.get("taskId")})
+        actions.append((op.get("id"), {"type": "pref.selectedTask", "taskId": op.get("taskId")}))
     cmd_rows = [
         (json.loads(row[0]), row[1])
         for row in connection.execute(
@@ -113,16 +115,16 @@ def _collect_legacy_actions(connection: sqlite3.Connection) -> list[dict[str, An
         if cmd.get("type") == "finish" and cmd.get("id") and cmd.get("timerId")
     }
     for cmd, depends_on in cmd_rows:
-        actions.append(_command_row_to_action(cmd, depends_on, finish_by_id))
+        actions.append((cmd.get("id"), _command_row_to_action(cmd, depends_on, finish_by_id)))
     for row in connection.execute("SELECT payload FROM pending_task_plan_edits ORDER BY rowid"):
         plan = json.loads(row[0])
-        actions.append({
+        actions.append((plan.get("editId"), {
             "type": "task.plan",
             "taskId": plan["taskId"],
             "day": plan.get("day"),
             "rank": int(plan["rank"]),
             "estimate": plan.get("estimate"),
-        })
+        }))
     return actions
 
 
@@ -346,15 +348,18 @@ class EventLogRuntime:
             raise ValueError("No event log actions provided.")
         wall_ms = int(now_ms if now_ms is not None else time.time() * 1000)
         with self._store._immediate_transaction():
-            return self._record_actions_locked(actions, wall_ms)
+            return self._record_actions_locked([(None, action) for action in actions], wall_ms)
 
     def _record_actions_locked(
         self,
-        actions: list[dict[str, Any]],
+        actions: list[tuple[str | None, dict[str, Any]]],
         wall_ms: int,
     ) -> dict[str, Any]:
         log_store = self._log_store()
-        recorded = [log_store.record_local_action(action, wall_ms) for action in actions]
+        recorded = [
+            log_store.record_local_action(action, wall_ms, event_id=event_id)
+            for event_id, action in actions
+        ]
         projection = log_store.reduce(recorded[-1]["atMs"])
         outcomes = projection.get("outcomes") or {}
         for event in recorded:
