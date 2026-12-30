@@ -375,6 +375,51 @@ def test_skip_button_goes_where_its_label_says_after_natural_expiry(
     assert _phase(peer) == "short_break"
 
 
+def test_skip_button_follows_the_window_clock_after_the_system_clock_moves_back(
+    stores, window
+) -> None:
+    skipping, peer = stores
+    room_id = _join_with_running_focus(stores)
+    started_ms = time.monotonic_ns() // 1_000_000
+    with patch("time.monotonic_ns", return_value=started_ms * 1_000_000) as monotonic:
+        window._load_state()
+        window._render()
+        monotonic.return_value = (started_ms + FOCUS_MS) * 1_000_000
+        _advance_to(START_MS - 60 * 60_000)
+        window._load_state()
+        window._render()
+        assert window.timer["status"] == "completed"
+
+        with patch.object(window, "_show_failure") as failure:
+            window.today_screen.skip_requested.emit()
+        failure.assert_not_called()
+        _exchange(skipping, peer, room_id)
+
+    assert window._selected_phase() == _phase(skipping) == "short_break"
+    assert _timer(peer)["status"] == "completed"
+
+
+def test_terminal_skip_follows_its_clock_after_the_system_clock_moves_back(
+    stores,
+) -> None:
+    skipping, peer = stores
+    room_id = _join_with_running_focus(stores)
+    started_ms = time.monotonic_ns() // 1_000_000
+    with patch("time.monotonic_ns", return_value=started_ms * 1_000_000) as monotonic:
+        controller = LocalTimer(skipping)
+        controller.reload()
+        monotonic.return_value = (started_ms + FOCUS_MS) * 1_000_000
+        _advance_to(START_MS - 60 * 60_000)
+        controller.reload()
+        assert controller.timer["status"] == "completed"
+
+        controller._skip_typed_phase(None)
+        _exchange(skipping, peer, room_id)
+
+    assert controller.selected_phase == _phase(skipping) == "short_break"
+    assert _timer(peer)["status"] == "completed"
+
+
 def test_terminal_skip_into_the_break_leaves_the_peer_on_its_break(stores) -> None:
     skipping, peer = stores
     room_id = _join_with_running_focus(stores)

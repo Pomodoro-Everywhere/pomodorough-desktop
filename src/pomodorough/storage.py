@@ -2204,12 +2204,15 @@ class Store:
         shown_phase: str,
         shown_timer_id: str | None,
         now_ms: int | None = None,
+        *,
+        shown_at_ms: int = 0,
     ) -> bool:
         """Move on from ``shown_phase``, and clear the ended timer on the board.
 
         The caller names the phase its Skip label was drawn for. A finish saved
         since then has already moved the stored phase, and a skip from there
-        would go the opposite way.
+        would go the opposite way. ``shown_at_ms`` is the time of that view. The
+        system clock can move back behind it, and the timer would run again.
 
         A timer that ran out may still lack its finish. The skip saves it in the
         same transaction, so it can only finish the timer the caller showed.
@@ -2219,7 +2222,7 @@ class Store:
         skip would undo the first.
         """
         use_server_clock = now_ms is None
-        now_ms = now_ms if now_ms is not None else int(time.time() * 1000)
+        now_ms = max(shown_at_ms, int(time.time() * 1000) if use_server_clock else now_ms)
         with self._immediate_transaction():
             self._ensure_no_pending_resolution()
             state, projection, timer = self._board_locked(now_ms)

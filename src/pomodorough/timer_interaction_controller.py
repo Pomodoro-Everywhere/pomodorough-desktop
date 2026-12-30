@@ -545,7 +545,10 @@ class TimerInteractionController:
         if self._ports.mutation_blocked():
             return done(Render())
         try:
-            self._context().store.skip_phase(shown_phase, shown_timer_id)
+            context = self._context()
+            context.store.skip_phase(
+                shown_phase, shown_timer_id, shown_at_ms=context.projection_now_ms
+            )
         except (OSError, sqlite3.Error, SharedCoreError) as error:
             # D42: same OSError/sqlite3 vs ValueError split as D41.
             capture_exception(error)
