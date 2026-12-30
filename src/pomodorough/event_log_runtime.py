@@ -606,6 +606,13 @@ class EventLogRuntime:
         projection = self._log_store().reduce(self._trusted_now_ms())
         return list(projection.get("taskCompletions") or [])
 
+    def install_current_projection(self) -> None:
+        if not self.is_active():
+            return
+        with self._store._immediate_transaction():
+            projection = self._log_store().reduce(self._trusted_now_ms())
+            self._install_projection_locked(projection)
+
     def _install_projection_locked(self, projection: dict[str, Any]) -> None:
         existing_snapshot = self._store.get_meta("snapshot", {})
         user = existing_snapshot.get("user") if isinstance(existing_snapshot, dict) else None
