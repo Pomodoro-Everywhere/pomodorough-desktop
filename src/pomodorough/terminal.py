@@ -105,8 +105,9 @@ class LocalTimer:
             self.known_tasks[task["id"]] = task
         self.timer = projection.canonical_timer
         # A skip clears the ended timer even after history hides it here.
+        pending = state.get("projectionPending", state["pending"])
         self.board_timer_id = (
-            presented_timer(projection, snapshot, state["projectionPending"]) or {}
+            presented_timer(projection, snapshot, pending) or {}
         ).get("id")
         self.history = self.store.projected_history(projection, state)
 
