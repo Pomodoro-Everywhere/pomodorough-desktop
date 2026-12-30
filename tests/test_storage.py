@@ -19,6 +19,7 @@ from unittest.mock import patch
 import pomodorough.storage as storage
 from pomodorough import storage_model
 from pomodorough.core import (
+    elapsed_ms,
     project_auto_start_breaks,
     rebuild_optimistic,
     rebuild_tasks,
@@ -3710,6 +3711,43 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(
             [item["deviceSequence"] for item in commands],
             [MAX_SAFE_INTEGER - 1, MAX_SAFE_INTEGER],
+        )
+
+    def test_break_after_a_late_finish_and_an_edit_still_runs_after_reopening(self) -> None:
+        physical_ms = 1_800_000_000_000
+
+        def at(elapsed_ms: int):
+            return patch.multiple(
+                "pomodorough.storage.time",
+                time=lambda: (physical_ms + elapsed_ms) / 1_000,
+                monotonic_ns=lambda: (10_000 + elapsed_ms) * 1_000_000,
+            )
+
+        noticed_ms = 3_600_000
+        with at(0):
+            self.store.set_auto_start_breaks(True)
+            durations = {**self.store.load()["settings"]["durationsMs"], "focus": 60_000}
+            self.store.queue_command("start", None, "focus", durations)
+            running = self.store.projected_state(now_ms=physical_ms).canonical_timer
+            self.store.effective_timer_now_ms(running, physical_ms=physical_ms)
+        with at(noticed_ms):
+            self.store.set_meta("hlc", {"wallMs": physical_ms + noticed_ms, "counter": 0})
+            self.store.queue_command(
+                "finish", running, "focus", durations, generate_auto_break=True, automatic=True
+            )
+        generated = self.store.load()["pending"][-1]
+        self.assertEqual(generated["type"], "start")
+        with at(noticed_ms + 1_000):
+            reopened = Store(self.store.path)
+            self.addCleanup(reopened.close)
+            now_ms = physical_ms + noticed_ms + 1_000
+            timer = reopened.projected_state(now_ms=now_ms).canonical_timer
+            self.assertEqual(
+                (timer["phase"], timer["status"], elapsed_ms(timer, now_ms)),
+                ("short_break", "running", 1_000),
+            )
+        self.assertEqual(
+            parse_timestamp_ms(timer["startedAt"]), parse_timestamp_ms(generated["occurredAt"])
         )
 
     def test_provisional_auto_break_overflow_preserves_trigger_and_settings(self) -> None:

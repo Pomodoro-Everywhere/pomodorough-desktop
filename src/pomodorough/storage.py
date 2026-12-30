@@ -7,7 +7,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -2400,6 +2400,8 @@ class Store:
         )
         if context is None:
             return None
+        if use_server_clock:
+            context = self._timed_after_later_edit(context)
         command = self._queue_prepared_timer_command(
             command_type,
             context,
@@ -2450,6 +2452,23 @@ class Store:
         )
 
 
+    def _timed_after_later_edit(self, context: _CommandQueueContext) -> _CommandQueueContext:
+        """Time the command now if a later edit puts the planned finish outside the HLC window.
+
+        The break that follows then starts at the same instant here and on other devices.
+        """
+        if context.use_monotonic:
+            return context
+        planned_ms = self._trusted_now_ms(context.effective_now_ms, use_monotonic=False)
+        wall_ms, _ = self._logical_clock(
+            self.get_meta("hlc", {"wallMs": 0, "counter": 0}), allow_legacy_zero=True
+        )
+        if wall_ms - planned_ms <= MAX_CLOCK_SKEW_MS:
+            return context
+        return replace(
+            context, effective_now_ms=int(time.time() * 1000), use_monotonic=True
+        )
+
     def _queue_prepared_timer_command(
         self, command_type: str, context: _CommandQueueContext,
         selected_phase: str, durations_ms: dict[str, int], now_ms: int,
@@ -2457,23 +2476,12 @@ class Store:
         planned_duration_ms: int | None = None,
     ) -> dict[str, Any]:
         count = 2 if context.generates_break else 1
-        generation_ms = context.effective_now_ms
-        use_monotonic = context.use_monotonic
-        if use_server_clock and not use_monotonic:
-            # A later edit can put the planned finish outside the valid HLC window.
-            planned_ms = self._trusted_now_ms(generation_ms, use_monotonic=False)
-            wall_ms, _ = self._logical_clock(
-                self.get_meta("hlc", {"wallMs": 0, "counter": 0}), allow_legacy_zero=True
-            )
-            if wall_ms - planned_ms > MAX_CLOCK_SKEW_MS:
-                generation_ms = int(time.time() * 1000)
-                use_monotonic = True
         trusted_ms, sequences, clocks = self._reserve_generation(
-            generation_ms,
+            context.effective_now_ms,
             sequence_count=count,
             clock_count=count,
             use_server_clock=use_server_clock,
-            use_monotonic=use_monotonic,
+            use_monotonic=context.use_monotonic,
         )
         command_ids = self._reserve_uuid7_ids(clocks[0][0], count)
         command = self._queue_command(
