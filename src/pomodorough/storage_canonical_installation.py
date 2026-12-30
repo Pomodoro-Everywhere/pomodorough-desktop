@@ -701,7 +701,8 @@ class AtomicCanonicalInstaller:
             self._dependencies.get_meta("settings", {})
         )
         current = settings.get("selectedPhase")
-        if current != source["phase"]:
+        version = int(self._dependencies.get_meta("selectedPhaseVersion", 0))
+        if current != source["phase"] and not self._phase_was_automatic(version):
             return
         derived = self._remote_finish_selected_phase(
             canonical, source, day_start, day_end
@@ -713,10 +714,18 @@ class AtomicCanonicalInstaller:
         settings["selectedPhase"] = derived
         self._dependencies._set_meta("settings", settings)
         self._dependencies._set_meta("automaticPhaseAdvance", {
-            "timer_id": source["timerId"], "source_phase": current,
+            "timer_id": source["timerId"], "source_phase": source["phase"],
             "advanced_phase": derived,
-            "selected_phase_version": int(self._dependencies.get_meta("selectedPhaseVersion", 0)),
+            "selected_phase_version": version,
         })
+
+    def _phase_was_automatic(self, version: int) -> bool:
+        """True while nobody has picked a phase since the last automatic one."""
+        advance = self._dependencies.get_meta("automaticPhaseAdvance", None)
+        return (
+            isinstance(advance, dict)
+            and advance.get("selected_phase_version") == version
+        )
 
     def apply_resolution(
         self,

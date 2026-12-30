@@ -254,7 +254,11 @@ class CanonicalAcknowledgementStorage:
             return
         timer = canonical["canonicalTimer"]
         if timer and timer["id"] != advance["timer_id"]:
-            self._dependencies._set_meta("automaticPhaseAdvance", None)
+            # A newer timer ends the undo. The phase is still an automatic
+            # choice, so the next remote finish may move it.
+            self._dependencies._set_meta(
+                "automaticPhaseAdvance", {**advance, "timer_id": None}
+            )
 
     def _restore_selected_phase(self, row: sqlite3.Row | dict[str, Any]) -> None:
         settings = self._dependencies._normalize_settings(self._dependencies.get_meta("settings", {}))

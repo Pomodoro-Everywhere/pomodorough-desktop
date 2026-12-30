@@ -2362,9 +2362,10 @@ class Store:
         durations_ms: dict[str, int], selected_task_id: str | None = None,
         now_ms: int | None = None, generate_auto_break: bool = False,
         automatic: bool = False, *, open_ended: bool = False,
-        planned_duration_ms: int | None = None,
+        planned_duration_ms: int | None = None, use_server_clock: bool | None = None,
     ) -> dict[str, Any] | None:
-        use_server_clock = now_ms is None
+        if use_server_clock is None:
+            use_server_clock = now_ms is None
         physical_ms = now_ms if now_ms is not None else int(time.time() * 1000)
         with self._immediate_transaction():
             return self._queue_command_transaction(

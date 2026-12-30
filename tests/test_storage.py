@@ -741,6 +741,45 @@ class StorageTests(unittest.TestCase):
         ]
         self.assertEqual(len(finish_commands), 1)
 
+    def test_automatic_finish_uses_server_clock_offset(self) -> None:
+        base_ms = 1_700_000_000_000
+        durations = self.store.load()["settings"]["durationsMs"]
+        start = self.store.queue_command(
+            "start", None, "short_break", durations, now_ms=base_ms
+        )
+        timer, _history = rebuild_optimistic(None, [], [start])
+        self.store.set_meta(
+            "serverClockSample",
+            {
+                "offsetMs": 14_000,
+                "uncertaintyMs": 20,
+                "acquiredPhysicalMs": base_ms,
+                "acquiredMonotonicMs": 1_000,
+                "acquiredTrustedMs": base_ms + 14_000,
+            },
+        )
+        self.store._trusted_time_anchor = None
+        elapsed_ms = durations["short_break"]
+
+        with patch(
+            "pomodorough.storage.time.monotonic_ns",
+            return_value=(1_000 + elapsed_ms) * 1_000_000,
+        ):
+            finish = self.store.queue_command(
+                "finish",
+                timer,
+                "short_break",
+                durations,
+                now_ms=base_ms + elapsed_ms,
+                automatic=True,
+                use_server_clock=True,
+            )
+
+        self.assertIsNotNone(finish)
+        self.assertEqual(
+            finish["occurredAt"], utc_timestamp(base_ms + elapsed_ms + 14_000)
+        )
+
     def test_canonical_shipping_fixture_uses_production_sync_decoder(self) -> None:
         fixture_path = Path(__file__).parent / "fixtures/protocol-fixtures-v1.json"
         fixture = json.loads(fixture_path.read_text(encoding="utf-8"))

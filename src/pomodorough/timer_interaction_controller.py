@@ -440,6 +440,8 @@ class TimerInteractionController:
             context.settings.get("selectedTaskId"),
             now_ms=context.projection_now_ms if automatic else None,
             automatic=automatic,
+            # A start is stamped with server time, so its finish must be too.
+            use_server_clock=True,
             open_ended=command_type == "start" and self._ports.flow_enabled(),
         )
         return not automatic or command is not None

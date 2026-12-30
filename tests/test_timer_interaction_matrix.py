@@ -129,6 +129,15 @@ class TimerInteractionBranchMatrixTests(unittest.TestCase):
 
         self.assertEqual(harness.issued, [("finish", True)])
 
+    def test_automatic_finish_is_stamped_with_the_server_clock(self) -> None:
+        harness = TimerHarness("completed")
+
+        harness.controller.queue_timer_command("finish", True)
+
+        queued = harness.store.queue_command.call_args.kwargs
+        self.assertEqual(queued["now_ms"], 123_000)
+        self.assertIs(queued["use_server_clock"], True)
+
     def test_primary_action_routes_each_status_and_terminal_boundaries(self) -> None:
         harness = TimerHarness()
         for status, expected in (("running", "pause"), ("paused", "resume"), ("idle", "start")):
