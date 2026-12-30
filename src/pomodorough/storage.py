@@ -2850,18 +2850,17 @@ class Store:
         if phase_changed:
             settings["selectedPhase"] = advanced_phase
             self._set_meta("settings", settings)
-        if self.replication_mode != "iroh":
-            self._set_meta(
-                "automaticPhaseAdvance",
-                {
-                    "timer_id": command["timerId"],
-                    "source_phase": command["phase"],
-                    "advanced_phase": advanced_phase,
-                    "selected_phase_version": int(self.get_meta("selectedPhaseVersion", 0)),
-                }
-                if phase_changed
-                else None,
-            )
+        self._set_meta(
+            "automaticPhaseAdvance",
+            {
+                "timer_id": command["timerId"],
+                "source_phase": command["phase"],
+                "advanced_phase": advanced_phase,
+                "selected_phase_version": int(self.get_meta("selectedPhaseVersion", 0)),
+            }
+            if phase_changed
+            else None,
+        )
         if phase_changed:
             self.connection.execute(
                 "INSERT INTO pending_phase_advances("

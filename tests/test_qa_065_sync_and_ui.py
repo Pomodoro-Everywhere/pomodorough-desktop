@@ -234,18 +234,45 @@ class S3PeerGossipAndConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(peers["ep-existing"]["capabilities"], ["retarget-v1"])
         self.assertIsNone(peers["ep-new"]["lastSeenAtMs"])
 
-        ticket_map["ticket-existing-v2"] = "ep-existing"
+        # Directly-contacted peer keeps its fresher hello ticket; never-contacted peer updates.
+        ticket_map["ticket-existing-stale"] = "ep-existing"
+        ticket_map["ticket-new-v2"] = "ep-new"
         with patch.object(
             IrohService, "_ticket_endpoint_id", side_effect=lambda t: ticket_map.get(t)
         ):
             updated = self.service._merge_gossip_peers(
-                [{"endpointId": "ep-existing", "endpointTicket": "ticket-existing-v2", "deviceId": "device-existing-1"}]
+                [
+                    {"endpointId": "ep-existing", "endpointTicket": "ticket-existing-stale", "deviceId": "device-existing-1"},
+                    {"endpointId": "ep-new", "endpointTicket": "ticket-new-v2", "deviceId": "device-new-00001"},
+                ]
             )
         self.assertTrue(updated)
         refreshed = {p["endpointId"]: p for p in self.store.iroh_peers(self.room_id)}
-        self.assertEqual(refreshed["ep-existing"]["endpointTicket"], "ticket-existing-v2")
+        self.assertEqual(refreshed["ep-existing"]["endpointTicket"], "ticket-existing-v1")
         self.assertEqual(refreshed["ep-existing"]["lastSeenAtMs"], 55_000)
         self.assertEqual(refreshed["ep-existing"]["capabilities"], ["retarget-v1"])
+        self.assertEqual(refreshed["ep-new"]["endpointTicket"], "ticket-new-v2")
+
+        # At MAX_PEERS capacity, an unknown entry is skipped (continue) so later saved peers update.
+        for i in range(MAX_PEERS - len(refreshed)):
+            self.store.upsert_iroh_peer(
+                self.room_id, f"ep-fill-{i}", f"ticket-fill-{i}", f"device-fill-{i:04d}", None, None
+            )
+        ticket_map["ticket-extra-unknown"] = "ep-unknown-over-cap"
+        ticket_map["ticket-new-v3"] = "ep-new"
+        with patch.object(
+            IrohService, "_ticket_endpoint_id", side_effect=lambda t: ticket_map.get(t)
+        ):
+            updated_at_cap = self.service._merge_gossip_peers(
+                [
+                    {"endpointId": "ep-unknown-over-cap", "endpointTicket": "ticket-extra-unknown", "deviceId": "device-unk-00001"},
+                    {"endpointId": "ep-new", "endpointTicket": "ticket-new-v3", "deviceId": "device-new-00001"},
+                ]
+            )
+        self.assertTrue(updated_at_cap)
+        after_cap = {p["endpointId"]: p for p in self.store.iroh_peers(self.room_id)}
+        self.assertNotIn("ep-unknown-over-cap", after_cap)
+        self.assertEqual(after_cap["ep-new"]["endpointTicket"], "ticket-new-v3")
 
     async def test_s3_sync_known_peers_runs_concurrently(self) -> None:
         self.store.upsert_iroh_peer(self.room_id, "ep-slow", "t-slow", "device-slow-0001", None, 2000)
@@ -366,6 +393,43 @@ class S4RemoteIrohPhaseAdvanceTests(unittest.TestCase):
         self.assertEqual(self.windows.load()["settings"]["selectedPhase"], "long_break")
 
         # Batched sync delivers long_break completion + 5th focus completion together.
+        self._finish_phase_on_linux("long_break", base + 30_000)
+        self._finish_phase_on_linux("focus", base + 35_000)
+        _sync_records_between(self.linux, self.windows, self.room_id)
+        self.assertEqual(self.windows.load()["settings"]["selectedPhase"], "short_break")
+
+    def test_s4_out_of_order_focus_delivery_upgrades_short_break_to_long_break(self) -> None:
+        base = self.base_ms
+        # First peer delivers only the 4th (newest) focus session -> short_break.
+        self._finish_phase_on_linux("focus", base + 25_000)
+        _sync_records_between(self.linux, self.windows, self.room_id)
+        self.assertEqual(self.windows.load()["settings"]["selectedPhase"], "short_break")
+
+        # Second peer delivers earlier 3 focus sessions from the same day -> upgrades to long_break.
+        for idx, offset in enumerate((5_000, 10_000, 15_000), start=1):
+            self._finish_phase_on_linux("focus", base + offset + idx)
+        _sync_records_between(self.linux, self.windows, self.room_id)
+        self.assertEqual(self.windows.load()["settings"]["selectedPhase"], "long_break")
+
+    def test_s4_local_fourth_focus_in_iroh_allows_batched_remote_advance(self) -> None:
+        base = self.base_ms
+        durations = self.windows.load()["settings"]["durationsMs"]
+        for cycle in range(1, 4):
+            self._finish_phase_on_linux("focus", base + cycle * 5_000)
+            self._finish_phase_on_linux("short_break", base + cycle * 5_000 + 2_000)
+        _sync_records_between(self.linux, self.windows, self.room_id)
+        # Complete 4th focus locally on Windows -> sets long_break + automaticPhaseAdvance.
+        with patch("time.time", return_value=(base + 25_000) / 1000):
+            self.windows.queue_command("start", None, "focus", durations, now_ms=base + 25_000)
+            state = self.windows.load(projection=True)
+            timer = self.windows.projected_state(
+                now_ms=base + 26_000, state=state
+            ).canonical_timer
+            self.windows.queue_command("finish", timer, "focus", durations, now_ms=base + 26_000)
+        self.assertEqual(self.windows.load()["settings"]["selectedPhase"], "long_break")
+        _sync_records_between(self.windows, self.linux, self.room_id)
+
+        # Remote peer finishes long_break + 5th focus in one batch -> Windows advances to short_break.
         self._finish_phase_on_linux("long_break", base + 30_000)
         self._finish_phase_on_linux("focus", base + 35_000)
         _sync_records_between(self.linux, self.windows, self.room_id)

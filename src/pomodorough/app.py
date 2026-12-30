@@ -4,7 +4,8 @@ import os
 import signal
 import sqlite3
 import sys
-from PySide6.QtCore import QLockFile, QTimer
+from pathlib import Path
+from PySide6.QtCore import QLockFile, QStandardPaths, QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
@@ -40,6 +41,22 @@ def _instance_lock() -> QLockFile:
     return QLockFile(str(data_home / "pomodorough.lock"))
 
 
+def _legacy_instance_lock_busy(primary_lock_path: Path) -> bool:
+    legacy_dir = QStandardPaths.writableLocation(
+        QStandardPaths.StandardLocation.AppLocalDataLocation
+    )
+    if not legacy_dir:
+        return False
+    legacy_path = Path(legacy_dir) / "pomodorough.lock"
+    if legacy_path == primary_lock_path or not legacy_path.exists():
+        return False
+    legacy_lock = QLockFile(str(legacy_path))
+    if legacy_lock.tryLock(0):
+        legacy_lock.unlock()
+        return False
+    return True
+
+
 def _report_second_instance() -> int:
     print(SECOND_INSTANCE_MESSAGE, file=sys.stderr)
     return SECOND_INSTANCE_EXIT_CODE
@@ -63,7 +80,7 @@ def main() -> int:
     app, icon = _application()
 
     instance_lock = _instance_lock()
-    if not instance_lock.tryLock(0):
+    if _legacy_instance_lock_busy(Path(instance_lock.fileName())) or not instance_lock.tryLock(0):
         return _report_second_instance()
 
     try:

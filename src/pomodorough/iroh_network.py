@@ -1288,13 +1288,13 @@ class IrohService(QObject):
                 continue
             saved = existing.get(endpoint_id)
             if saved is not None:
-                if saved["endpointTicket"] == ticket:
+                if saved.get("lastSeenAtMs") is not None or saved["endpointTicket"] == ticket:
                     continue
-                last_seen = saved.get("lastSeenAtMs")
+                last_seen = None
                 capabilities = saved.get("capabilities")
             else:
                 if len(existing) >= MAX_PEERS:
-                    break
+                    continue
                 last_seen = None
                 capabilities = None
             try:

@@ -97,7 +97,9 @@ class GeneratedBreakPlanner:
         if isinstance(timer, dict) and timer.get("status") in ACTIVE_STATUSES:
             return None
         located = _latest_new_completed_source(
-            projection.get("history", ()), previous_history
+            projection.get("history", ()),
+            previous_history,
+            auto_advanced=auto_advanced,
         )
         if located is None:
             return None
@@ -167,6 +169,8 @@ def _completed_source_from_item(
 def _latest_new_completed_source(
     history: Sequence[dict[str, Any]],
     previous_history: Sequence[dict[str, Any]],
+    *,
+    auto_advanced: bool = False,
 ) -> tuple[dict[str, Any], str, str] | None:
     completed = [
         entry
@@ -176,18 +180,26 @@ def _latest_new_completed_source(
     if not completed:
         return None
     completed.sort(key=lambda item: (-item[0], item[1]["timerId"]))
-    newest_ms = completed[0][0]
+    newest_ms, newest_source = completed[0]
+    day_start, day_end = generated_break_day_bounds(newest_ms)
+    previous_sources = {
+        (entry[1]["timerId"], entry[1]["phase"], entry[1]["occurredAt"])
+        for item in previous_history
+        if (entry := _completed_source_from_item(item)) is not None
+    }
     for stamp_ms, source in completed:
         if stamp_ms != newest_ms:
             break
-        if any(
-            (prev := _completed_source_from_item(item, source["occurredAt"])) is not None
-            and prev[1] == source
-            for item in previous_history
-        ):
-            continue
-        day_start, day_end = generated_break_day_bounds(stamp_ms)
-        return source, day_start, day_end
+        if (source["timerId"], source["phase"], source["occurredAt"]) not in previous_sources:
+            return source, day_start, day_end
+    if auto_advanced:
+        has_new_same_day = any(
+            day_start <= source["occurredAt"] < day_end
+            and (source["timerId"], source["phase"], source["occurredAt"]) not in previous_sources
+            for _stamp_ms, source in completed
+        )
+        if has_new_same_day:
+            return newest_source, day_start, day_end
     return None
 
 

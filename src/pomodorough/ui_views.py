@@ -1111,12 +1111,19 @@ class MainWindowViewMixin(
                     summary_text=message,
                 )
             else:
+                journal = getattr(self, "_completion_journal", None)
+                has_completion_warning = bool(
+                    getattr(self, "_completion_error", "")
+                    or (journal is not None and journal.local_only and journal.pending)
+                )
                 last_sync = (
                     self._last_synced_text("sync.last_synced")
                     or self.strings.text("settings.sync_never")
                 )
                 self.settings_screen.set_sync_health(
-                    last_sync_text=last_sync, queue_count=waiting
+                    last_sync_text="" if has_completion_warning else last_sync,
+                    queue_count=0 if has_completion_warning else waiting,
+                    summary_text=message if has_completion_warning else None,
                 )
         self._render_sync_attention()
 
