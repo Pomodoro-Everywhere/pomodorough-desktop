@@ -57,6 +57,7 @@ if os.environ.get("POMODOROUGH_SHARED_CORE_SMOKE") == "1":
     import json
     from importlib.resources import files
 
+    from iroh import Endpoint  # noqa: F401 - load the bundled native library
     from pomodorough.shared_core import SharedCore
 
     version = SharedCore().dispatch("core.version", {})
