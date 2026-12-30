@@ -95,6 +95,7 @@ class NetworkScreen(QFrame):
     ) -> None:
         super().__init__()
         self.strings = strings
+        self._embedded = embedded
         # First-room guidance inputs. They are kept so the guidance can
         # answer a route request at once, before the next render.
         self._rendered_mode = replication_mode
@@ -168,9 +169,12 @@ class NetworkScreen(QFrame):
             self.join_room_button,
             self.copy_invite_button,
         )
+        visible_rows = [
+            row for row, button in enumerate(buttons) if not button.isHidden()
+        ] or [0]
         editor_width = max(
             grid.itemAtPosition(row, 0).minimumSize().width()
-            for row in range(len(buttons))
+            for row in visible_rows
         )
         budget = max(0, width - editor_width - grid.horizontalSpacing())
         for button in buttons:
@@ -213,10 +217,14 @@ class NetworkScreen(QFrame):
         title = QLabel(self.strings.text("network.title"))
         title.setObjectName("sectionTitle")
         title.setWordWrap(True)
+        self._header_title = title
         heading.addWidget(title)
         self.save_status = QLabel()
         self.save_status.setWordWrap(True)
         heading.addWidget(self.save_status)
+        if self._embedded:
+            title.hide()
+            self.save_status.hide()
         header.addLayout(heading)
         header.addStretch()
         self.network_status = QLabel(self.strings.text("network.not_connected"))
@@ -485,7 +493,8 @@ class NetworkScreen(QFrame):
     def set_save_status(self, message: str) -> None:
         if self.save_status.text() != message:
             self.save_status.setText(message)
-            reveal(self.save_status)
+            if not self._embedded:
+                reveal(self.save_status)
 
     def render(
         self,
@@ -578,6 +587,7 @@ class NetworkScreen(QFrame):
         )
         self.iroh_panel.setVisible(show_iroh)
         self.iroh_panel.setEnabled(available or joining)
+        self._set_room_controls_visibility(active=active, joining=joining)
         self.create_room_button.setEnabled(available and not active and not joining)
         self.join_room_button.setEnabled(available and not active and not joining)
         self.refresh_invite_button.setEnabled(available and active and not joining)
@@ -589,6 +599,16 @@ class NetworkScreen(QFrame):
         self._explain_disabled_room_controls(available, unavailable_reason, joining)
         if self.invite_output.toPlainText() != invite:
             self.invite_output.setPlainText(invite)
+
+    def _set_room_controls_visibility(self, *, active: bool, joining: bool) -> None:
+        for widget in (
+            self.invite_output,
+            self.copy_invite_button,
+            self.refresh_invite_button,
+            self.sync_iroh_button,
+        ):
+            widget.setVisible(active)
+        self.leave_room_button.setVisible(active or joining)
 
     def _render_first_room_guidance(self) -> None:
         """Show how to reach the Iroh route while no usable room exists.

@@ -219,6 +219,11 @@ class TodayScreen(QWidget):
         self._clock_col_layout.invalidate()
         self.remote_summary.setVisible(is_remote)
         self.remote_task.setVisible(is_remote and bool(self.remote_task.text()))
+        self.clock.setFocusPolicy(
+            Qt.FocusPolicy.NoFocus if is_dial else Qt.FocusPolicy.StrongFocus
+        )
+        if is_dial:
+            self.clock.clearFocus()
         self._sync_now_divider_visibility()
         if is_dial or is_remote:
             self.finished_container.hide()
@@ -584,6 +589,10 @@ class TodayScreen(QWidget):
         )
         progress = long_break_progress(completed)
         changed = self.clock.dots != progress
+        showing_next_idle = (
+            state.status == "completed"
+            and state.display_timer.get("phase") != state.source_timer.get("phase")
+        )
         self.clock.set_state(
             state.display_time_text,
             phase_label,
@@ -594,6 +603,7 @@ class TodayScreen(QWidget):
             phase_id=state.display_phase_id,
             ended=state.status in TERMINAL_STATUSES,
             open_ended=state.is_open_ended,
+            hide_status_badge=showing_next_idle,
         )
         if changed and self._observed_focus and any(
             item.get("timerId") == self._observed_focus

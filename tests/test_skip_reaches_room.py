@@ -348,6 +348,7 @@ def test_skip_button_into_the_break_leaves_the_peer_on_its_break(
     room_id = _join_with_running_focus(stores)
     _finish(peer)
     _exchange(peer, skipping, room_id)
+    skipping.set_selected_phase("focus")
     window._load_state()
     window._render()
     assert (window._selected_phase(), _phase(peer)) == ("focus", "short_break")
@@ -379,6 +380,7 @@ def test_terminal_skip_into_the_break_leaves_the_peer_on_its_break(stores) -> No
     room_id = _join_with_running_focus(stores)
     _finish(peer)
     _exchange(peer, skipping, room_id)
+    skipping.set_selected_phase("focus")
     controller = LocalTimer(skipping)
     controller.reload(now_ms=DONE_MS)
     assert controller.selected_phase == "focus"
@@ -504,3 +506,36 @@ def test_skip_button_reports_a_storage_failure(stores, window) -> None:
     captured.assert_called_once()
     failure.assert_called_once()
     assert window._selected_phase() == "short_break"
+
+
+def _peer_finishes_focus(stores: list[Store]) -> str:
+    receiving, peer = stores
+    room_id = _join_with_running_focus(stores)
+    _finish(peer)
+    assert (_phase(receiving), _phase(peer)) == ("focus", "short_break")
+    return room_id
+
+
+def test_a_skip_undoes_the_advance_a_peer_finish_made(stores) -> None:
+    receiving, peer = stores
+    room_id = _peer_finishes_focus(stores)
+    _exchange(peer, receiving, room_id)
+    assert _phase(receiving) == "short_break"
+
+    _skip(peer)
+    _exchange(peer, receiving, room_id)
+
+    assert _timer(receiving) is None
+    assert _phase(receiving) == _phase(peer) == "focus"
+
+
+def test_a_finish_and_its_skip_in_one_exchange_leave_focus_selected(stores) -> None:
+    receiving, peer = stores
+    room_id = _peer_finishes_focus(stores)
+
+    _skip(peer)
+    _exchange(peer, receiving, room_id)
+
+    assert _timer(receiving) is None
+    assert _phase(receiving) == _phase(peer) == "focus"
+    assert len(receiving.load()["snapshot"]["history"]) == 1

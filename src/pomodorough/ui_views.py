@@ -131,7 +131,7 @@ def _header_stylesheet(palette: QPalette) -> str:
         f'QPushButton[screen="true"]:focus {{ border-color: {ring}; }}\n'
         f"QPushButton#navigationMenuButton {{ min-width: 0px; background: {PLATFORM_DEEP}; color: {TICKET}; border-color: {PLATFORM_DEEP}; border-left-color: {SIGNAL}; }}\n"
         f"QPushButton#navigationMenuButton:focus {{ border-color: {ring}; border-left-color: {SIGNAL}; }}\n"
-        f"QToolButton#settingsButton {{ background: transparent; color: {ink}; border: 2px solid transparent; border-radius: 11px; }}\n"
+        f"QToolButton#settingsButton {{ background: transparent; color: {ink}; border: 2px solid transparent; border-radius: 11px; outline: none; }}\n"
         f"QToolButton#settingsButton:hover {{ border-color: {muted}; }}\n"
         f"QToolButton#settingsButton:checked {{ background: {PLATFORM_DEEP}; color: {TICKET}; }}\n"
         f"QToolButton#settingsButton:disabled {{ background: transparent; color: {muted}; border-color: transparent; }}\n"
@@ -187,7 +187,7 @@ def _core_stylesheet() -> str:
     return (
         "QWidget#root { background: palette(window); color: palette(window-text); font-family: @brand; font-size: 12px; }\n"
         "QLabel#brand { color: palette(window-text); font-family: @brand; font-size: 24px; font-weight: 900; letter-spacing: 2px; }\n"
-        "QPushButton { min-height: 29px; background: palette(button); color: palette(text); border: 2px solid @border; border-radius: 11px; padding: 3px 7px; font-weight: 700; }\n"
+        "QPushButton { min-height: 29px; background: palette(button); color: palette(text); border: 2px solid @border; border-radius: 11px; padding: 3px 7px; font-weight: 700; outline: none; }\n"
         "QPushButton:hover { border-color: @steel; }\n"
         "QPushButton:pressed { border-color: @signal; }\n"
         "QPushButton:focus { border: 3px solid @signal; }\n"
@@ -866,19 +866,8 @@ class MainWindowViewMixin(
         self.mountains_screen.set_theme(theme)
 
     def _render_active_context(self, state: TimerRenderState) -> None:
-        title = ""
-        if state.display_timer.get("phase") == "focus":
-            task_id = (
-                state.display_timer.get("taskId")
-                if state.active
-                else self.settings.get("selectedTaskId")
-            )
-            title = next(
-                (t["title"] for t in self.tasks if t["id"] == task_id),
-                self.known_tasks.get(task_id, {}).get("title", "") if task_id else "",
-            )
-        clock_title = title if state.active else ""
-        self.clock.set_task_text(clock_title)
+        title = self._focus_task_title(state)
+        self.clock.set_task_text(title)
         self.today_screen.remote_task.setText(
             title if self._device_role == "remote" else ""
         )
@@ -889,19 +878,31 @@ class MainWindowViewMixin(
         )
         self.today_screen.render_remote_summary(phase_label, state.display_time_text)
         self._mini.render(
-            self.clock.time_text, clock_title, self.primary_button, self.finish_button
+            self.clock.time_text, title, self.primary_button, self.finish_button
         )
         show_dock = state.active and self.page_stack.currentIndex() != 0
         if self.timer_dock.isHidden() == show_dock:
             self.timer_dock.setVisible(show_dock)
             reveal(self.timer_dock)
         if show_dock:
-            context = clock_title or self.strings.text(
+            context = title or self.strings.text(
                 f"phase.{state.display_timer['phase']}"
             )
             self.timer_dock.update_timer(
                 state.display_timer, self.clock.time_text, context, self.primary_button
             )
+
+    def _focus_task_title(self, state: TimerRenderState) -> str:
+        if state.display_timer.get("phase") != "focus":
+            return ""
+        if state.active:
+            task_id = state.display_timer.get("taskId")
+            return next(
+                (t["title"] for t in self.tasks if t["id"] == task_id),
+                self.known_tasks.get(task_id, {}).get("title", "") if task_id else "",
+            )
+        task_id = self.settings.get("selectedTaskId")
+        return next((t["title"] for t in self.tasks if t["id"] == task_id), "")
 
     def _render_personalization(self, state: TimerRenderState) -> None:
         self.ambience.set_running(
@@ -1050,6 +1051,18 @@ class MainWindowViewMixin(
         self._render_account_button_mode()
         self._render_save_status()
 
+    def _iroh_save_status_message(self, waiting: int) -> str:
+        if not self._has_sync_destination():
+            return self.strings.text("sync.local")
+        last_sync = self._last_synced_text("sync.last_synced")
+        if waiting > 0:
+            queue_text = self.strings.plural("settings.sync_queue", waiting)
+            prefix = last_sync or self.strings.text("settings.sync_never")
+            return f"{prefix} · {queue_text}"
+        if last_sync:
+            return f"{last_sync} · {self.strings.text('settings.sync_caught_up')}"
+        return self._iroh_status or self.strings.text("settings.sync_never")
+
     def _save_status_message(self) -> tuple[str, int]:
         raw_plans = self.store.pending_task_plan_count()
         plan_waiting = raw_plans if isinstance(raw_plans, int) else 0
@@ -1057,6 +1070,8 @@ class MainWindowViewMixin(
         waiting = getattr(self, "_waiting", 0) + plan_waiting
         if journal is not None and journal.blocked:
             return self.strings.text("task.save_failed"), waiting
+        if self.replication_mode == "iroh":
+            return self._iroh_save_status_message(waiting), waiting
         if self.replication_mode != "centralized" or not self.cloud.authenticated:
             return self.strings.text("sync.local"), waiting
         locally_saved = False
@@ -1082,33 +1097,38 @@ class MainWindowViewMixin(
         message, waiting = self._save_status_message()
         self.network_screen.set_save_status(message)
         if hasattr(self, "settings_screen"):
-            if not self._has_sync_destination():
+            journal = getattr(self, "completions", None)
+            if journal is not None and journal.blocked:
+                self.settings_screen.set_sync_health(
+                    last_sync_text="",
+                    queue_count=0,
+                    summary_text=message,
+                )
+            elif not self._has_sync_destination():
                 self.settings_screen.set_sync_health(
                     last_sync_text="",
                     queue_count=0,
                     summary_text=self.strings.text("sync.local"),
                 )
             elif self.replication_mode == "iroh":
-                last_sync = self._last_synced_text("sync.last_synced")
-                summary = (
-                    f"{last_sync} · {self.strings.text('settings.sync_caught_up')}"
-                    if last_sync and waiting == 0
-                    else (self._iroh_status or self.strings.text("settings.sync_never"))
-                    if waiting == 0
-                    else None
-                )
                 self.settings_screen.set_sync_health(
-                    last_sync_text=last_sync or self.strings.text("settings.sync_never"),
-                    queue_count=waiting,
-                    summary_text=summary,
+                    last_sync_text="",
+                    queue_count=0,
+                    summary_text=message,
                 )
             else:
+                has_completion_warning = bool(
+                    getattr(self, "_completion_error", "")
+                    or (journal is not None and journal.local_only and journal.pending)
+                )
                 last_sync = (
                     self._last_synced_text("sync.last_synced")
                     or self.strings.text("settings.sync_never")
                 )
                 self.settings_screen.set_sync_health(
-                    last_sync_text=last_sync, queue_count=waiting
+                    last_sync_text="" if has_completion_warning else last_sync,
+                    queue_count=0 if has_completion_warning else waiting,
+                    summary_text=message if has_completion_warning else None,
                 )
         self._render_sync_attention()
 

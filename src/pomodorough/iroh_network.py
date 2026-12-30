@@ -18,9 +18,11 @@ from .event_log_sync import EventLogSyncStore
 from .failure_notice import describe_failure
 from .iroh_protocol import (
     ALPN,
+    MAX_ENDPOINT_TICKET,
     MAX_FRAME_BODY,
     MAX_INVENTORY,
     MAX_OPERATION_REFS,
+    MAX_PEERS,
     PEER_CAPABILITIES,
     PROTOCOL_VERSION,
     IrohProtocolError,
@@ -84,6 +86,7 @@ class EndpointKeyStore:
 class IrohService(QObject):
     MAX_PENDING_HANDSHAKES = 16
     MAX_AUTHENTICATED_CONNECTIONS = 8
+    MAX_CONCURRENT_PEER_SYNCS = 4
     HANDSHAKE_TIMEOUT = 10
     REQUEST_TIMEOUT = 30
     CONNECTION_IDLE_TIMEOUT = 2
@@ -369,7 +372,7 @@ class IrohService(QObject):
             and self._room_id == room_id
             and not self._endpoint.is_closed()
         ):
-            if emit_invite:
+            if emit_invite or store.active_iroh_room_id == room_id:
                 await self._emit_invite()
             return
         await self._stop_endpoint()
@@ -383,7 +386,7 @@ class IrohService(QObject):
         self._activate_room_endpoint(
             iroh, endpoint, room_id, room_secret, relay_ready
         )
-        if emit_invite:
+        if emit_invite or store.active_iroh_room_id == room_id:
             await self._emit_invite()
 
     async def _open_room_endpoint(
@@ -468,7 +471,7 @@ class IrohService(QObject):
         self._closing = True
         await self._stop_endpoint()
 
-    async def _emit_invite(self) -> None:
+    def _emit_invite_if_ready(self) -> None:
         self._invite_requested = True
         store = self._required_store()
         room_id, secret, _ticket = self._required_context()
@@ -479,6 +482,9 @@ class IrohService(QObject):
         self.invite_ready.emit(
             create_invite(secret, ticket, room.get("roomName"))
         )
+
+    async def _emit_invite(self) -> None:
+        self._emit_invite_if_ready()
 
     async def _join_room(
         self, invite: RoomInvite, generation: int | None = None,
@@ -524,6 +530,14 @@ class IrohService(QObject):
             self.projection_changed.emit()
             self.joined.emit()
             self._emit_details()
+            if (
+                self._endpoint is not None
+                and callable(getattr(self._endpoint, "addr", None))
+                and self._room_id == room_id
+                and self._room_secret is not None
+                and self._endpoint_ticket is not None
+            ):
+                self._emit_invite_if_ready()
 
     async def _resume_join(
         self, room_id: str, generation: int | None = None,
@@ -762,11 +776,13 @@ class IrohService(QObject):
         generation: int,
         peer_capabilities: list[str] | None = None,
     ) -> None:
+        remote_id_fn = getattr(connection, "remote_id", None)
+        remote_id = str(remote_id_fn()) if callable(remote_id_fn) else None
         while generation == self._generation and connection.close_reason() is None:
             try:
                 async with asyncio.timeout(self.CONNECTION_IDLE_TIMEOUT):
                     stream = await connection.accept_bi()
-                await self._handle_request(stream, peer_capabilities)
+                await self._handle_request(stream, peer_capabilities, remote_id=remote_id)
             except asyncio.CancelledError:
                 raise
             except TimeoutError:
@@ -790,6 +806,8 @@ class IrohService(QObject):
         self,
         stream: Any,
         peer_capabilities: list[str] | None = None,
+        *,
+        remote_id: str | None = None,
     ) -> None:
         room_id, secret, _ticket = self._required_context()
         try:
@@ -799,7 +817,9 @@ class IrohService(QObject):
             await stream.send().reset(1)
             return
         try:
-            response = self._dispatch_request(room_id, request, peer_capabilities)
+            response = self._dispatch_request(
+                room_id, request, peer_capabilities, remote_id=remote_id
+            )
         except ImmutableConflict:
             response = self._error(
                 request, "immutable_conflict", "Room requires immutable-ID repair."
@@ -813,6 +833,8 @@ class IrohService(QObject):
         room_id: str,
         request: dict[str, Any],
         peer_capabilities: list[str] | None,
+        *,
+        remote_id: str | None = None,
     ) -> dict[str, Any]:
         if request["roomId"] != room_id:
             return self._error(request, "wrong_room", "Request names a different room.")
@@ -830,11 +852,44 @@ class IrohService(QObject):
             except KeyError:
                 return self._error(request, "not_found", "Requested operation was not found.")
             return self._envelope(request["requestId"], "operationsResult", records=records)
+        if request["kind"] == "peers":
+            peers = self._gossip_peers(room_id, exclude_endpoint_id=remote_id)
+            return self._envelope(request["requestId"], "peersResult", peers=peers)
         return self._error(
             request,
             "invalid_request",
-            "Only inventory and operations requests are allowed after hello.",
+            "Only inventory, operations, and peers requests are allowed after hello.",
         )
+
+    def _gossip_peers(
+        self, room_id: str, *, exclude_endpoint_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        gossip: list[dict[str, Any]] = []
+        for peer in self._required_store().iroh_peers(room_id):
+            endpoint_id = peer.get("endpointId")
+            ticket = peer.get("endpointTicket")
+            device_id = peer.get("deviceId")
+            if (
+                not isinstance(endpoint_id, str)
+                or not endpoint_id
+                or endpoint_id == exclude_endpoint_id
+                or not isinstance(ticket, str)
+                or not 1 <= len(ticket.encode("utf-8")) <= MAX_ENDPOINT_TICKET
+                or not valid_identifier(device_id)
+            ):
+                continue
+            entry: dict[str, Any] = {
+                "endpointId": endpoint_id,
+                "endpointTicket": ticket,
+                "deviceId": device_id,
+            }
+            display_name = peer.get("displayName")
+            if isinstance(display_name, str) and 1 <= len(display_name) <= 64:
+                entry["displayName"] = display_name
+            gossip.append(entry)
+            if len(gossip) >= MAX_PEERS:
+                break
+        return gossip
 
     async def _periodic_sync(self, generation: int) -> None:
         delay = 2.0
@@ -843,6 +898,37 @@ class IrohService(QObject):
             success = await self._serialized(self._sync_known_peers())
             delay = 15.0 if success else min(60.0, delay * 2)
             await asyncio.sleep(min(60.0, delay + random.uniform(0, delay * 0.2)))
+
+    async def _sync_single_peer(
+        self, peer: dict[str, Any], iroh: Any, semaphore: asyncio.Semaphore
+    ) -> bool:
+        async with semaphore:
+            if self._endpoint is None or self._room_id is None:
+                return False
+            try:
+                ticket = iroh.EndpointTicket.from_string(peer["endpointTicket"])
+                if str(ticket.endpoint_addr().id()) != peer["endpointId"]:
+                    raise IrohProtocolError("Saved peer ticket identity changed.")
+                self.status_changed.emit(
+                    f"EXCHANGING · {ticket.endpoint_addr().id().fmt_short().upper()}"
+                )
+                if await self._sync_peer_v3(ticket.endpoint_addr(), peer["endpointId"]):
+                    return True
+                async with asyncio.timeout(self.REQUEST_TIMEOUT):
+                    connection = await self._endpoint.connect(ticket.endpoint_addr(), ALPN)
+                if str(connection.remote_id()) != peer["endpointId"]:
+                    raise IrohProtocolError("Connected peer identity changed.")
+                await self._exchange(connection)
+                return True
+            except (ImmutableConflict, asyncio.CancelledError):
+                raise
+            except Exception:  # noqa: BLE001 - per-peer transient failure.
+                # Reasoned silence (D30 sampled-capture decision: silent, no
+                # sampled capture): peers flap offline, time out, or serve
+                # stale tickets; one bad peer must not block the rest or
+                # spam Sentry every sync tick. Aggregate outcome surfaces
+                # via WAITING FOR PEERS / ready status below.
+                return False
 
     async def _sync_known_peers(self) -> bool:
         if self._endpoint is None or self._room_id is None:
@@ -861,42 +947,38 @@ class IrohService(QObject):
             return True
         import iroh
 
+        semaphore = asyncio.Semaphore(self.MAX_CONCURRENT_PEER_SYNCS)
+        tasks = [
+            asyncio.create_task(self._sync_single_peer(peer, iroh, semaphore))
+            for peer in peers
+        ]
         synchronized = False
-        for peer in peers:
-            try:
-                ticket = iroh.EndpointTicket.from_string(peer["endpointTicket"])
-                if str(ticket.endpoint_addr().id()) != peer["endpointId"]:
-                    raise IrohProtocolError("Saved peer ticket identity changed.")
-                self.status_changed.emit(
-                    f"EXCHANGING · {ticket.endpoint_addr().id().fmt_short().upper()}"
-                )
-                if await self._sync_peer_v3(ticket.endpoint_addr(), peer["endpointId"]):
+        try:
+            for done in asyncio.as_completed(tasks):
+                if await done:
                     synchronized = True
-                    continue
-                async with asyncio.timeout(30):
-                    connection = await self._endpoint.connect(ticket.endpoint_addr(), ALPN)
-                if str(connection.remote_id()) != peer["endpointId"]:
-                    raise IrohProtocolError("Connected peer identity changed.")
-                await self._exchange(connection)
-                synchronized = True
-            except ImmutableConflict:
-                await self._stop_endpoint()
-                self.status_changed.emit("REPAIR REQUIRED")
-                self._emit_details()
-                return False
-            except Exception:  # noqa: BLE001 - per-peer transient failure.
-                # Reasoned silence (D30 sampled-capture decision: silent, no
-                # sampled capture): peers flap offline, time out, or serve
-                # stale tickets; one bad peer must not block the rest or
-                # spam Sentry every sync tick. Aggregate outcome surfaces
-                # via WAITING FOR PEERS / ready status below.
-                continue
+        except ImmutableConflict:
+            await self._cancel_peer_tasks(tasks)
+            await self._stop_endpoint()
+            self.status_changed.emit("REPAIR REQUIRED")
+            self._emit_details()
+            return False
+        except BaseException:
+            await self._cancel_peer_tasks(tasks)
+            raise
         if synchronized:
             self._emit_ready_status()
         else:
             self.status_changed.emit("WAITING FOR PEERS")
         self._emit_details()
         return synchronized
+
+    @staticmethod
+    async def _cancel_peer_tasks(tasks: list[asyncio.Task[bool]]) -> None:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _perform_hello(self, connection: Any) -> list[str] | None:
         request_id = self._request_id()
@@ -1160,7 +1242,12 @@ class IrohService(QObject):
         self._relay_ready = True
         self._current_endpoint_ticket()
         self._emit_ready_status()
-        if self._invite_requested:
+        active_room = (
+            self._store is not None
+            and self._room_id is not None
+            and self._store.active_iroh_room_id == self._room_id
+        )
+        if self._invite_requested or active_room:
             await self._emit_invite()
 
     def _emit_ready_status(self) -> None:
@@ -1170,6 +1257,68 @@ class IrohService(QObject):
         self.status_changed.emit(
             f"{route} · {self._endpoint.id().fmt_short().upper()}"
         )
+
+    @staticmethod
+    def _ticket_endpoint_id(ticket: str) -> str | None:
+        try:
+            import iroh
+
+            return str(iroh.EndpointTicket.from_string(ticket).endpoint_addr().id())
+        except Exception:
+            return None
+
+    async def _pull_peers(self, connection: Any) -> None:
+        response = await self._request(
+            connection, self._envelope(self._request_id(), "peers")
+        )
+        if response["kind"] != "peersResult":
+            raise IrohProtocolError("Peer returned wrong peers response.")
+        self._merge_gossip_peers(response["peers"])
+
+    def _merge_gossip_peers(self, peers: list[dict[str, Any]]) -> bool:
+        room_id = self._required_context()[0]
+        store = self._required_store()
+        self_id = str(self._required_endpoint().id())
+        existing = {peer["endpointId"]: peer for peer in store.iroh_peers(room_id)}
+        changed = False
+        for entry in peers[:MAX_PEERS]:
+            endpoint_id = entry["endpointId"]
+            ticket = entry["endpointTicket"]
+            if endpoint_id == self_id or self._ticket_endpoint_id(ticket) != endpoint_id:
+                continue
+            saved = existing.get(endpoint_id)
+            if saved is not None:
+                if saved.get("lastSeenAtMs") is not None or saved["endpointTicket"] == ticket:
+                    continue
+                last_seen = None
+                capabilities = saved.get("capabilities")
+            else:
+                if len(existing) >= MAX_PEERS:
+                    continue
+                last_seen = None
+                capabilities = None
+            try:
+                store.upsert_iroh_peer(
+                    room_id,
+                    endpoint_id,
+                    ticket,
+                    entry["deviceId"],
+                    entry.get("displayName"),
+                    last_seen,
+                    capabilities,
+                )
+            except ValueError:
+                continue
+            existing[endpoint_id] = {
+                "endpointId": endpoint_id,
+                "endpointTicket": ticket,
+                "lastSeenAtMs": last_seen,
+                "capabilities": capabilities,
+            }
+            changed = True
+        if changed:
+            self._emit_details()
+        return changed
 
     async def _exchange(self, connection: Any) -> None:
         try:
@@ -1191,6 +1340,16 @@ class IrohService(QObject):
         )
         try:
             await self._pull_until_converged(connection)
+            if (
+                isinstance(peer_capabilities, list)
+                and "peer-gossip-v1" in peer_capabilities
+            ):
+                try:
+                    await self._pull_peers(connection)
+                except (ImmutableConflict, asyncio.CancelledError):
+                    raise
+                except Exception:  # noqa: BLE001 - peer gossip is best-effort after record sync.
+                    pass
             await serving
         finally:
             serving.cancel()

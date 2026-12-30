@@ -100,8 +100,17 @@ def test_network_room_actions_stack_when_the_panel_cannot_hold_them(app, tmp_pat
     with _tasks_window(app, tmp_path, "ar-XB", 600, 340) as window:
         window._show_screen(3)
         page = window.network_screen
-        page._iroh_route_requested = True
-        page.iroh_panel.setVisible(True)
+        page.render(
+            replication_mode="iroh",
+            iroh_status="READY FOR PEERS",
+            iroh_details={"peerCount": 1, "operationCount": 2},
+            invite="pomodorough1.example",
+            room={"roomId": "room-12345678", "roomName": "Room", "peerCount": 1},
+            available=True,
+            unavailable_reason="",
+            cloud_authenticated=True,
+            cloud_deleting_account=False,
+        )
         with _scaled_font(app, QApplication.font().pointSizeF() * 2.5):
             _process(app, 30)
             assert not _room_actions_side_by_side(page)

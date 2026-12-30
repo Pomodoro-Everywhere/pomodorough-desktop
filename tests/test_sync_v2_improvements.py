@@ -243,7 +243,7 @@ def test_desktop_divergence_heal_preserves_confirmed_state_across_failed_pull_an
                     "hasMore": False,
                     "acks": [],
                     "events": [],
-                    "fingerprint": "0.66.0:0000000000000000000000000000000000000000000000000000000000000000",
+                    "fingerprint": "0.66.1:0000000000000000000000000000000000000000000000000000000000000000",
                 },
                 req1,
             )

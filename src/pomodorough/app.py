@@ -5,7 +5,6 @@ import signal
 import sqlite3
 import sys
 from pathlib import Path
-
 from PySide6.QtCore import QLockFile, QStandardPaths, QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
@@ -15,7 +14,7 @@ from .iroh_network import IrohService
 from .network import CloudService
 from .sentry_monitoring import capture_exception, init_sentry_from_environment
 from .shared_core import SharedCoreError
-from .storage import Store
+from .storage import Store, default_data_path
 from .ui import MainWindow, resource_path
 
 
@@ -37,9 +36,28 @@ SECOND_INSTANCE_MESSAGE = "Pomodorough is already running."
 
 
 def _instance_lock() -> QLockFile:
-    data_home = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation))
+    data_home = default_data_path().parent
     data_home.mkdir(parents=True, exist_ok=True)
     return QLockFile(str(data_home / "pomodorough.lock"))
+
+
+def _legacy_instance_lock_busy(instance_lock: QLockFile) -> bool:
+    raw_name = instance_lock.fileName()
+    if not isinstance(raw_name, str) or not raw_name:
+        return False
+    legacy_dir = QStandardPaths.writableLocation(
+        QStandardPaths.StandardLocation.AppLocalDataLocation
+    )
+    if not legacy_dir:
+        return False
+    legacy_path = Path(legacy_dir) / "pomodorough.lock"
+    if legacy_path == Path(raw_name) or not legacy_path.exists():
+        return False
+    legacy_lock = QLockFile(str(legacy_path))
+    if legacy_lock.tryLock(0):
+        legacy_lock.unlock()
+        return False
+    return True
 
 
 def _report_second_instance() -> int:
@@ -64,11 +82,10 @@ def main() -> int:
     init_sentry_from_environment()
     app, icon = _application()
 
-    instance_lock = _instance_lock()
-    if not instance_lock.tryLock(0):
-        return _report_second_instance()
-
     try:
+        instance_lock = _instance_lock()
+        if _legacy_instance_lock_busy(instance_lock) or not instance_lock.tryLock(0):
+            return _report_second_instance()
         store = Store()
         cloud = CloudService(store.device_id)
         iroh = _iroh_service(store)
