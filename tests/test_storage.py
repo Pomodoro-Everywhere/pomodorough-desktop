@@ -3737,9 +3737,7 @@ class StorageTests(unittest.TestCase):
             )
         generated = self.store.load()["pending"][-1]
         self.assertEqual(generated["type"], "start")
-        with at(noticed_ms + 1_000):
-            reopened = Store(self.store.path)
-            self.addCleanup(reopened.close)
+        with at(noticed_ms + 1_000), closing(Store(self.store.path)) as reopened:
             now_ms = physical_ms + noticed_ms + 1_000
             timer = reopened.projected_state(now_ms=now_ms).canonical_timer
             self.assertEqual(
