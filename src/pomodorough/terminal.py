@@ -585,8 +585,13 @@ class LocalTimer:
         destination = self.store.skip_destination(
             self.selected_phase, self.history, effective
         )
-        if destination in PHASES:
-            self.select_phase(destination)
+        if destination not in PHASES:
+            return
+        if self.current_timer().get("status") in ACTIVE_STATUSES:
+            raise InvalidAction(self.strings.text("error.phase_active"))
+        self._claim_unfinished_completion(now_ms)
+        self._store_action(lambda: self.store.skip_phase(now_ms))
+        self.reload(now_ms=now_ms)
 
     def _prepare_typed_task(
         self,

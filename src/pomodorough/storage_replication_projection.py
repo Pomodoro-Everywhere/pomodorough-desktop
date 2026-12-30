@@ -8,7 +8,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 
-from .core import parse_timestamp_ms, task_from_title
+from .core import PHASES, parse_timestamp_ms, task_from_title
 from .shared_core import (
     SharedCoreOperationError,
     TimerCompletionPlanV1,
@@ -67,6 +67,36 @@ class GeneratedBreakPlanner:
         except SharedCoreOperationError as error:
             # D68: only operation rejection is validation; load/ABI stay infra.
             raise ValueError(str(error)) from error
+
+    def phase_after_peer_clear(
+        self,
+        before: Any,
+        projection: dict[str, Any],
+        settings: dict[str, Any],
+        *,
+        explicit: bool,
+    ) -> str:
+        """Ask Core which phase stays selected once a peer cleared the timer."""
+        core = self._shared_core() or _default_shared_core()
+        try:
+            state = core.dispatch("timer.completionState.v1", {
+                "kind": "peerClear",
+                "selection": {
+                    "phase": settings["selectedPhase"],
+                    "generation": "0",
+                    "explicit": explicit,
+                },
+                "beforeTimer": before if isinstance(before, dict) else None,
+                "afterTimer": projection.get("canonicalTimer"),
+                "history": projection["history"],
+            })
+        except SharedCoreOperationError as error:
+            # D68: only operation rejection is validation; load/ABI stay infra.
+            raise ValueError(str(error)) from error
+        phase = state["selection"]["phase"]
+        if phase not in PHASES:
+            raise ValueError("Shared core returned an invalid selected phase.")
+        return phase
 
     @staticmethod
     def _day_bounds(timer: Any) -> tuple[str, str]:

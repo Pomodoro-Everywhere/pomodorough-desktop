@@ -33,7 +33,7 @@ from .controller_outcomes import (
     Synchronize,
     TaskChange,
 )
-from .core import TERMINAL_STATUSES, parse_timestamp_ms
+from .core import parse_timestamp_ms
 from .network import CloudService
 from .replication_controller import (
     ReplicationContext,
@@ -42,6 +42,7 @@ from .replication_controller import (
 )
 from .shared_core import ProjectionApplyV2, SharedCoreError
 from .sentry_monitoring import add_domain_breadcrumb, capture_exception
+from .storage_completion import presented_timer
 from .synchronization_controller import (
     SynchronizationContext,
     SynchronizationController,
@@ -52,36 +53,6 @@ from .timer_interaction_controller import (
     TimerInteractionController,
     TimerInteractionPorts,
 )
-
-
-def presented_timer(
-    projection: ProjectionApplyV2,
-    snapshot: dict[str, Any],
-    pending_commands: list[dict[str, Any]],
-) -> dict[str, Any] | None:
-    projected = projection.canonical_timer
-    if projected is not None:
-        return projected
-    retained = snapshot.get("canonicalTimer")
-    if (
-        not isinstance(retained, dict)
-        or retained.get("status") not in TERMINAL_STATUSES
-    ):
-        return None
-    retained_id = retained.get("id")
-    matching_history = any(
-        item.get("timerId") == retained_id
-        for item in snapshot.get("history", [])
-        if isinstance(item, dict)
-    )
-    applied_clear = any(
-        command.get("type") == "clear"
-        and command.get("timerId") == retained_id
-        and projection.timer_outcomes.get(command.get("id"), {}).get("outcome")
-        == "applied"
-        for command in pending_commands
-    )
-    return retained if matching_history and not applied_clear else None
 
 
 class _OwnedState:
@@ -132,6 +103,7 @@ _CONTROLLER_METHODS: dict[str, tuple[str, str]] = {
     "_after_timer_command": ("timer", "after_timer_command"),
     "_maybe_auto_start_break": ("timer", "maybe_auto_start_break"),
     "_select_phase": ("timer", "select_phase"),
+    "_skip_to_next_phase": ("timer", "skip_phase"),
     "_task_selection_changed": ("timer", "task_selection_changed"),
     "_add_task": ("timer", "add_task"),
     "_delete_task": ("timer", "delete_task"),

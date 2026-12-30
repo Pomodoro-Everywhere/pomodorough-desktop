@@ -532,6 +532,22 @@ class TimerInteractionController:
         context.settings["selectedPhase"] = phase
         return done(Render())
 
+    def skip_phase(self) -> ControllerOutcome[None]:
+        if self._ports.mutation_blocked():
+            return done(Render())
+        context = self._claim_unfinished_completion(self._context())
+        if self._ports.mutation_blocked():
+            return done(Render())
+        try:
+            context.store.skip_phase()
+        except (OSError, sqlite3.Error, SharedCoreError) as error:
+            # D42: same OSError/sqlite3 vs ValueError split as D41.
+            capture_exception(error)
+            return done(Render(), EmitFailure(error, self.skip_phase))
+        except ValueError as error:
+            return done(Render(), EmitFailure(error))
+        return done(LoadState(), Render(), Synchronize())
+
     def task_selection_changed(self, index: Any) -> ControllerOutcome[None]:
         if self._ports.mutation_blocked():
             self._ports.invalidate_task_selector()
