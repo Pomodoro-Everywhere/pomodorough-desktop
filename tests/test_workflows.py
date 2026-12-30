@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from pomodorough.shared_core import CORE_COMMIT, CORE_SHA256, SharedCore
 
 ROOT = Path(__file__).parents[1]
 CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
@@ -19,9 +20,6 @@ WINDOWS_LAUNCHER = ROOT / "deploy" / "windows" / "launcher.py"
 HOMEBREW_FORMULA = ROOT / "deploy" / "homebrew" / "pomodorough.rb.in"
 FLAKE = ROOT / "flake.nix"
 
-CORE_COMMIT = "879ff87900035b6e02558aef86498d567af1f3ba"
-CORE_RELEASE_TAG = "v0.66.1"
-CORE_SHA256 = "51a1e2efa7857ffea0973d809378cceead674efe5f02b710cd3c0c69e2321d90"
 PROVENANCE_SCRIPT = ROOT / "scripts" / "verify_shared_core_provenance.py"
 UNPACK_RELEASE_SCRIPT = ROOT / "scripts" / "unpack_release_artifacts.sh"
 VERIFY_RELEASE_SCRIPT = ROOT / "scripts" / "verify_release_artifacts.sh"
@@ -150,7 +148,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
         self.assertIn("runs-on: ubuntu-24.04", quality_job.split("  dependency-review:", 1)[0])
         self.assertIn(f'CORE_COMMIT: "{CORE_COMMIT}"', workflow)
-        self.assertIn(f'CORE_RELEASE_TAG: "{CORE_RELEASE_TAG}"', workflow)
+        core_version = SharedCore().dispatch("core.version", {})["coreVersion"]
+        self.assertIn(f'CORE_RELEASE_TAG: "v{core_version}"', workflow)
         self.assertIn(f'CORE_SHA256: "{CORE_SHA256}"', workflow)
         self.assertIn("repository: Pomodoro-Everywhere/pomodorough-core", workflow)
         self.assertIn("ref: ${{ env.CORE_COMMIT }}", workflow)
