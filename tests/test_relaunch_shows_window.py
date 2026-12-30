@@ -11,7 +11,7 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QEventLoop, QObject, QTimer
+from PySide6.QtCore import QEventLoop, QTimer
 from PySide6.QtNetwork import QLocalServer
 from PySide6.QtWidgets import QApplication
 
@@ -37,12 +37,17 @@ def app():
 
 
 @pytest.fixture
-def owner(app):
-    parent = QObject()
-    yield parent
-    for server in parent.findChildren(QLocalServer):
+def listen(app):
+    servers: list[QLocalServer] = []
+
+    def start(lock_path: str, show_window) -> None:
+        server = listen_for_launches(lock_path, show_window)
+        assert server is not None
+        servers.append(server)
+
+    yield start
+    for server in servers:
         server.close()
-    parent.deleteLater()
 
 
 def _launch_again(lock_path: str) -> subprocess.Popen[bytes]:
@@ -60,10 +65,10 @@ def _wait_for(shown: list[bool]) -> None:
     poll.stop()
 
 
-def test_a_second_launch_shows_the_running_window(owner, tmp_path: Path) -> None:
+def test_a_second_launch_shows_the_running_window(listen, tmp_path: Path) -> None:
     lock_path = str(tmp_path / "pomodorough.lock")
     shown: list[bool] = []
-    assert listen_for_launches(owner, lock_path, lambda: shown.append(True))
+    listen(lock_path, lambda: shown.append(True))
     second = _launch_again(lock_path)
     _wait_for(shown)
     assert shown == [True]
@@ -81,7 +86,7 @@ def test_each_data_folder_has_its_own_name(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="pipes leave no file")
-def test_a_socket_left_by_a_crash_does_not_block(owner, tmp_path: Path) -> None:
+def test_a_socket_left_by_a_crash_does_not_block(listen, tmp_path: Path) -> None:
     lock_path = str(tmp_path / "pomodorough.lock")
     crashed = textwrap.dedent(f"""
         import os
@@ -94,4 +99,4 @@ def test_a_socket_left_by_a_crash_does_not_block(owner, tmp_path: Path) -> None:
         os._exit(0)
     """)
     subprocess.run([sys.executable, "-c", crashed], check=True, timeout=30)
-    assert listen_for_launches(owner, lock_path, lambda: None) is not None
+    listen(lock_path, lambda: None)

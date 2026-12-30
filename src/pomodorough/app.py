@@ -106,9 +106,11 @@ def main() -> int:
     app.aboutToQuit.connect(window.shutdown)
     app.aboutToQuit.connect(cloud.shutdown)
     app.aboutToQuit.connect(iroh.shutdown)
+    launches = listen_for_launches(instance_lock.fileName(), window._show_window)
+    if launches is not None:
+        app.aboutToQuit.connect(launches.close)
     app.aboutToQuit.connect(lambda: _close_store(store))
     window.show()
-    listen_for_launches(window, instance_lock.fileName(), window._show_window)
 
     screenshot_path = os.environ.get("POMODOROUGH_SCREENSHOT")
     if screenshot_path:

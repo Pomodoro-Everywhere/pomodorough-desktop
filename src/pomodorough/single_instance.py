@@ -8,7 +8,6 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import QObject
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
 _CONNECT_TIMEOUT_MS = 1_000
@@ -32,11 +31,12 @@ def ask_running_instance_to_show(lock_path: str) -> bool:
     return True
 
 
-def listen_for_launches(
-    parent: QObject, lock_path: str, show_window: Callable[[], None]
-) -> QLocalServer | None:
-    """Show the window on each later launch. The caller holds the lock."""
-    server = QLocalServer(parent)
+def listen_for_launches(lock_path: str, show_window: Callable[[], None]) -> QLocalServer | None:
+    """Show the window on each later launch.
+
+    The caller holds the lock, and keeps the returned server for as long as it listens.
+    """
+    server = QLocalServer()
     server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
 
     def accept() -> None:
