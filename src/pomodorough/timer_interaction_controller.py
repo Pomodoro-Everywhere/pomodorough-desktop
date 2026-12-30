@@ -535,11 +535,15 @@ class TimerInteractionController:
     def skip_phase(self) -> ControllerOutcome[None]:
         if self._ports.mutation_blocked():
             return done(Render())
+        shown_timer_id = (self._context().timer or {}).get("id")
+        # A peer may have cleared the shown timer since the last render. A
+        # finish claimed for it would put it back on every board.
+        self._ports.apply_outcome(done(LoadState()))
         context = self._claim_unfinished_completion(self._context())
         if self._ports.mutation_blocked():
             return done(Render())
         try:
-            context.store.skip_phase()
+            context.store.skip_phase(shown_timer_id)
         except (OSError, sqlite3.Error, SharedCoreError) as error:
             # D42: same OSError/sqlite3 vs ValueError split as D41.
             capture_exception(error)

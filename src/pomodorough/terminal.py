@@ -23,6 +23,7 @@ from .day_plan import local_today_iso
 from .localization import Strings
 from .shared_core import StartParseResult
 from .storage import Store
+from .storage_completion import presented_timer
 from .storage_model import _default_shared_core
 from .sync_route import sync_route_active
 from .typed_start import (
@@ -62,6 +63,7 @@ class LocalTimer:
         self.strings = strings or Strings()
         self.settings: dict[str, Any] = {}
         self.timer: dict[str, Any] | None = None
+        self.board_timer_id: str | None = None
         self.history: list[dict[str, Any]] = []
         self.tasks: list[dict[str, Any]] = []
         self.known_tasks: dict[str, dict[str, Any]] = {}
@@ -102,6 +104,10 @@ class LocalTimer:
         for task in self.tasks:
             self.known_tasks[task["id"]] = task
         self.timer = projection.canonical_timer
+        # A skip clears the ended timer even after history hides it here.
+        self.board_timer_id = (
+            presented_timer(projection, snapshot, state["projectionPending"]) or {}
+        ).get("id")
         self.history = self.store.projected_history(projection, state)
 
     @property
@@ -589,8 +595,9 @@ class LocalTimer:
             return
         if self.current_timer().get("status") in ACTIVE_STATUSES:
             raise InvalidAction(self.strings.text("error.phase_active"))
+        shown_timer_id = self.board_timer_id
         self._claim_unfinished_completion(now_ms)
-        self._store_action(lambda: self.store.skip_phase(now_ms))
+        self._store_action(lambda: self.store.skip_phase(shown_timer_id, now_ms))
         self.reload(now_ms=now_ms)
 
     def _prepare_typed_task(

@@ -2195,11 +2195,15 @@ class Store:
         version = int(self.get_meta("selectedPhaseVersion", 0)) + 1
         self._set_meta("selectedPhaseVersion", version)
 
-    def skip_phase(self, now_ms: int | None = None) -> bool:
+    def skip_phase(
+        self, shown_timer_id: str | None, now_ms: int | None = None
+    ) -> bool:
         """Move to the next phase, and clear the ended timer on the board.
 
         The clear is the only part of a skip other devices can see. Returns
-        whether one was queued.
+        whether one was queued. Nothing changes when the board no longer holds
+        ``shown_timer_id``: a peer already moved on, and a second skip would
+        undo the first.
         """
         use_server_clock = now_ms is None
         now_ms = now_ms if now_ms is not None else int(time.time() * 1000)
@@ -2211,6 +2215,8 @@ class Store:
                 projection, state["snapshot"], state["projectionPending"])
             if timer is not None and timer.get("status") in ACTIVE_STATUSES:
                 raise ValueError("Timer changed before skip could be saved.")
+            if (timer or {}).get("id") != shown_timer_id:
+                return False
             settings = self.projected_settings(state, projection)
             phase = settings["selectedPhase"]
             decision = self._completion_policy.skip(
@@ -2866,6 +2872,11 @@ class Store:
         if command["type"] == "finish":
             self._apply_finish_command(command, timer)
 
+    def _expiry_advanced_phase(self, timer_id: str) -> bool:
+        """Whether this timer already advanced the phase when it expired."""
+        advance = self.get_meta("automaticPhaseAdvance", None)
+        return isinstance(advance, dict) and advance.get("timer_id") == timer_id
+
     def _apply_finish_command(
         self, command: dict[str, Any], timer: dict[str, Any] | None
     ) -> None:
@@ -2884,17 +2895,17 @@ class Store:
         if phase_changed:
             settings["selectedPhase"] = advanced_phase
             self._set_meta("settings", settings)
-        self._set_meta(
-            "automaticPhaseAdvance",
-            {
-                "timer_id": command["timerId"],
-                "source_phase": command["phase"],
-                "advanced_phase": advanced_phase,
-                "selected_phase_version": int(self.get_meta("selectedPhaseVersion", 0)),
-            }
-            if phase_changed
-            else None,
-        )
+            self._set_meta(
+                "automaticPhaseAdvance",
+                {
+                    "timer_id": command["timerId"],
+                    "source_phase": command["phase"],
+                    "advanced_phase": advanced_phase,
+                    "selected_phase_version": int(self.get_meta("selectedPhaseVersion", 0)),
+                },
+            )
+        elif not self._expiry_advanced_phase(command["timerId"]):
+            self._set_meta("automaticPhaseAdvance", None)
         if phase_changed:
             self.connection.execute(
                 "INSERT INTO pending_phase_advances("

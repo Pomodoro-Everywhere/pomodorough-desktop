@@ -79,16 +79,20 @@ def _start(store: Store, phase: str = "focus") -> None:
     )
 
 
-def _finish(store: Store) -> None:
-    now_ms = DONE_MS - 60_000
-    _advance_to(now_ms)
+def _queue_finish(store: Store, now_ms: int) -> None:
     store.queue_command(
         "finish",
-        store.projected_state(now_ms=now_ms).canonical_timer,
+        _timer(store, now_ms),
         "focus",
         store.load()["settings"]["durationsMs"],
         now_ms=now_ms,
     )
+
+
+def _finish(store: Store) -> None:
+    now_ms = DONE_MS - 60_000
+    _advance_to(now_ms)
+    _queue_finish(store, now_ms)
     _advance_to(DONE_MS)
 
 
@@ -111,18 +115,18 @@ def _phase(store: Store) -> str:
     return store.load()["settings"]["selectedPhase"]
 
 
-def _timer(store: Store) -> dict | None:
+def _timer(store: Store, now_ms: int = DONE_MS) -> dict | None:
     """The timer the board shows, as the main window reads it."""
     state = store.load(projection=True)
     return presented_timer(
-        store.timer_action_projection(state, DONE_MS),
+        store.timer_action_projection(state, now_ms),
         state["snapshot"],
         state["projectionPending"],
     )
 
 
 def _skip(store: Store) -> bool:
-    return store.skip_phase(DONE_MS)
+    return store.skip_phase((_timer(store) or {}).get("id"), DONE_MS)
 
 
 def test_skip_after_a_finished_focus_reaches_the_other_device(stores) -> None:
@@ -179,6 +183,13 @@ def test_skip_on_an_idle_board_stays_local(stores) -> None:
     assert store.load()["pending"] == []
 
 
+def test_skip_button_on_an_idle_board_moves_to_the_break(stores, window) -> None:
+    window.today_screen.skip_requested.emit()
+
+    assert window._selected_phase() == _phase(stores[0]) == "short_break"
+    assert stores[0].load()["pending"] == []
+
+
 def test_skip_queues_one_clear_with_the_phase_change(stores) -> None:
     store = stores[0]
     _start(store)
@@ -189,6 +200,17 @@ def test_skip_queues_one_clear_with_the_phase_change(stores) -> None:
 
     assert [row["type"] for row in store.load()["pending"]] == ["start", "finish", "clear"]
     assert store.load()["pending"][-1]["timerId"] == timer["id"]
+    assert _phase(store) == "focus"
+
+
+def test_skip_of_a_timer_no_longer_on_the_board_changes_nothing(stores) -> None:
+    store = stores[0]
+    _room_with_finished_focus(stores)
+    timer_id = _timer(store)["id"]
+    _skip(store)
+
+    assert store.skip_phase(timer_id, DONE_MS) is False
+
     assert _phase(store) == "focus"
 
 
@@ -265,6 +287,68 @@ def test_skip_button_clears_the_finished_timer_and_syncs(stores, window) -> None
     assert synced_phases[-1] == "focus"
     assert window.timer is None
     assert window._selected_phase() == "focus"
+
+
+@pytest.mark.parametrize("finished_early", [True, False])
+def test_skip_button_ignores_a_timer_the_peer_already_skipped(
+    stores, window, finished_early
+) -> None:
+    pressing, peer = stores
+    room_id = _room_with_finished_focus(stores)
+    if finished_early:
+        _queue_finish(pressing, DONE_MS)
+        _exchange(pressing, peer, room_id)
+    window._load_state()
+    window._render()
+    _skip(peer)
+    _exchange(peer, pressing, room_id)
+    assert window._selected_phase() == "short_break"
+    records = pressing.iroh_inventory(room_id, None, 256)[0]
+
+    with patch.object(window, "_show_failure") as failure:
+        window.today_screen.skip_requested.emit()
+
+    failure.assert_not_called()
+    assert _phase(pressing) == _phase(peer) == "focus"
+    assert window._selected_phase() == "focus"
+    assert window.timer is None
+    assert pressing.iroh_inventory(room_id, None, 256)[0] == records
+
+
+def test_a_failed_skip_still_follows_the_peer(stores, window) -> None:
+    pressing, peer = stores
+    room_id = _room_with_finished_focus(stores)
+    window._load_state()
+    window._render()
+    with (
+        patch.object(pressing, "skip_phase", side_effect=SharedCoreError("broken")),
+        patch.object(window, "_show_failure"),
+        patch("pomodorough.timer_interaction_controller.capture_exception"),
+    ):
+        window.today_screen.skip_requested.emit()
+    _exchange(pressing, peer, room_id)
+
+    _skip(peer)
+    _exchange(peer, pressing, room_id)
+
+    assert _timer(pressing) is None
+    assert _phase(pressing) == _phase(peer) == "focus"
+
+
+def test_terminal_skip_ignores_a_timer_the_peer_already_skipped(stores) -> None:
+    pressing, peer = stores
+    room_id = _room_with_finished_focus(stores)
+    controller = LocalTimer(pressing)
+    controller.reload(now_ms=DONE_MS)
+    _skip(peer)
+    _exchange(peer, pressing, room_id)
+    records = pressing.iroh_inventory(room_id, None, 256)[0]
+
+    controller._skip_typed_phase(DONE_MS)
+
+    assert pressing.iroh_inventory(room_id, None, 256)[0] == records
+    assert controller.selected_phase == "focus"
+    assert controller.current_timer()["status"] == "idle"
 
 
 def test_skip_button_reports_a_storage_failure(stores, window) -> None:
