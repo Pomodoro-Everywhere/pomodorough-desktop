@@ -249,6 +249,50 @@ class LocalTimerTests(unittest.TestCase):
                     3_600_000,
                 )
 
+    def test_automatic_finish_after_a_clock_step_with_an_unsent_start(self) -> None:
+        physical_ms = 1_800_000_000_000
+        for step_ms in (-3_600_000, 3_600_000):
+            with self.subTest(step_ms=step_ms):
+                store = Store(Path(self.temporary.name) / f"step{step_ms}.sqlite3")
+                self.addCleanup(store.close)
+                timer = LocalTimer(store)
+
+                def at(elapsed_ms: int, stepped_ms: int = 0):
+                    return patch.multiple(
+                        "pomodorough.storage.time",
+                        time=lambda: (physical_ms + elapsed_ms + stepped_ms) / 1_000,
+                        monotonic_ns=lambda: (10_000 + elapsed_ms) * 1_000_000,
+                    )
+
+                def sample(elapsed_ms: int, stepped_ms: int) -> dict[str, int]:
+                    return {
+                        "offsetMs": -stepped_ms,
+                        "uncertaintyMs": 20,
+                        "acquiredPhysicalMs": physical_ms + elapsed_ms + stepped_ms,
+                        "acquiredMonotonicMs": 10_000 + elapsed_ms,
+                        "acquiredTrustedMs": physical_ms + elapsed_ms,
+                    }
+
+                store.set_meta("serverClockSample", sample(0, 0))
+                with at(0):
+                    timer.issue("start", minutes=1)
+                    timer.state()
+                with at(30_000, step_ms):
+                    store.set_meta("serverClockSample", sample(30_000, step_ms))
+                    timer.state(auto_finish=True)
+                with at(61_000, step_ms):
+                    state = timer.state(auto_finish=True)
+                    self.assertEqual(state["status"], "completed")
+                    timer.primary()
+                start, finish = store.load()["pending"][:2]
+                self.assertEqual(finish["type"], "finish")
+                self.assertEqual(finish["observedElapsedMs"], 60_000)
+                self.assertEqual(
+                    parse_timestamp_ms(finish["occurredAt"])
+                    - parse_timestamp_ms(start["occurredAt"]),
+                    61_000,
+                )
+
     def test_completion_advances_through_repeating_pomodoro_cycle(self) -> None:
         expected_breaks = [
             "short_break",

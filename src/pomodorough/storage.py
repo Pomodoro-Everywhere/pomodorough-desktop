@@ -2401,7 +2401,7 @@ class Store:
         if context is None:
             return None
         if use_server_clock:
-            context = self._timed_after_later_edit(context)
+            context = self._timed_after_clock_change(context)
         command = self._queue_prepared_timer_command(
             command_type,
             context,
@@ -2452,19 +2452,22 @@ class Store:
         )
 
 
-    def _timed_after_later_edit(self, context: _CommandQueueContext) -> _CommandQueueContext:
-        """Time the command now if a later edit puts the planned finish outside the HLC window.
-
-        The break that follows then starts at the same instant here and on other devices.
-        """
+    def _timed_after_clock_change(self, context: _CommandQueueContext) -> _CommandQueueContext:
+        """Time the command now if the planned finish no longer fits the trusted clock."""
         if context.use_monotonic:
             return context
         planned_ms = self._trusted_now_ms(context.effective_now_ms, use_monotonic=False)
+        if planned_ms > self._trusted_now_ms():
+            # The device clock stepped back after Start, so the new server
+            # offset does not fit the old physical time of the planned end.
+            return replace(context, use_monotonic=True)
         wall_ms, _ = self._logical_clock(
             self.get_meta("hlc", {"wallMs": 0, "counter": 0}), allow_legacy_zero=True
         )
         if wall_ms - planned_ms <= MAX_CLOCK_SKEW_MS:
             return context
+        # A later edit already used a newer clock. The break that follows starts
+        # at the same instant here and on other devices.
         return replace(
             context, effective_now_ms=int(time.time() * 1000), use_monotonic=True
         )
