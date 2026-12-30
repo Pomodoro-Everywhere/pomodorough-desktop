@@ -15,6 +15,12 @@ def _core_call(op: str, payload: dict) -> dict:
     return SharedCore().dispatch(op, payload)
 
 
+def _divergent_fingerprint() -> str:
+    """Same Core version, other digest: Core ignores other versions' fingerprints."""
+    version = _core_call("core.version", {})["coreVersion"]
+    return f"{version}:{'0' * 64}"
+
+
 def test_desktop_event_log_uses_trusted_clock_and_restamps_clock_skew() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         store = Store(Path(tmp) / "state.sqlite3")
@@ -243,7 +249,7 @@ def test_desktop_divergence_heal_preserves_confirmed_state_across_failed_pull_an
                     "hasMore": False,
                     "acks": [],
                     "events": [],
-                    "fingerprint": "0.65.0:0000000000000000000000000000000000000000000000000000000000000000",
+                    "fingerprint": _divergent_fingerprint(),
                 },
                 req1,
             )
