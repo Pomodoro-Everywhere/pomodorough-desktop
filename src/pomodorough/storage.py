@@ -230,6 +230,9 @@ class _CommandQueueContext:
     selected_task_id: str | None
     generates_break: bool
     use_monotonic: bool
+    # The same instant on the current device clock. It differs from
+    # effective_now_ms when the device clock was changed after Start.
+    clock_now_ms: int
 
 
 @dataclass(frozen=True)
@@ -2412,7 +2415,7 @@ class Store:
             open_ended=open_ended,
             planned_duration_ms=planned_duration_ms,
         )
-        self._refresh_timer_after_queue(context.effective_now_ms, use_server_clock)
+        self._refresh_timer_after_queue(context.clock_now_ms, use_server_clock)
         return command
 
     def _prepare_command_queue(
@@ -2449,28 +2452,50 @@ class Store:
             # The projected time already holds the planned end of a timer that
             # this process watched. The monotonic clock would replace it.
             use_monotonic=use_server_clock and not automatic,
+            clock_now_ms=effective_now_ms,
         )
 
-
     def _timed_after_clock_change(self, context: _CommandQueueContext) -> _CommandQueueContext:
-        """Time the command now if the planned finish no longer fits the trusted clock."""
+        """Keep a planned finish on the clock that its unsent Start used."""
         if context.use_monotonic:
             return context
-        planned_ms = self._trusted_now_ms(context.effective_now_ms, use_monotonic=False)
-        if planned_ms > self._trusted_now_ms():
-            # The device clock stepped back after Start, so the new server
-            # offset does not fit the old physical time of the planned end.
-            return replace(context, use_monotonic=True)
+        step_ms = self._device_clock_step_ms(context)
+        clock_now_ms = context.effective_now_ms + step_ms
+        planned_ms = self._trusted_now_ms(clock_now_ms, use_monotonic=False)
         wall_ms, _ = self._logical_clock(
             self.get_meta("hlc", {"wallMs": 0, "counter": 0}), allow_legacy_zero=True
         )
-        if wall_ms - planned_ms <= MAX_CLOCK_SKEW_MS:
-            return context
-        # A later edit already used a newer clock. The break that follows starts
-        # at the same instant here and on other devices.
+        trusted_now_ms = self._trusted_now_ms()
+        fits = planned_ms <= trusted_now_ms and wall_ms - planned_ms <= MAX_CLOCK_SKEW_MS
+        # Without a usable current time, the planned end is the best known time.
+        if fits or wall_ms - trusted_now_ms > MAX_CLOCK_SKEW_MS:
+            return replace(context, clock_now_ms=clock_now_ms)
+        # A later edit already used a newer clock, or the planned end does not
+        # fit the trusted clock. The timer ends now, and the break that follows
+        # starts at the same instant here and on other devices.
+        clock_now_ms = int(time.time() * 1000)
         return replace(
-            context, effective_now_ms=int(time.time() * 1000), use_monotonic=True
+            context, effective_now_ms=clock_now_ms - step_ms,
+            clock_now_ms=clock_now_ms, use_monotonic=True,
         )
+
+    def _device_clock_step_ms(self, context: _CommandQueueContext) -> int:
+        """How far the device clock moved since the timer's last unsent command."""
+        timer_id = context.timer.get("id") if context.timer else None
+        physical_times = self._command_physical_times()
+        for row in self.connection.execute(
+            "SELECT payload FROM pending_commands ORDER BY device_sequence DESC"
+        ):
+            command = json.loads(row["payload"])
+            physical_ms = physical_times.get(str(command.get("id", "")))
+            if command.get("timerId") != timer_id or physical_ms is None:
+                continue
+            trusted_ms = parse_timestamp_ms(command["occurredAt"])
+            if trusted_ms is None:
+                return 0
+            offset_ms = self._trusted_now_ms(physical_ms, use_monotonic=False) - physical_ms
+            return trusted_ms - physical_ms - offset_ms
+        return 0
 
     def _queue_prepared_timer_command(
         self, command_type: str, context: _CommandQueueContext,
@@ -2480,7 +2505,7 @@ class Store:
     ) -> dict[str, Any]:
         count = 2 if context.generates_break else 1
         trusted_ms, sequences, clocks = self._reserve_generation(
-            context.effective_now_ms,
+            context.clock_now_ms,
             sequence_count=count,
             clock_count=count,
             use_server_clock=use_server_clock,
@@ -2496,7 +2521,7 @@ class Store:
         )
         if context.generates_break:
             self._queue_generated_auto_break(
-                command, now_ms, timer_now_ms=context.effective_now_ms,
+                command, now_ms, timer_now_ms=context.clock_now_ms,
                 trusted_ms=trusted_ms, sequence=sequences[1], clock=clocks[1],
                 command_id=command_ids[1],
             )

@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from pomodorough.core import parse_timestamp_ms, task_from_title
+from pomodorough.core import elapsed_ms, parse_timestamp_ms, task_from_title
 from pomodorough.storage import Store
 from pomodorough.terminal import InvalidAction, LocalTimer
 from pomodorough.tui import build_lines, handle_key
@@ -251,10 +252,11 @@ class LocalTimerTests(unittest.TestCase):
 
     def test_automatic_finish_after_a_clock_step_with_an_unsent_start(self) -> None:
         physical_ms = 1_800_000_000_000
-        for step_ms in (-3_600_000, 3_600_000):
+        for step_ms in (-3_600_000, -30_000, 30_000, 120_000, 3_600_000):
             with self.subTest(step_ms=step_ms):
                 store = Store(Path(self.temporary.name) / f"step{step_ms}.sqlite3")
                 self.addCleanup(store.close)
+                store.set_auto_start_breaks(True)
                 timer = LocalTimer(store)
 
                 def at(elapsed_ms: int, stepped_ms: int = 0):
@@ -281,17 +283,22 @@ class LocalTimerTests(unittest.TestCase):
                     store.set_meta("serverClockSample", sample(30_000, step_ms))
                     timer.state(auto_finish=True)
                 with at(61_000, step_ms):
-                    state = timer.state(auto_finish=True)
-                    self.assertEqual(state["status"], "completed")
-                    timer.primary()
-                start, finish = store.load()["pending"][:2]
-                self.assertEqual(finish["type"], "finish")
+                    timer.state(auto_finish=True)
+                start, finish, generated = store.load()["pending"]
+                self.assertEqual((finish["type"], generated["type"]), ("finish", "start"))
                 self.assertEqual(finish["observedElapsedMs"], 60_000)
-                self.assertEqual(
-                    parse_timestamp_ms(finish["occurredAt"])
-                    - parse_timestamp_ms(start["occurredAt"]),
-                    61_000,
-                )
+                started_ms = parse_timestamp_ms(start["occurredAt"])
+                for command in (finish, generated):
+                    self.assertEqual(
+                        parse_timestamp_ms(command["occurredAt"]) - started_ms, 60_000
+                    )
+                with at(65_000, step_ms), closing(Store(store.path)) as reopened:
+                    now_ms = physical_ms + 65_000 + step_ms
+                    running = reopened.projected_state(now_ms=now_ms).canonical_timer
+                    self.assertEqual(
+                        (running["phase"], running["status"], elapsed_ms(running, now_ms)),
+                        ("short_break", "running", 5_000),
+                    )
 
     def test_completion_advances_through_repeating_pomodoro_cycle(self) -> None:
         expected_breaks = [

@@ -745,10 +745,6 @@ class StorageTests(unittest.TestCase):
     def test_automatic_finish_uses_server_clock_offset(self) -> None:
         base_ms = 1_700_000_000_000
         durations = self.store.load()["settings"]["durationsMs"]
-        start = self.store.queue_command(
-            "start", None, "short_break", durations, now_ms=base_ms
-        )
-        timer, _history = rebuild_optimistic(None, [], [start])
         self.store.set_meta(
             "serverClockSample",
             {
@@ -760,6 +756,14 @@ class StorageTests(unittest.TestCase):
             },
         )
         self.store._trusted_time_anchor = None
+        with patch.multiple(
+            "pomodorough.storage.time",
+            time=lambda: base_ms / 1_000,
+            monotonic_ns=lambda: 1_000 * 1_000_000,
+        ):
+            start = self.store.queue_command("start", None, "short_break", durations)
+        self.assertEqual(start["occurredAt"], utc_timestamp(base_ms + 14_000))
+        timer = self.store.projected_state(now_ms=base_ms).canonical_timer
         elapsed_ms = durations["short_break"]
 
         with patch(
