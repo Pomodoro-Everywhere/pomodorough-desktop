@@ -596,9 +596,11 @@ class LocalTimer:
             return
         if self.current_timer().get("status") in ACTIVE_STATUSES:
             raise InvalidAction(self.strings.text("error.phase_active"))
-        shown_timer_id = self.board_timer_id
-        self._claim_unfinished_completion(now_ms)
-        self._store_action(lambda: self.store.skip_phase(shown_timer_id, now_ms))
+        self._store_action(
+            lambda: self.store.skip_phase(
+                self.selected_phase, self.board_timer_id, now_ms
+            )
+        )
         self.reload(now_ms=now_ms)
 
     def _prepare_typed_task(

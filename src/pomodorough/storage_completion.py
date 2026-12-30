@@ -32,6 +32,15 @@ def reset_preview_plan_failure_count() -> None:
     _preview_plan_failures = 0
 
 
+def needs_finish(timer: dict[str, Any] | None) -> bool:
+    """Whether the timer ran out on its own and no finish was saved for it."""
+    return (
+        timer is not None
+        and timer.get("status") == "completed"
+        and (timer.get("lastIntent") or {}).get("type") != "finish"
+    )
+
+
 def presented_timer(
     projection: ProjectionApplyV2,
     snapshot: dict[str, Any],
