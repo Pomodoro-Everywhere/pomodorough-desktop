@@ -5,7 +5,7 @@ from __future__ import annotations
 from contextlib import nullcontext
 import struct
 import time
-from typing import Any
+from typing import Any, Callable
 
 from .iroh_protocol import MAX_FRAME_BODY, IrohProtocolError
 from .iroh_v3_sync import IrohV3RoomSession
@@ -60,6 +60,7 @@ async def exchange_v3_initiator(
     *,
     now_ms: int | None = None,
     lock: Any = None,
+    on_applied: Callable[[int], None] | None = None,
 ) -> int:
     """Run one bidirectional Event Log v3 delta exchange as the connecting peer."""
     send, recv = stream.send(), stream.recv()
@@ -71,6 +72,8 @@ async def exchange_v3_initiator(
     peer_delta = await read_v3_frame(recv)
     with guard:
         accepted = session.apply_delta_frame(peer_id, peer_delta, ts_ms)
+        if on_applied is not None:
+            on_applied(accepted)
     peer_hello = await read_v3_frame(recv)
     with guard:
         local_delta = session.handle_hello_frame(peer_id, peer_hello)
@@ -89,6 +92,7 @@ async def exchange_v3_responder(
     *,
     now_ms: int | None = None,
     lock: Any = None,
+    on_applied: Callable[[int], None] | None = None,
 ) -> int:
     """Run one bidirectional Event Log v3 delta exchange as the accepting peer."""
     send, recv = stream.send(), stream.recv()
@@ -103,6 +107,8 @@ async def exchange_v3_responder(
     peer_delta = await read_v3_frame(recv)
     with guard:
         accepted = session.apply_delta_frame(peer_id, peer_delta, ts_ms)
+        if on_applied is not None:
+            on_applied(accepted)
     if hasattr(send, "finish"):
         await send.finish()
     return accepted

@@ -518,6 +518,7 @@ class IrohService(QObject):
                     or origin != (store.replication_mode, store.active_iroh_room_id)):
                 raise IrohProtocolError("Iroh room join was superseded.")
             store.activate_joined_iroh_room(room_id)
+            self._v3_session = None
             self.join_pending = False
             self.join_outcome = "joined"
             self.projection_changed.emit()
@@ -646,7 +647,10 @@ class IrohService(QObject):
         store = self._store
         if store is None or not hasattr(store, "connection"):
             return self._v3_session
-        if not EventLogRuntime(store).is_active():
+        if store.replication_mode != "iroh" or store.active_iroh_room_id != room_id:
+            return None
+        marker = EventLogRuntime(store).cutover()
+        if not (isinstance(marker, dict) and marker.get("active") is True and marker.get("roomId") == room_id):
             return None
         core = getattr(store, "_shared_core", None) or SharedCore()
         peers = [peer["endpointId"] for peer in store.iroh_peers(room_id)]
@@ -656,12 +660,17 @@ class IrohService(QObject):
         )
         return self._v3_session
 
-    def _install_v3_projection(self) -> None:
+    def _reconcile_v3_projection_locked(self, accepted: int) -> bool:
+        if accepted > 0:
+            self._v3_projection_dirty = True
+        if not getattr(self, "_v3_projection_dirty", False):
+            return False
         store = self._store
         if store is None:
-            return
-        with self.workspace_lock:
-            EventLogRuntime(store).install_current_projection()
+            return False
+        EventLogRuntime(store).install_current_projection()
+        self._v3_projection_dirty = False
+        return True
 
     def _active_v3_session(self, peer_id: str) -> IrohV3RoomSession | None:
         session = self._v3_session
@@ -679,17 +688,22 @@ class IrohService(QObject):
         if session is None:
             connection.close(1, b"v3 session unavailable")
             return
+        changed = False
+
+        def on_applied(accepted: int) -> None:
+            nonlocal changed
+            changed = self._reconcile_v3_projection_locked(accepted) or changed
+
         try:
             async with asyncio.timeout(self.HANDSHAKE_TIMEOUT):
                 stream = await connection.accept_bi()
             async with asyncio.timeout(30):
-                accepted = await exchange_v3_responder(
-                    stream, session, peer_id, lock=self.workspace_lock
+                await exchange_v3_responder(
+                    stream, session, peer_id, lock=self.workspace_lock, on_applied=on_applied
                 )
-            if accepted > 0:
-                self._install_v3_projection()
-                self.workspace_updated.emit()
         finally:
+            if changed:
+                self.projection_changed.emit()
             connection.close(0, b"done")
 
     async def _sync_peer_v3(self, endpoint_addr: Any, expected_peer_id: str) -> bool:
@@ -704,17 +718,22 @@ class IrohService(QObject):
         if str(connection.remote_id()) != expected_peer_id:
             connection.close(1, b"peer identity mismatch")
             raise IrohProtocolError("Connected peer identity changed.")
+        changed = False
+
+        def on_applied(accepted: int) -> None:
+            nonlocal changed
+            changed = self._reconcile_v3_projection_locked(accepted) or changed
+
         try:
             async with asyncio.timeout(30):
                 stream = await connection.open_bi()
-                accepted = await exchange_v3_initiator(
-                    stream, session, expected_peer_id, lock=self.workspace_lock
+                await exchange_v3_initiator(
+                    stream, session, expected_peer_id, lock=self.workspace_lock, on_applied=on_applied
                 )
-            if accepted > 0:
-                self._install_v3_projection()
-                self.workspace_updated.emit()
             return True
         finally:
+            if changed:
+                self.projection_changed.emit()
             connection.close(0, b"done")
 
     async def _handle_incoming(self, connection: Any, generation: int) -> None:

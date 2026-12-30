@@ -148,3 +148,76 @@ def test_initiator_waits_for_responder_eof_before_returning() -> None:
     assert store_a.reduce(t0 + 900_000, include_fingerprint=True)["fingerprint"] == (
         store_b.reduce(t0 + 900_000, include_fingerprint=True)["fingerprint"]
     )
+
+
+class _MemorySecretStore:
+    def __init__(self) -> None:
+        self._data: dict[str, bytes] = {}
+
+    def load(self, key: str) -> bytes | None:
+        return self._data.get(key)
+
+    def save(self, key: str, value: bytes) -> None:
+        self._data[key] = bytes(value)
+
+    def delete(self, key: str) -> None:
+        self._data.pop(key, None)
+
+
+def test_cloud_event_log_is_never_exported_to_joined_iroh_room(tmp_path: Any) -> None:
+    from pomodorough.iroh_network import IrohService
+    from pomodorough.storage import Store
+
+    store = Store(tmp_path / "cloud_then_room.db", iroh_secret_store=_MemorySecretStore())
+    core = SharedCore()
+    # Activate a cloud event log containing a private task.
+    task_id = core.dispatch("task.identity.v1", {"title": "Private Cloud Task"})["id"]
+    log_store = EventLogSyncStore(store.connection, store.device_id, core.dispatch)
+    log_store.record_local_action(
+        {"type": "task.upsert", "taskId": task_id, "title": "Private Cloud Task"},
+        1_760_000_000_000,
+    )
+    with store._immediate_transaction():
+        store._set_meta("eventLogCutover", {"ownerId": "user-1", "revision": 1, "active": True})
+
+    # Create and join an Iroh room; _ensure_v3_session must refuse unscoped cloud event logs.
+    room_secret = secrets.token_bytes(32)
+    room_id = store.create_iroh_room(room_secret, "Team Room")
+    service = IrohService(tmp_path / "cloud_then_room.db", store.device_id)
+    service._store = store
+    assert service._ensure_v3_session(room_id, room_secret) is None
+
+
+def test_initiator_runs_on_applied_even_when_peer_hello_is_truncated() -> None:
+    core_call = _core_call()
+    secret = secrets.token_bytes(32)
+    store_a, session_a = _make_session("dev-a-001", secret, ["peer-a", "peer-b"], core_call)
+    store_b, session_b = _make_session("dev-b-002", secret, ["peer-a", "peer-b"], core_call)
+
+    t0 = 1_760_000_000_000
+    store_b.record_local_action({"type": "pref.autoStart", "enabled": True}, t0)
+
+    a_to_b, b_to_a = _QueuePipe(), _QueuePipe()
+    stream_a = _StreamPair(a_to_b, b_to_a)
+    applied_counts: list[int] = []
+
+    async def responder_drops_before_hello() -> None:
+        from pomodorough.iroh_v3_transport import read_v3_frame, write_v3_frame
+
+        peer_hello = await read_v3_frame(a_to_b)
+        delta = session_b.handle_hello_frame("peer-a", peer_hello)
+        await write_v3_frame(b_to_a, delta)
+        await b_to_a.finish()  # Truncates before responder sends its hello frame.
+
+    async def run() -> None:
+        await asyncio.gather(
+            exchange_v3_initiator(
+                stream_a, session_a, "peer-b", now_ms=t0 + 1000, on_applied=applied_counts.append
+            ),
+            responder_drops_before_hello(),
+        )
+
+    with pytest.raises(IrohProtocolError):
+        asyncio.run(run())
+    assert applied_counts == [1]
+    assert store_a.reduce(t0 + 2000)["autoStartBreaks"] is True
