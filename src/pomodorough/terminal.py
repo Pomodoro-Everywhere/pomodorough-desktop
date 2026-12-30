@@ -455,6 +455,9 @@ class LocalTimer:
                     now_ms=now_ms,
                     generate_auto_break=command_type == "finish",
                     automatic=automatic,
+                    # A start is stamped with server time, so an automatic
+                    # finish must be too.
+                    use_server_clock=True if automatic else None,
                     open_ended=open_ended,
                     planned_duration_ms=planned_duration_ms,
                 )

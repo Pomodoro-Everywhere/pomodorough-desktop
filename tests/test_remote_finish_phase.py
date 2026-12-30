@@ -160,6 +160,43 @@ class RemoteFinishPhaseTests(unittest.TestCase):
             self.store.load()["settings"]["selectedPhase"], "long_break"
         )
 
+    def _finish_focuses_without_breaks(self, count, first_revision=1):
+        """Another device runs back-to-back focuses while this one watches."""
+        history = []
+        for index in range(1, count + 1):
+            revision = first_revision + index * 2
+            running = {
+                "id": f"remote-focus-{index}",
+                "phase": "focus",
+                "status": "running",
+                "plannedDurationMs": 25 * 60_000,
+                "elapsedAtAnchorMs": 0,
+                "anchorAt": utc_timestamp(index * 60_000 - 1_000),
+            }
+            self._apply_remote(list(history), revision, timer=running)
+            history.insert(0, _focus_item(index, utc_timestamp(index * 60_000)))
+            self._apply_remote(list(history), revision + 1)
+        return history
+
+    def test_fourth_remote_focus_without_breaks_advances_to_long_break(self):
+        self._finish_focuses_without_breaks(4)
+        self.assertEqual(self.store.load()["settings"]["selectedPhase"], "long_break")
+
+    def test_fourth_remote_focus_keeps_a_break_picked_by_hand(self):
+        history = self._finish_focuses_without_breaks(3)
+        self.store.set_selected_phase("short_break")
+        history.insert(0, _focus_item(4, utc_timestamp(240_000)))
+        self._apply_remote(history, 20)
+        self.assertEqual(self.store.load()["settings"]["selectedPhase"], "short_break")
+
+    def test_cancelling_the_fourth_remote_focus_undoes_the_long_break(self):
+        history = self._finish_focuses_without_breaks(4)
+        self.assertEqual(self.store.load()["settings"]["selectedPhase"], "long_break")
+        fourth = dict(history[0], status="cancelled", commandId="remote-cancel")
+        del fourth["completedAt"]
+        self._apply_remote([fourth, *history[1:]], 20)
+        self.assertEqual(self.store.load()["settings"]["selectedPhase"], "focus")
+
     def test_remote_empty_history_is_noop(self):
         self._apply_remote([], 1)
         self.assertEqual(self.store.load()["settings"]["selectedPhase"], "focus")
