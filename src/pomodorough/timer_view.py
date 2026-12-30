@@ -580,6 +580,7 @@ class ClockWidget(QWidget):
         self.open_ended = False
         self.task_text = ""
         self._ended = False
+        self._hide_status_badge = False
         self.setAccessibleName(self.strings.text("status.timer_accessible"))
         # Med: keyboard/screen-reader reachable; Tab focuses the dial and
         # assistive tech announces name + description.
@@ -660,6 +661,8 @@ class ClockWidget(QWidget):
             self.updateGeometry()
 
     def _visible_status(self) -> str:
+        if self._hide_status_badge:
+            return ""
         for state, symbol in (("idle", ""), ("running", "▶︎"), ("paused", "⏸︎")):
             if self.status_text.upper() == self.strings.text(f"status.rail.{state}").upper():
                 return symbol
@@ -804,6 +807,7 @@ class ClockWidget(QWidget):
         ended: bool = False,
         open_ended: bool = False,
         task_text: str | None = None,
+        hide_status_badge: bool = False,
     ) -> None:
         self._animate_dial(phase_id, dots)
         digits_changed = len(time_text) != len(self.time_text)
@@ -813,6 +817,7 @@ class ClockWidget(QWidget):
         self.phase_text = phase.upper()
         self.status_text = status.upper()
         self.open_ended = bool(open_ended) and not ended
+        self._hide_status_badge = bool(hide_status_badge)
         self.progress = max(0.0, min(1.0, progress))
         # A completed timer previews the next interval. Land at its starting point
         # so an automatic break can begin without snapping back from the zenith.
@@ -843,6 +848,7 @@ class ClockWidget(QWidget):
             self.phase_text,
             self.phase_id,
             self.status_text,
+            self._hide_status_badge,
             ended,
             self.open_ended,
             self.tick_count,
@@ -867,7 +873,11 @@ class ClockWidget(QWidget):
         if self.hasFocus():
             painter.setPen(QPen(QColor(signal_accent(self.palette())), 3))
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRect(rect.adjusted(2, 2, -2, -2))
+            if self._compact_readout:
+                painter.drawRect(rect.adjusted(2, 2, -2, -2))
+            else:
+                dial_rect = _ClockGeometry.for_widget(self).dial
+                painter.drawEllipse(dial_rect.adjusted(2, 2, -2, -2))
 
     def _dial_background_pixmap(self, geometry: _ClockGeometry) -> QPixmap | None:
         width, height = self.width(), self.height()

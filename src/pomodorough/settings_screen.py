@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from PySide6.QtCore import QPointF, Qt, Signal
-from PySide6.QtGui import QPainter, QPainterPath, QPalette
+from PySide6.QtGui import QPainter, QPainterPath, QPalette, QWheelEvent
 from PySide6.QtWidgets import (
     QApplication,
     QFormLayout,
@@ -44,6 +44,16 @@ def _coerced_minutes(raw: Any, phase: str) -> int:
 
 class _ArrowSpinBox(QSpinBox):
     """QSpinBox that paints legible vector up/down triangles on KDE/Fusion."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        if not self.hasFocus():
+            event.ignore()
+            return
+        super().wheelEvent(event)
 
     def paintEvent(self, event: Any) -> None:
         super().paintEvent(event)

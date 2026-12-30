@@ -65,7 +65,9 @@ class IrohInteropAndTaskPlansTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_hello_capabilities_accepts_unknown_and_both_retarget_names(self) -> None:
-        self.assertEqual(PEER_CAPABILITIES, ("retarget-v1", "task-plans-v1"))
+        self.assertEqual(
+            PEER_CAPABILITIES, ("retarget-v1", "task-plans-v1", "peer-gossip-v1")
+        )
         self.assertIn("taskPlan", DOMAINS)
         room_id = self.store.create_iroh_room(bytes(range(32)))
         hello = {

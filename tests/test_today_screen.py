@@ -168,6 +168,13 @@ class TodayScreenTests(unittest.TestCase):
 
                 window._issue("cancel")
                 app.processEvents()
+                # S5: idle focus dial keeps showing the selected active task.
+                self.assertEqual(window.clock.task_text, "Write quarterly report")
+
+                window.store.set_selected_task_id(None)
+                window._load_state()
+                window._render()
+                app.processEvents()
                 self.assertEqual(window.clock.task_text, "")
 
     def test_row_rest_vs_focus_actions_and_keyboard_reorder(self) -> None:

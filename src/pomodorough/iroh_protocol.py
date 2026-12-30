@@ -692,7 +692,7 @@ def _valid_cursor(cursor: Any) -> bool:
     return _valid_reference({"domain": domain, "id": identifier})
 
 
-PEER_CAPABILITIES = ("retarget-v1", "task-plans-v1")
+PEER_CAPABILITIES = ("retarget-v1", "task-plans-v1", "peer-gossip-v1")
 
 
 def _validate_hello_message(message: dict[str, Any], base: set[str]) -> None:
@@ -812,6 +812,49 @@ def _validate_operations_result(
         raise IrohProtocolError("Operation result contains duplicate records.")
 
 
+def _validate_peers_message(message: dict[str, Any], base: set[str]) -> None:
+    _exact_keys(message, base)
+
+
+def _validate_peer_entry(entry: Any) -> str:
+    if not isinstance(entry, dict):
+        raise IrohProtocolError("Peer entry is invalid.")
+    _exact_keys(
+        entry,
+        {"endpointId", "endpointTicket", "deviceId"},
+        {"displayName"},
+    )
+    endpoint_id = entry["endpointId"]
+    ticket = entry["endpointTicket"]
+    display_name = entry.get("displayName")
+    endpoint_size = _utf8_length(endpoint_id)
+    ticket_size = _utf8_length(ticket)
+    if (
+        endpoint_size is None
+        or not 1 <= endpoint_size <= 256
+        or ticket_size is None
+        or not 1 <= ticket_size <= MAX_ENDPOINT_TICKET
+        or not valid_identifier(entry["deviceId"])
+        or display_name is not None
+        and not _valid_room_name(display_name)
+    ):
+        raise IrohProtocolError("Peer entry fields are invalid.")
+    return endpoint_id
+
+
+def _validate_peers_result(message: dict[str, Any], base: set[str]) -> None:
+    _exact_keys(message, base | {"peers"})
+    peers = message["peers"]
+    if not isinstance(peers, list) or len(peers) > MAX_PEERS:
+        raise IrohProtocolError("Peers result is invalid.")
+    seen: set[str] = set()
+    for entry in peers:
+        endpoint_id = _validate_peer_entry(entry)
+        if endpoint_id in seen:
+            raise IrohProtocolError("Peers result contains duplicate endpoints.")
+        seen.add(endpoint_id)
+
+
 def _validate_error_message(message: dict[str, Any], base: set[str]) -> None:
     _exact_keys(message, base | {"code", "message", "retryable"})
     message_size = _utf8_length(message["message"])
@@ -846,6 +889,8 @@ def validate_message(message: Any) -> dict[str, Any]:
         "inventoryResult": _validate_inventory_result,
         "operations": _validate_operations_message,
         "operationsResult": _validate_operations_result,
+        "peers": _validate_peers_message,
+        "peersResult": _validate_peers_result,
         "error": _validate_error_message,
     }
     validator = validators.get(kind) if isinstance(kind, str) else None
