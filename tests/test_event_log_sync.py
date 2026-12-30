@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import copy
 import sqlite3
 from pathlib import Path
+from typing import Any
 
 from pomodorough.event_log_sync import CompactionPolicy, EventLogSyncStore
 from pomodorough.shared_core import SharedCore
@@ -303,3 +305,65 @@ def test_desktop_handles_null_seq_advances_clock_and_resets_origin_seq() -> None
     )
     ev2 = store.record_local_action({"type": "pref.autoStart", "enabled": True}, base_ms + 200_000)
     assert ev2["originSeq"] == 1
+
+
+def _store_with_scripted_core(next_state: dict[str, Any]) -> tuple[sqlite3.Connection, EventLogSyncStore]:
+    """A store whose Core answers every page with a copy of next_state."""
+
+    def core_call(operation: str, _payload: dict[str, Any]) -> dict[str, Any]:
+        assert operation == "eventLog.engine.applySyncResponse.v1"
+        return {"state": copy.deepcopy(next_state), "outcome": {}}
+
+    conn = sqlite3.connect(":memory:")
+    return conn, EventLogSyncStore(conn, "desktop", core_call)
+
+
+def _engine_state() -> dict[str, Any]:
+    def event(name: str, origin_seq: int, **extra: Any) -> dict[str, Any]:
+        return {
+            "id": name, "deviceId": "desktop", "originSeq": origin_seq, "atMs": 1000 + origin_seq,
+            "action": {"type": "pref.autoStart", "enabled": True}, **extra,
+        }
+
+    return {
+        "deviceId": "desktop", "logEpoch": 1, "lastSeq": 3, "nextOriginSeq": 6, "maxAtMs": 1005,
+        "snapshot": None,
+        "syncedEvents": {f"synced-{n}": event(f"synced-{n}", n, seq=n) for n in (1, 2, 3)},
+        "pendingEvents": {"pending-a": event("pending-a", 4), "pending-b": event("pending-b", 5)},
+        "rejectedEvents": [{"id": "z", "reason": "first"}, {"id": "a", "reason": "second"}],
+        "peerCursors": {"phone": {"vectorClock": {"desktop": 3}, "lastSeenAtMs": 7}},
+        "restampAttempts": {"pending-a": 1},
+    }
+
+
+def test_page_writes_only_changed_rows() -> None:
+    state = _engine_state()
+    conn, store = _store_with_scripted_core(state)
+    store.apply_sync_response({})
+    assert store._load_engine_state() == state
+
+    before = conn.total_changes
+    store.apply_sync_response({})
+    assert conn.total_changes - before == 1, "only the cursor row"
+
+    state["syncedEvents"]["synced-4"] = {**state["pendingEvents"].pop("pending-a"), "id": "synced-4", "seq": 4}
+    del state["syncedEvents"]["synced-1"]
+    state["syncedEvents"]["synced-2"]["atMs"] = 5000
+    state["restampAttempts"] = {}
+    before = conn.total_changes
+    store.apply_sync_response({})
+    assert store._load_engine_state() == state
+    assert conn.total_changes - before == 7, "cursor, one insert, one replaced row, three deletes"
+
+
+def test_page_can_trade_pending_origin_numbers_and_reorder_rejected() -> None:
+    state = _engine_state()
+    _conn, store = _store_with_scripted_core(state)
+    store.apply_sync_response({})
+    first, second = state["pendingEvents"].values()
+    first["originSeq"], second["originSeq"] = second["originSeq"], first["originSeq"]
+    state["rejectedEvents"].reverse()
+    store.apply_sync_response({})
+    assert store._load_engine_state() == state
+    assert [event["id"] for event in store.pending_events()] == ["pending-b", "pending-a"]
+    assert [item["id"] for item in store.rejected_events()] == ["a", "z"]
