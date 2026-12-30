@@ -207,6 +207,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
             "--hidden-import pomodorough.oauth_production_signoff", workflow
         )
         self.assertIn("--collect-all wasmtime", workflow)
+        self.assertIn("--collect-all iroh", workflow)
+        self.assertIn("from iroh import Endpoint", WINDOWS_LAUNCHER.read_text(encoding="utf-8"))
         self.assertIn("WaitForExit(120000)", workflow)
 
     def test_final_platform_artifacts_execute_shared_core(self) -> None:
