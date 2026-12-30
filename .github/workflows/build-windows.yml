@@ -81,6 +81,7 @@ jobs:
             --hidden-import pomodorough.oauth_artifact_verifier `
             --hidden-import pomodorough.oauth_production_signoff `
             --collect-all wasmtime `
+            --collect-all iroh `
             deploy/windows/launcher.py
 
       - name: Smoke test executable
