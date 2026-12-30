@@ -86,6 +86,9 @@ _SCHEMA_STATEMENTS = (
 )
 
 
+_EVENT_COLUMNS = ("id", "device_id", "origin_seq", "at_ms", "action_json")
+
+
 def _normalize_snapshot(snap: Any) -> Any:
     if not isinstance(snap, dict):
         return snap
@@ -192,65 +195,58 @@ class EventLogSyncStore:
                 snap_json,
             ),
         )
-        self._replace_events_tables(state)
-        self._replace_auxiliary_tables(state)
-
-    def _replace_events_tables(self, state: dict[str, Any]) -> None:
-        self._conn.execute("DELETE FROM event_log_synced")
-        self._conn.execute("DELETE FROM event_log_pending")
-        self._conn.executemany(
-            "INSERT INTO event_log_synced(id, seq, device_id, origin_seq, at_ms, action_json) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (
-                (
-                    ev["id"],
-                    int(ev.get("seq") or 0),
-                    ev["deviceId"],
-                    int(ev["originSeq"]),
-                    int(ev["atMs"]),
-                    json.dumps(ev["action"], separators=(",", ":"), sort_keys=True),
-                )
-                for ev in (state.get("syncedEvents") or {}).values()
-            ),
+        self._save_events(state)
+        self._save_rejected(state.get("rejectedEvents") or ())
+        self._save_rows(
+            "event_log_restamp",
+            ("id", "attempts"),
+            [(eid, int(cnt)) for eid, cnt in (state.get("restampAttempts") or {}).items()],
         )
-        self._conn.executemany(
-            "INSERT INTO event_log_pending(id, device_id, origin_seq, at_ms, action_json) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (
-                (
-                    ev["id"],
-                    ev["deviceId"],
-                    int(ev["originSeq"]),
-                    int(ev["atMs"]),
-                    json.dumps(ev["action"], separators=(",", ":"), sort_keys=True),
-                )
-                for ev in (state.get("pendingEvents") or {}).values()
-            ),
-        )
-
-    def _replace_auxiliary_tables(self, state: dict[str, Any]) -> None:
-        self._conn.execute("DELETE FROM event_log_rejected")
-        self._conn.executemany(
-            "INSERT INTO event_log_rejected(id, payload_json) VALUES (?, ?)",
-            (
-                (item["id"], json.dumps(item, separators=(",", ":")))
-                for item in (state.get("rejectedEvents") or ())
-            ),
-        )
-        self._conn.execute("DELETE FROM event_log_restamp")
-        self._conn.executemany(
-            "INSERT INTO event_log_restamp(id, attempts) VALUES (?, ?)",
-            ((eid, int(cnt)) for eid, cnt in (state.get("restampAttempts") or {}).items()),
-        )
-        self._conn.execute("DELETE FROM event_log_peers")
-        self._conn.executemany(
-            "INSERT INTO event_log_peers(peer_device_id, vector_clock_json, last_seen_at_ms) "
-            "VALUES (?, ?, ?)",
-            (
+        self._save_rows(
+            "event_log_peers",
+            ("peer_device_id", "vector_clock_json", "last_seen_at_ms"),
+            [
                 (pid, json.dumps(cur.get("vectorClock") or {}), int(cur.get("lastSeenAtMs") or 0))
                 for pid, cur in (state.get("peerCursors") or {}).items()
-            ),
+            ],
         )
+
+    def _save_events(self, state: dict[str, Any]) -> None:
+        synced = (state.get("syncedEvents") or {}).values()
+        self._save_rows(
+            "event_log_synced",
+            (*_EVENT_COLUMNS, "seq"),
+            [(*_event_values(ev), int(ev.get("seq") or 0)) for ev in synced],
+        )
+        pending = (state.get("pendingEvents") or {}).values()
+        self._save_rows("event_log_pending", _EVENT_COLUMNS, [_event_values(ev) for ev in pending])
+
+    def _save_rows(self, table: str, columns: tuple[str, ...], rows: list[tuple[Any, ...]]) -> None:
+        """Make the table hold exactly these rows, writing only the differences.
+
+        The first column is the primary key. Rows that go or change are deleted before
+        any insert, because renumbered pending events may trade unique origin numbers.
+        """
+        names = ", ".join(columns)
+        stored = {row[0]: tuple(row) for row in self._conn.execute(f"SELECT {names} FROM {table}")}
+        wanted = {row[0]: row for row in rows}
+        self._conn.executemany(
+            f"DELETE FROM {table} WHERE {columns[0]} = ?",
+            [(key,) for key, row in stored.items() if wanted.get(key) != row],
+        )
+        self._conn.executemany(
+            f"INSERT INTO {table}({names}) VALUES ({', '.join('?' * len(columns))})",
+            [row for key, row in wanted.items() if stored.get(key) != row],
+        )
+
+    def _save_rejected(self, rejected: Any) -> None:
+        """Rewrite the list when it changed: its order is the insertion order."""
+        rows = [(item["id"], json.dumps(item, separators=(",", ":"))) for item in rejected]
+        stored = self._conn.execute("SELECT id, payload_json FROM event_log_rejected ORDER BY position")
+        if [tuple(row) for row in stored] == rows:
+            return
+        self._conn.execute("DELETE FROM event_log_rejected")
+        self._conn.executemany("INSERT INTO event_log_rejected(id, payload_json) VALUES (?, ?)", rows)
 
     def record_local_action(
         self,
@@ -283,13 +279,7 @@ class EventLogSyncStore:
             self._conn.execute(
                 "INSERT INTO event_log_pending(id, device_id, origin_seq, at_ms, action_json) "
                 "VALUES (?, ?, ?, ?, ?)",
-                (
-                    ev["id"],
-                    ev["deviceId"],
-                    int(ev["originSeq"]),
-                    int(ev["atMs"]),
-                    json.dumps(ev["action"], separators=(",", ":"), sort_keys=True),
-                ),
+                _event_values(ev),
             )
             self._conn.execute(
                 "UPDATE event_log_meta SET next_origin_seq = ?, max_at_ms = ? WHERE singleton = 1",
@@ -487,6 +477,17 @@ def _normalize_response(response: dict[str, Any], state: dict[str, Any]) -> dict
         "events": list(response.get("events") or ()),
         "fingerprint": response.get("fingerprint"),
     }
+
+
+def _event_values(event: dict[str, Any]) -> tuple[Any, ...]:
+    """Values for _EVENT_COLUMNS."""
+    return (
+        event["id"],
+        event["deviceId"],
+        int(event["originSeq"]),
+        int(event["atMs"]),
+        json.dumps(event["action"], separators=(",", ":"), sort_keys=True),
+    )
 
 
 def _row_to_event(row: sqlite3.Row, include_seq: bool) -> dict[str, Any]:
