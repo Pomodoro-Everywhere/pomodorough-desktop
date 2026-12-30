@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from pomodorough.core import task_from_title
+from pomodorough.core import parse_timestamp_ms, task_from_title
 from pomodorough.storage import Store
 from pomodorough.terminal import InvalidAction, LocalTimer
 from pomodorough.tui import build_lines, handle_key
@@ -181,6 +181,58 @@ class LocalTimerTests(unittest.TestCase):
         ):
             state = self.timer.state(auto_finish=True)
         self.assertEqual(state["status"], "completed")
+
+    def _automatic_finish_after_start_ms(self, noticed_ms: int, reopen: bool) -> int:
+        """Milliseconds between Start and its automatic finish, as sent."""
+        physical_ms = 1_800_000_000_000
+        store = Store(Path(self.temporary.name) / f"{noticed_ms}-{reopen}.sqlite3")
+        self.addCleanup(lambda: store.close())
+        store.set_meta(
+            "serverClockSample",
+            {
+                "offsetMs": 90_000,
+                "uncertaintyMs": 20,
+                "acquiredPhysicalMs": physical_ms,
+                "acquiredMonotonicMs": 10_000,
+                "acquiredTrustedMs": physical_ms + 90_000,
+            },
+        )
+
+        def at(elapsed_ms: int):
+            return patch.multiple(
+                "pomodorough.storage.time",
+                time=lambda: (physical_ms + elapsed_ms) / 1_000,
+                monotonic_ns=lambda: (10_000 + elapsed_ms) * 1_000_000,
+            )
+
+        timer = LocalTimer(store)
+        with at(0):
+            timer.issue("start", minutes=1)
+        with at(noticed_ms):
+            if reopen:
+                store.close()
+                store = Store(store.path)
+                timer = LocalTimer(store)
+            state = timer.state(auto_finish=True)
+        self.assertEqual(state["status"], "completed")
+        start, finish = store.load()["pending"]
+        self.assertEqual(finish["type"], "finish")
+        return parse_timestamp_ms(finish["occurredAt"]) - parse_timestamp_ms(
+            start["occurredAt"]
+        )
+
+    def test_automatic_finish_uses_the_same_clock_as_start(self) -> None:
+        # A process that did not watch the timer ends it when it notices.
+        for noticed_ms, reopen, expected_ms in (
+            (61_000, False, 60_000),
+            (3_600_000, False, 60_000),
+            (3_600_000, True, 3_600_000),
+        ):
+            with self.subTest(noticed_ms=noticed_ms, reopen=reopen):
+                self.assertEqual(
+                    self._automatic_finish_after_start_ms(noticed_ms, reopen),
+                    expected_ms,
+                )
 
     def test_completion_advances_through_repeating_pomodoro_cycle(self) -> None:
         expected_breaks = [

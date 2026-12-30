@@ -229,6 +229,7 @@ class _CommandQueueContext:
     timer: dict[str, Any] | None
     selected_task_id: str | None
     generates_break: bool
+    use_monotonic: bool
 
 
 @dataclass(frozen=True)
@@ -2443,6 +2444,9 @@ class Store:
         return _CommandQueueContext(
             effective_now_ms, timer, selected_task_id,
             policy.reserve_generated_break,
+            # The projected time already holds the planned end of a timer that
+            # this process watched. The monotonic clock would replace it.
+            use_monotonic=use_server_clock and not automatic,
         )
 
 
@@ -2458,7 +2462,7 @@ class Store:
             sequence_count=count,
             clock_count=count,
             use_server_clock=use_server_clock,
-            use_monotonic=use_server_clock,
+            use_monotonic=context.use_monotonic,
         )
         command_ids = self._reserve_uuid7_ids(clocks[0][0], count)
         command = self._queue_command(
