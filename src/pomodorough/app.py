@@ -41,14 +41,17 @@ def _instance_lock() -> QLockFile:
     return QLockFile(str(data_home / "pomodorough.lock"))
 
 
-def _legacy_instance_lock_busy(primary_lock_path: Path) -> bool:
+def _legacy_instance_lock_busy(instance_lock: QLockFile) -> bool:
+    raw_name = instance_lock.fileName()
+    if not isinstance(raw_name, str) or not raw_name:
+        return False
     legacy_dir = QStandardPaths.writableLocation(
         QStandardPaths.StandardLocation.AppLocalDataLocation
     )
     if not legacy_dir:
         return False
     legacy_path = Path(legacy_dir) / "pomodorough.lock"
-    if legacy_path == primary_lock_path or not legacy_path.exists():
+    if legacy_path == Path(raw_name) or not legacy_path.exists():
         return False
     legacy_lock = QLockFile(str(legacy_path))
     if legacy_lock.tryLock(0):
@@ -80,7 +83,7 @@ def main() -> int:
     app, icon = _application()
 
     instance_lock = _instance_lock()
-    if _legacy_instance_lock_busy(Path(instance_lock.fileName())) or not instance_lock.tryLock(0):
+    if _legacy_instance_lock_busy(instance_lock) or not instance_lock.tryLock(0):
         return _report_second_instance()
 
     try:

@@ -1098,7 +1098,14 @@ class MainWindowViewMixin(
         message, waiting = self._save_status_message()
         self.network_screen.set_save_status(message)
         if hasattr(self, "settings_screen"):
-            if not self._has_sync_destination():
+            journal = getattr(self, "_completion_journal", None)
+            if journal is not None and journal.blocked:
+                self.settings_screen.set_sync_health(
+                    last_sync_text="",
+                    queue_count=0,
+                    summary_text=message,
+                )
+            elif not self._has_sync_destination():
                 self.settings_screen.set_sync_health(
                     last_sync_text="",
                     queue_count=0,
@@ -1111,7 +1118,6 @@ class MainWindowViewMixin(
                     summary_text=message,
                 )
             else:
-                journal = getattr(self, "_completion_journal", None)
                 has_completion_warning = bool(
                     getattr(self, "_completion_error", "")
                     or (journal is not None and journal.local_only and journal.pending)

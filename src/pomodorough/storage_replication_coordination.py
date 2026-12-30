@@ -480,6 +480,7 @@ class ReplicationTransactionCoordinator:
             auto_advanced=auto_advanced,
         )
         if decision is None:
+            self._rollback_cancelled_auto_advance(metadata, projection, prior_auto, auto_advanced)
             return
         timer_id, source_phase, derived = decision
         metadata["settings"]["selectedPhase"] = derived
@@ -489,6 +490,35 @@ class ReplicationTransactionCoordinator:
             "advanced_phase": derived,
             "selected_phase_version": version,
         }
+
+    @staticmethod
+    def _rollback_cancelled_auto_advance(
+        metadata: dict[str, Any],
+        projection: dict[str, Any],
+        prior_auto: Any,
+        auto_advanced: bool,
+    ) -> None:
+        if not auto_advanced or not isinstance(prior_auto, dict):
+            return
+        timer_id = prior_auto.get("timer_id")
+        source_phase = prior_auto.get("source_phase")
+        advanced_phase = prior_auto.get("advanced_phase")
+        if (
+            not isinstance(timer_id, str)
+            or not isinstance(source_phase, str)
+            or metadata["settings"].get("selectedPhase") != advanced_phase
+        ):
+            return
+        cancelled = any(
+            isinstance(item, dict)
+            and item.get("timerId") == timer_id
+            and item.get("status") == "cancelled"
+            for item in projection.get("history", ())
+        )
+        if not cancelled:
+            return
+        metadata["settings"]["selectedPhase"] = source_phase
+        metadata["automaticPhaseAdvance"] = None
 
     def missing_references(
         self,
