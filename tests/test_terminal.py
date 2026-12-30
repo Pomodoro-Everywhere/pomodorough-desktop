@@ -14,12 +14,13 @@ from pomodorough.tui import build_lines, handle_key
 class LocalTimerTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory()
+        # Runs after the other cleanups. Windows cannot delete an open database.
+        self.addCleanup(self.temporary.cleanup)
         self.store = Store(Path(self.temporary.name) / "state.sqlite3")
         self.timer = LocalTimer(self.store)
 
     def tearDown(self) -> None:
         self.store.close()
-        self.temporary.cleanup()
 
     def test_terminal_lifecycle_uses_shared_command_queue(self) -> None:
         self.timer.issue("start", phase="short-break", minutes=1, now_ms=1_000)
