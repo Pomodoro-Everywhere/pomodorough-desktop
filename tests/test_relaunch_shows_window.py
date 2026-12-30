@@ -15,6 +15,7 @@ from PySide6.QtCore import QEventLoop, QTimer
 from PySide6.QtNetwork import QLocalServer
 from PySide6.QtWidgets import QApplication
 
+from pomodorough import single_instance
 from pomodorough.single_instance import (
     ask_running_instance_to_show,
     listen_for_launches,
@@ -77,6 +78,17 @@ def test_a_second_launch_shows_the_running_window(listen, tmp_path: Path) -> Non
 
 def test_no_running_instance_takes_the_request(app, tmp_path: Path) -> None:
     assert not ask_running_instance_to_show(str(tmp_path / "pomodorough.lock"))
+
+
+def test_a_running_instance_that_does_not_answer_is_reported(
+    app, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lock_path = str(tmp_path / "pomodorough.lock")
+    busy = QLocalServer()
+    assert busy.listen(server_name(lock_path))
+    monkeypatch.setattr(single_instance, "_SHOWN_TIMEOUT_MS", 100)
+    assert not ask_running_instance_to_show(lock_path)
+    busy.close()
 
 
 def test_each_data_folder_has_its_own_name(tmp_path: Path) -> None:

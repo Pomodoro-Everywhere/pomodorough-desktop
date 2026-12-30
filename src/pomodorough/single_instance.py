@@ -11,6 +11,8 @@ from pathlib import Path
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
 _CONNECT_TIMEOUT_MS = 1_000
+_SHOWN_TIMEOUT_MS = 5_000
+_SHOWN = b"shown"
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -21,14 +23,14 @@ def server_name(lock_path: str) -> str:
 
 
 def ask_running_instance_to_show(lock_path: str) -> bool:
-    """Return whether a running instance took the request."""
+    """Return whether a running instance answered that it showed its window."""
     _allow_running_instance_to_take_focus()
     socket = QLocalSocket()
     socket.connectToServer(server_name(lock_path))
     if not socket.waitForConnected(_CONNECT_TIMEOUT_MS):
         return False
-    socket.disconnectFromServer()
-    return True
+    # The system accepts a connection even when the running instance hangs.
+    return socket.waitForReadyRead(_SHOWN_TIMEOUT_MS)
 
 
 def listen_for_launches(lock_path: str, show_window: Callable[[], None]) -> QLocalServer | None:
@@ -41,8 +43,10 @@ def listen_for_launches(lock_path: str, show_window: Callable[[], None]) -> QLoc
 
     def accept() -> None:
         while (connection := server.nextPendingConnection()) is not None:
-            connection.deleteLater()
-        show_window()
+            connection.disconnected.connect(connection.deleteLater)
+            show_window()
+            connection.write(_SHOWN)
+            connection.waitForBytesWritten(_CONNECT_TIMEOUT_MS)
 
     server.newConnection.connect(accept)
     name = server_name(lock_path)
