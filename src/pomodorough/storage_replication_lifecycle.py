@@ -339,6 +339,9 @@ class RoomWorkspaceLifecycle:
                 self._dependencies.workspace.deserialize(room["workspace"]),
                 projection,
             )
+            cutover = workspace.get("metadata", {}).get("eventLogCutover")
+            if not isinstance(cutover, dict) or cutover.get("roomId") != room_id:
+                workspace.setdefault("metadata", {})["eventLogCutover"] = None
             self._dependencies.connection.execute(
                 "UPDATE iroh_rooms SET return_workspace = ?, workspace = ? "
                 "WHERE room_id = ?",

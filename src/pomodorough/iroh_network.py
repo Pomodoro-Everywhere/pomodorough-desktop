@@ -13,6 +13,8 @@ from typing import Any, Coroutine
 
 from PySide6.QtCore import QObject, Signal
 
+from .event_log_runtime import EventLogRuntime
+from .event_log_sync import EventLogSyncStore
 from .failure_notice import describe_failure
 from .iroh_protocol import (
     ALPN,
@@ -32,8 +34,11 @@ from .iroh_protocol import (
     parse_invite,
     valid_identifier,
 )
+from .iroh_v3_sync import ALPN_V3, IrohV3RoomSession
+from .iroh_v3_transport import exchange_v3_initiator, exchange_v3_responder
 from .localization import Strings
 from .sentry_monitoring import capture_exception
+from .shared_core import SharedCore
 from .storage import Store
 from .secure_store import PlatformSecretStore
 from .uuid7 import reserve_uuid7
@@ -109,6 +114,7 @@ class IrohService(QObject):
         self._store: Store | None = None
         self._room_id: str | None = None
         self._room_secret: bytes | None = None
+        self._v3_session: IrohV3RoomSession | None = None
         self._endpoint_ticket: str | None = None
         self._accept_task: asyncio.Task[Any] | None = None
         self._periodic_task: asyncio.Task[Any] | None = None
@@ -367,6 +373,8 @@ class IrohService(QObject):
                 await self._emit_invite()
             return
         await self._stop_endpoint()
+        self._v3_session = None
+        self._ensure_v3_session(room_id, room_secret)
         owner = self._generation
         opened = await self._open_room_endpoint(iroh, owner)
         if opened is None:
@@ -387,7 +395,7 @@ class IrohService(QObject):
             iroh.EndpointOptions(
                 preset=iroh.preset_n0(),
                 secret_key=endpoint_secret,
-                alpns=[ALPN],
+                alpns=[ALPN_V3, ALPN] if self._v3_session is not None else [ALPN],
             )
         )
         if owner != self._generation or self._closing:
@@ -418,6 +426,7 @@ class IrohService(QObject):
         self._endpoint = endpoint
         self._room_id = room_id
         self._room_secret = room_secret
+        self._ensure_v3_session(room_id, room_secret)
         self._endpoint_ticket = str(iroh.EndpointTicket.from_addr(endpoint.addr()))
         self._relay_ready = relay_ready
         self._generation += 1
@@ -509,6 +518,7 @@ class IrohService(QObject):
                     or origin != (store.replication_mode, store.active_iroh_room_id)):
                 raise IrohProtocolError("Iroh room join was superseded.")
             store.activate_joined_iroh_room(room_id)
+            self._v3_session = None
             self.join_pending = False
             self.join_outcome = "joined"
             self.projection_changed.emit()
@@ -588,15 +598,21 @@ class IrohService(QObject):
         try:
             async with asyncio.timeout(self.HANDSHAKE_TIMEOUT):
                 connection = await (await incoming.accept()).connect()
-            if generation != self._generation or connection.alpn() != ALPN:
+            if generation != self._generation or connection.alpn() not in (ALPN, ALPN_V3):
                 connection.close(1, b"wrong protocol")
+                return
+            if connection.alpn() == ALPN_V3 and self._v3_session is None:
+                connection.close(1, b"v3 session unavailable")
                 return
             if self._authenticated_connections >= self.MAX_AUTHENTICATED_CONNECTIONS:
                 connection.close(1, b"connection limit")
                 return
             self._authenticated_connections += 1
             try:
-                await self._handle_incoming(connection, generation)
+                if connection.alpn() == ALPN_V3:
+                    await self._handle_incoming_v3(connection)
+                else:
+                    await self._handle_incoming(connection, generation)
             finally:
                 self._authenticated_connections -= 1
         except asyncio.CancelledError:
@@ -621,6 +637,104 @@ class IrohService(QObject):
                     # The handshake already failed; a failed refusal cleanup
                     # hides peer-visible join breakage, so report it.
                     capture_exception(error)
+
+    def set_v3_session(self, session: IrohV3RoomSession | None) -> None:
+        self._v3_session = session
+
+    def _ensure_v3_session(self, room_id: str, room_secret: bytes) -> IrohV3RoomSession | None:
+        if self._v3_session is not None and self._v3_session.room_id == room_id:
+            return self._v3_session
+        store = self._store
+        if store is None or not hasattr(store, "connection"):
+            return self._v3_session
+        if store.replication_mode != "iroh" or store.active_iroh_room_id != room_id:
+            return None
+        marker = EventLogRuntime(store).cutover()
+        if not (isinstance(marker, dict) and marker.get("active") is True and marker.get("roomId") == room_id):
+            return None
+        core = getattr(store, "_shared_core", None) or SharedCore()
+        peers = [peer["endpointId"] for peer in store.iroh_peers(room_id)]
+        log_store = EventLogSyncStore(store.connection, self.device_id, core.dispatch)
+        self._v3_session = IrohV3RoomSession(
+            log_store, core.dispatch, room_secret, room_id=room_id, active_peer_ids=peers,
+        )
+        return self._v3_session
+
+    def _reconcile_v3_projection_locked(self, accepted: int) -> bool:
+        if accepted > 0:
+            self._v3_projection_dirty = True
+        if not getattr(self, "_v3_projection_dirty", False):
+            return False
+        store = self._store
+        if store is None:
+            return False
+        EventLogRuntime(store).install_current_projection()
+        self._v3_projection_dirty = False
+        return True
+
+    def _active_v3_session(self, peer_id: str) -> IrohV3RoomSession | None:
+        session = self._v3_session
+        if session is None and self._room_id and self._room_secret:
+            session = self._ensure_v3_session(self._room_id, self._room_secret)
+        if session is not None and peer_id not in session.membership.get("revokedPeerIds", ()):
+            active = set(session.membership.get("activePeerIds") or ())
+            if peer_id not in active:
+                session.membership["activePeerIds"] = sorted(active | {peer_id})
+        return session
+
+    async def _handle_incoming_v3(self, connection: Any) -> None:
+        peer_id = str(connection.remote_id())
+        session = self._active_v3_session(peer_id)
+        if session is None:
+            connection.close(1, b"v3 session unavailable")
+            return
+        changed = False
+
+        def on_applied(accepted: int) -> None:
+            nonlocal changed
+            changed = self._reconcile_v3_projection_locked(accepted) or changed
+
+        try:
+            async with asyncio.timeout(self.HANDSHAKE_TIMEOUT):
+                stream = await connection.accept_bi()
+            async with asyncio.timeout(30):
+                await exchange_v3_responder(
+                    stream, session, peer_id, lock=self.workspace_lock, on_applied=on_applied
+                )
+        finally:
+            if changed:
+                self.projection_changed.emit()
+            connection.close(0, b"done")
+
+    async def _sync_peer_v3(self, endpoint_addr: Any, expected_peer_id: str) -> bool:
+        session = self._active_v3_session(expected_peer_id)
+        if session is None or self._endpoint is None:
+            return False
+        try:
+            async with asyncio.timeout(30):
+                connection = await self._endpoint.connect(endpoint_addr, ALPN_V3)
+        except Exception:  # noqa: BLE001 - peer may only support legacy ALPN v2
+            return False
+        if str(connection.remote_id()) != expected_peer_id:
+            connection.close(1, b"peer identity mismatch")
+            raise IrohProtocolError("Connected peer identity changed.")
+        changed = False
+
+        def on_applied(accepted: int) -> None:
+            nonlocal changed
+            changed = self._reconcile_v3_projection_locked(accepted) or changed
+
+        try:
+            async with asyncio.timeout(30):
+                stream = await connection.open_bi()
+                await exchange_v3_initiator(
+                    stream, session, expected_peer_id, lock=self.workspace_lock, on_applied=on_applied
+                )
+            return True
+        finally:
+            if changed:
+                self.projection_changed.emit()
+            connection.close(0, b"done")
 
     async def _handle_incoming(self, connection: Any, generation: int) -> None:
         secret = self._required_context()[1]
@@ -756,6 +870,9 @@ class IrohService(QObject):
                 self.status_changed.emit(
                     f"EXCHANGING · {ticket.endpoint_addr().id().fmt_short().upper()}"
                 )
+                if await self._sync_peer_v3(ticket.endpoint_addr(), peer["endpointId"]):
+                    synchronized = True
+                    continue
                 async with asyncio.timeout(30):
                     connection = await self._endpoint.connect(ticket.endpoint_addr(), ALPN)
                 if str(connection.remote_id()) != peer["endpointId"]:
