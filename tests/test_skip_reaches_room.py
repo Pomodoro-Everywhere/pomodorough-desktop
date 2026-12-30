@@ -216,19 +216,30 @@ def test_skip_of_a_timer_no_longer_on_the_board_changes_nothing(stores) -> None:
     assert _phase(store) == "focus"
 
 
-def test_a_failed_clear_keeps_the_phase(stores) -> None:
+def test_a_failed_clear_rolls_back_the_finish_and_the_phase(stores) -> None:
     store = stores[0]
     _room_with_finished_focus(stores)
     version = store.get_meta("selectedPhaseVersion", 0)
+    pending = store.load()["pending"]
+    persist = store._persist_timer_command
+    attempted = []
+
+    def fail_on_clear(command_type: str, *args, **kwargs) -> dict:
+        attempted.append((command_type, _phase(store)))
+        if command_type == "clear":
+            raise ValueError("full")
+        return persist(command_type, *args, **kwargs)
 
     with (
-        patch.object(store, "_persist_timer_command", side_effect=ValueError("full")),
+        patch.object(store, "_persist_timer_command", side_effect=fail_on_clear),
         pytest.raises(ValueError, match="full"),
     ):
         _skip(store)
 
+    assert attempted == [("finish", "short_break"), ("clear", "focus")]
     assert _phase(store) == "short_break"
     assert store.get_meta("selectedPhaseVersion", 0) == version
+    assert store.load()["pending"] == pending
     assert _timer(store)["status"] == "completed"
 
 
