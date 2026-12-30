@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import struct
 import time
 from typing import Any
@@ -50,12 +51,6 @@ async def _wait_for_peer_eof(recv: Any) -> None:
         piece = await recv.read(16)
         if not piece:
             return
-
-
-from contextlib import nullcontext
-import struct
-import time
-from typing import Any
 
 
 async def exchange_v3_initiator(
