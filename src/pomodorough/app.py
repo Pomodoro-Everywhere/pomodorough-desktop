@@ -82,11 +82,10 @@ def main() -> int:
     init_sentry_from_environment()
     app, icon = _application()
 
-    instance_lock = _instance_lock()
-    if _legacy_instance_lock_busy(instance_lock) or not instance_lock.tryLock(0):
-        return _report_second_instance()
-
     try:
+        instance_lock = _instance_lock()
+        if _legacy_instance_lock_busy(instance_lock) or not instance_lock.tryLock(0):
+            return _report_second_instance()
         store = Store()
         cloud = CloudService(store.device_id)
         iroh = _iroh_service(store)
