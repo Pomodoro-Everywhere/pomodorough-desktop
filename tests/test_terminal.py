@@ -268,11 +268,11 @@ class LocalTimerTests(unittest.TestCase):
 
                 def sample(elapsed_ms: int, stepped_ms: int) -> dict[str, int]:
                     return {
-                        "offsetMs": -stepped_ms,
+                        "offsetMs": 250 - stepped_ms,
                         "uncertaintyMs": 20,
                         "acquiredPhysicalMs": physical_ms + elapsed_ms + stepped_ms,
                         "acquiredMonotonicMs": 10_000 + elapsed_ms,
-                        "acquiredTrustedMs": physical_ms + elapsed_ms,
+                        "acquiredTrustedMs": physical_ms + elapsed_ms + 250,
                     }
 
                 store.set_meta("serverClockSample", sample(0, 0))
@@ -294,6 +294,48 @@ class LocalTimerTests(unittest.TestCase):
                     )
                 with at(65_000, step_ms), closing(Store(store.path)) as reopened:
                     now_ms = physical_ms + 65_000 + step_ms
+                    running = reopened.projected_state(now_ms=now_ms).canonical_timer
+                    self.assertEqual(
+                        (running["phase"], running["status"], elapsed_ms(running, now_ms)),
+                        ("short_break", "running", 5_000),
+                    )
+
+    def test_automatic_finish_when_the_first_clock_sample_follows_start(self) -> None:
+        physical_ms = 1_800_000_000_000
+        for offset_ms in (-30_000, 120_000, 3_600_000):
+            with self.subTest(offset_ms=offset_ms):
+                store = Store(Path(self.temporary.name) / f"first{offset_ms}.sqlite3")
+                self.addCleanup(store.close)
+                store.set_auto_start_breaks(True)
+                timer = LocalTimer(store)
+
+                def at(elapsed_ms: int):
+                    return patch.multiple(
+                        "pomodorough.storage.time",
+                        time=lambda: (physical_ms + elapsed_ms) / 1_000,
+                        monotonic_ns=lambda: (10_000 + elapsed_ms) * 1_000_000,
+                    )
+
+                with at(0):
+                    timer.issue("start", minutes=1)
+                    timer.state()
+                with at(30_000):
+                    store.set_meta("serverClockSample", {
+                        "offsetMs": offset_ms,
+                        "uncertaintyMs": 20,
+                        "acquiredPhysicalMs": physical_ms + 30_000,
+                        "acquiredMonotonicMs": 40_000,
+                        "acquiredTrustedMs": physical_ms + 30_000 + offset_ms,
+                    })
+                    timer.state(auto_finish=True)
+                with at(61_000):
+                    timer.state(auto_finish=True)
+                self.assertEqual(
+                    [command["type"] for command in store.load()["pending"]],
+                    ["start", "finish", "start"],
+                )
+                with at(65_000), closing(Store(store.path)) as reopened:
+                    now_ms = physical_ms + 65_000
                     running = reopened.projected_state(now_ms=now_ms).canonical_timer
                     self.assertEqual(
                         (running["phase"], running["status"], elapsed_ms(running, now_ms)),

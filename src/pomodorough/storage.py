@@ -2491,7 +2491,9 @@ class Store:
             if command.get("timerId") != timer_id or physical_ms is None:
                 continue
             trusted_ms = parse_timestamp_ms(command["occurredAt"])
-            if trusted_ms is None:
+            # Equal times mean that no server clock was known at that command.
+            # The first sample says nothing about a device clock change.
+            if trusted_ms is None or trusted_ms == physical_ms:
                 return 0
             offset_ms = self._trusted_now_ms(physical_ms, use_monotonic=False) - physical_ms
             return trusted_ms - physical_ms - offset_ms
