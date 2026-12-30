@@ -32,6 +32,7 @@ from .sentry_monitoring import add_domain_breadcrumb, capture_exception
 from .secure_store import SecureStoreError
 from .shared_core import SharedCoreError
 
+_ACTIVE_STATUSES = frozenset({"running", "paused"})
 _BOOTSTRAP_STRATEGIES = frozenset({"replace_remote", "keep_remote", "merge"})
 
 
@@ -303,6 +304,26 @@ class AccountResolutionController:
         )
         return strategy
 
+    def _active_timer_line(self, timer: Any) -> str | None:
+        if not isinstance(timer, dict) or timer.get("status") not in _ACTIVE_STATUSES:
+            return None
+        strings = self._context().strings
+        return strings.text(
+            "resolution.preview_timer",
+            phase=strings.text(f"phase.{timer['phase']}"),
+            status=strings.text(f"status.{timer['status']}"),
+        )
+
+    def _merge_detail(self, detail: str) -> str:
+        """Say which timer survives when both sides have one in progress."""
+        if self._ports.local_preview is None or self.resolution_preview is None:
+            return detail
+        sides = (self._ports.local_preview(), self.resolution_preview)
+        if not all(self._active_timer_line(side.get("canonicalTimer")) for side in sides):
+            return detail
+        note = self._context().strings.text("resolution.confirm_both_timers")
+        return f"{detail}\n\n{note}"
+
     def _preview(self, detail: str) -> str:
         if self._ports.local_preview is None or self.resolution_preview is None:
             return detail
@@ -314,11 +335,13 @@ class AccountResolutionController:
             times = [int(durations.get(phase, 0)) // 60_000
                      for phase in ("focus", "short_break", "long_break")]
             auto = "resolution.auto_on" if state.get("autoStartBreaks") else "resolution.auto_off"
-            lines.append(strings.text(
+            summary = strings.text(
                 "resolution.preview", source=strings.text(source), tasks=len(state.get("tasks", [])),
                 sessions=len(state.get("history", [])), focus=times[0], short=times[1], long=times[2],
                 auto=strings.text(auto),
-            ))
+            )
+            timer = self._active_timer_line(state.get("canonicalTimer"))
+            lines.append(f"{summary}\n{timer}" if timer else summary)
         return "\n\n".join(lines)
 
     def prompt_history_resolution(self) -> ControllerOutcome[str | None]:
@@ -372,6 +395,8 @@ class AccountResolutionController:
             ),
         }
         title, detail, action = (strings.text(key) for key in keys[strategy])
+        if strategy == "merge":
+            detail = self._merge_detail(detail)
         return returning(
             confirm_destructive_action(
                 self._ports.dialog_parent(),

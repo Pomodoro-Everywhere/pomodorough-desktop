@@ -326,6 +326,7 @@ class D69AppCloseGuardTests(unittest.TestCase):
             patch.object(app_module, "QApplication", return_value=app_mock),
             patch.object(app_module, "QIcon"),
             patch.object(app_module, "_instance_lock", return_value=lock),
+            patch.object(app_module, "listen_for_launches"),
             patch.object(app_module, "Store", return_value=store),
             patch.object(app_module, "CloudService", return_value=Mock()),
             patch.object(app_module, "_iroh_service", return_value=Mock()),
