@@ -2457,12 +2457,23 @@ class Store:
         planned_duration_ms: int | None = None,
     ) -> dict[str, Any]:
         count = 2 if context.generates_break else 1
+        generation_ms = context.effective_now_ms
+        use_monotonic = context.use_monotonic
+        if use_server_clock and not use_monotonic:
+            # A later edit can put the planned finish outside the valid HLC window.
+            planned_ms = self._trusted_now_ms(generation_ms, use_monotonic=False)
+            wall_ms, _ = self._logical_clock(
+                self.get_meta("hlc", {"wallMs": 0, "counter": 0}), allow_legacy_zero=True
+            )
+            if wall_ms - planned_ms > MAX_CLOCK_SKEW_MS:
+                generation_ms = int(time.time() * 1000)
+                use_monotonic = True
         trusted_ms, sequences, clocks = self._reserve_generation(
-            context.effective_now_ms,
+            generation_ms,
             sequence_count=count,
             clock_count=count,
             use_server_clock=use_server_clock,
-            use_monotonic=context.use_monotonic,
+            use_monotonic=use_monotonic,
         )
         command_ids = self._reserve_uuid7_ids(clocks[0][0], count)
         command = self._queue_command(

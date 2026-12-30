@@ -183,19 +183,21 @@ class LocalTimerTests(unittest.TestCase):
             state = self.timer.state(auto_finish=True)
         self.assertEqual(state["status"], "completed")
 
-    def _automatic_finish_after_start_ms(self, noticed_ms: int, reopen: bool) -> int:
+    def _automatic_finish_after_start_ms(
+        self, noticed_ms: int, reopen: bool, *, offset: int = 90_000, edited: bool = False
+    ) -> int:
         """Milliseconds between Start and its automatic finish, as sent."""
         physical_ms = 1_800_000_000_000
-        store = Store(Path(self.temporary.name) / f"{noticed_ms}-{reopen}.sqlite3")
+        store = Store(Path(self.temporary.name) / f"{noticed_ms}-{reopen}-{offset}-{edited}.sqlite3")
         self.addCleanup(lambda: store.close())
         store.set_meta(
             "serverClockSample",
             {
-                "offsetMs": 90_000,
+                "offsetMs": offset,
                 "uncertaintyMs": 20,
                 "acquiredPhysicalMs": physical_ms,
                 "acquiredMonotonicMs": 10_000,
-                "acquiredTrustedMs": physical_ms + 90_000,
+                "acquiredTrustedMs": physical_ms + offset,
             },
         )
 
@@ -210,6 +212,8 @@ class LocalTimerTests(unittest.TestCase):
         with at(0):
             timer.issue("start", minutes=1)
         with at(noticed_ms):
+            if edited:
+                store.set_meta("hlc", {"wallMs": physical_ms + offset + noticed_ms, "counter": 0})
             if reopen:
                 store.close()
                 store = Store(store.path)
@@ -233,6 +237,16 @@ class LocalTimerTests(unittest.TestCase):
                 self.assertEqual(
                     self._automatic_finish_after_start_ms(noticed_ms, reopen),
                     expected_ms,
+                )
+
+    def test_late_automatic_finish_after_an_intervening_edit(self) -> None:
+        for offset in (90_000, -90_000):
+            with self.subTest(offset=offset):
+                self.assertEqual(
+                    self._automatic_finish_after_start_ms(
+                        3_600_000, False, offset=offset, edited=True
+                    ),
+                    3_600_000,
                 )
 
     def test_completion_advances_through_repeating_pomodoro_cycle(self) -> None:
