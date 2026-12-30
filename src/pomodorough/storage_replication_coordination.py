@@ -443,12 +443,52 @@ class ReplicationTransactionCoordinator:
         ).fetchone()
         if room is None:
             raise ValueError("Iroh room workspace is missing.")
+        previous = self._dependencies.workspace.deserialize(room["workspace"])
+        previous_history = list(
+            previous["metadata"].get("snapshot", {}).get("history", ())
+        )
         workspace = self._dependencies.projection.workspace_with_projection(
-            self._dependencies.workspace.deserialize(room["workspace"]),
+            previous,
             projection,
+        )
+        self._advance_selected_phase_for_remote_finish(
+            workspace, projection, previous_history
         )
         self._dependencies.workspace.save_room(room_id, workspace)
         return workspace
+
+    def _advance_selected_phase_for_remote_finish(
+        self,
+        workspace: dict[str, Any],
+        projection: dict[str, Any],
+        previous_history: list[dict[str, Any]],
+    ) -> None:
+        if workspace["tables"].get("pending_commands"):
+            return
+        metadata = workspace["metadata"]
+        version = int(metadata.get("selectedPhaseVersion", 0))
+        prior_auto = metadata.get("automaticPhaseAdvance")
+        auto_advanced = (
+            isinstance(prior_auto, dict)
+            and prior_auto.get("selected_phase_version") == version
+        )
+        decision = self._dependencies.break_planner.plan_remote_finish(
+            projection,
+            previous_history,
+            metadata["settings"],
+            self._dependencies.device_id(),
+            auto_advanced=auto_advanced,
+        )
+        if decision is None:
+            return
+        timer_id, source_phase, derived = decision
+        metadata["settings"]["selectedPhase"] = derived
+        metadata["automaticPhaseAdvance"] = {
+            "timer_id": timer_id,
+            "source_phase": source_phase,
+            "advanced_phase": derived,
+            "selected_phase_version": version,
+        }
 
     def missing_references(
         self,

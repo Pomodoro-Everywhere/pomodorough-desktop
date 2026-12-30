@@ -4,9 +4,7 @@ import os
 import signal
 import sqlite3
 import sys
-from pathlib import Path
-
-from PySide6.QtCore import QLockFile, QStandardPaths, QTimer
+from PySide6.QtCore import QLockFile, QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
@@ -15,7 +13,7 @@ from .iroh_network import IrohService
 from .network import CloudService
 from .sentry_monitoring import capture_exception, init_sentry_from_environment
 from .shared_core import SharedCoreError
-from .storage import Store
+from .storage import Store, default_data_path
 from .ui import MainWindow, resource_path
 
 
@@ -37,7 +35,7 @@ SECOND_INSTANCE_MESSAGE = "Pomodorough is already running."
 
 
 def _instance_lock() -> QLockFile:
-    data_home = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation))
+    data_home = default_data_path().parent
     data_home.mkdir(parents=True, exist_ok=True)
     return QLockFile(str(data_home / "pomodorough.lock"))
 

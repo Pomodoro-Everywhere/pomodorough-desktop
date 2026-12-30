@@ -3,12 +3,12 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 
-from .core import parse_timestamp_ms, task_from_title
+from .core import ACTIVE_STATUSES, PHASES, parse_timestamp_ms, task_from_title
 from .shared_core import (
     SharedCoreOperationError,
     TimerCompletionPlanV1,
@@ -83,6 +83,112 @@ class GeneratedBreakPlanner:
         if not isinstance(timer_id, str) or not isinstance(owner, str):
             return None
         return {"timerId": timer_id, "ownerDeviceId": owner}
+
+    def plan_remote_finish(
+        self,
+        projection: dict[str, Any],
+        previous_history: Sequence[dict[str, Any]],
+        settings: dict[str, Any],
+        device_id: str,
+        *,
+        auto_advanced: bool = False,
+    ) -> tuple[str, str, str] | None:
+        timer = projection.get("canonicalTimer")
+        if isinstance(timer, dict) and timer.get("status") in ACTIVE_STATUSES:
+            return None
+        located = _latest_new_completed_source(
+            projection.get("history", ()), previous_history
+        )
+        if located is None:
+            return None
+        source, day_start, day_end = located
+        current = settings.get("selectedPhase", "focus")
+        derived = self._finish_selected_phase(
+            projection, source, device_id, day_start, day_end
+        )
+        if derived not in PHASES or derived == current:
+            return None
+        if current != source["phase"] and not auto_advanced:
+            return None
+        return source["timerId"], source["phase"], derived
+
+    def _finish_selected_phase(
+        self,
+        projection: dict[str, Any],
+        source: dict[str, Any],
+        device_id: str,
+        day_start: str,
+        day_end: str,
+    ) -> str | None:
+        core = self._shared_core() or _default_shared_core()
+        try:
+            plan = plan_timer_completion_v1(
+                core,
+                {
+                    "kind": "finishApplied",
+                    "source": source,
+                    "history": projection["history"],
+                    "autoStartBreaks": bool(projection.get("autoStartBreaks", False)),
+                    "localDeviceId": device_id,
+                    "ownership": None,
+                    "dayStart": day_start,
+                    "dayEnd": day_end,
+                },
+            )
+        except (ValueError, SharedCoreOperationError):
+            return None
+        return plan.selected_phase
+
+
+def _completed_source_from_item(
+    item: Any, stamp: str | None = None
+) -> tuple[int, dict[str, Any]] | None:
+    if not isinstance(item, dict) or item.get("status") != "completed":
+        return None
+    raw_stamp = stamp if stamp is not None else (item.get("completedAt") or item.get("endedAt"))
+    if not isinstance(raw_stamp, str):
+        return None
+    stamp_ms = parse_timestamp_ms(raw_stamp)
+    timer_id = item.get("timerId")
+    phase = item.get("phase")
+    if stamp_ms is None or not isinstance(timer_id, str) or not timer_id or phase not in PHASES:
+        return None
+    command_id = item.get("commandId")
+    if not isinstance(command_id, str) or not command_id:
+        command_id = timer_id
+    return stamp_ms, {
+        "commandId": command_id,
+        "timerId": timer_id,
+        "phase": phase,
+        "occurredAt": raw_stamp,
+    }
+
+
+def _latest_new_completed_source(
+    history: Sequence[dict[str, Any]],
+    previous_history: Sequence[dict[str, Any]],
+) -> tuple[dict[str, Any], str, str] | None:
+    completed = [
+        entry
+        for item in history
+        if (entry := _completed_source_from_item(item)) is not None
+    ]
+    if not completed:
+        return None
+    completed.sort(key=lambda item: (-item[0], item[1]["timerId"]))
+    newest_ms = completed[0][0]
+    for stamp_ms, source in completed:
+        if stamp_ms != newest_ms:
+            break
+        if any(
+            (prev := _completed_source_from_item(item, source["occurredAt"])) is not None
+            and prev[1] == source
+            for item in previous_history
+        ):
+            continue
+        day_start, day_end = generated_break_day_bounds(stamp_ms)
+        return source, day_start, day_end
+    return None
 
 
 class ReplicatedStateProjection:
