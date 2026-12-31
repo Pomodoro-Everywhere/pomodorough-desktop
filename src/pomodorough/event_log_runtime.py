@@ -9,21 +9,12 @@ import uuid
 from typing import Any
 
 from .core import PHASES, task_from_title
+from .event_log_scopes import EventLogScopes
 from .event_log_sync import EventLogSyncStore, _normalize_response
 from .storage_model import DELIVERY_QUEUE_DOMAINS, _default_shared_core
 from .storage_projection_checkpoint import delete_projection_checkpoint
 
 _MAX_SAFE_INT = 9_007_199_254_740_991
-
-_EVENT_LOG_TABLES = (
-    "event_log_meta",
-    "event_log_synced",
-    "event_log_pending",
-    "event_log_displaced",
-    "event_log_rejected",
-    "event_log_restamp",
-    "event_log_peers",
-)
 
 _LEGACY_QUEUE_TABLES = (
     "pending_commands",
@@ -199,18 +190,6 @@ def _validate_page_events_and_acks(
         raise ValueError("Missing event receipt.")
 
 
-def clear_event_log_tables(connection: sqlite3.Connection) -> None:
-    existing = {
-        row[0]
-        for row in connection.execute(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'event_log_%'"
-        )
-    }
-    for table in _EVENT_LOG_TABLES:
-        if table in existing:
-            connection.execute(f"DELETE FROM {table}")
-
-
 def _account_owner_id(user: Any) -> str | None:
     if not isinstance(user, dict):
         return None
@@ -252,6 +231,7 @@ class EventLogRuntime:
 
     def __init__(self, store: Any) -> None:
         self._store = store
+        self._scopes = EventLogScopes(store.connection, store.get_meta, store._set_meta)
 
     def _core_call(self, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
         core = self._store._shared_core or _default_shared_core()
@@ -292,11 +272,11 @@ class EventLogRuntime:
         return (int(meta["log_epoch"]), int(meta["last_seq"]))
 
     def clear_locked(self) -> None:
-        clear_event_log_tables(self._store.connection)
+        self._scopes.clear_open_locked()
         self._store._set_meta("eventLogCutover", None)
-        self._store._set_meta("eventLogDivergenceHealing", False)
-        self._store._set_meta("eventLogHealingStaging", None)
-        self._store._set_meta("eventLogLastDivergence", None)
+
+    def discard_account_log_locked(self) -> None:
+        self._scopes.discard_locked(None)
 
     def begin_adoption(
         self,
