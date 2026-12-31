@@ -170,6 +170,68 @@ def test_each_room_and_the_account_keep_their_own_log(store: Store) -> None:
     assert store.is_event_log_active()
 
 
+OTHER_SECRET = bytes(reversed(SECRET))
+
+
+def test_a_room_created_inside_another_room_returns_to_the_account(store: Store) -> None:
+    first = store.create_iroh_room(SECRET, now_ms=NOW_MS + 2)
+    store.queue_task_operation("upsert", ROOM_TASK, now_ms=NOW_MS + 3)
+
+    store.create_iroh_room(OTHER_SECRET, now_ms=NOW_MS + 4)
+    assert _task_titles(store) == {"Account task", "Room task"}
+    store.set_replication_mode("centralized")
+
+    assert _task_titles(store) == {"Account task"}
+    assert store.is_event_log_active()
+    assert _room_task_records(store, first) == 1
+
+
+def test_a_room_activated_inside_another_room_returns_to_the_account(store: Store) -> None:
+    first = store.create_iroh_room(SECRET, now_ms=NOW_MS + 2)
+    store.set_replication_mode("centralized")
+    second = store.create_iroh_room(OTHER_SECRET, now_ms=NOW_MS + 4)
+    store.queue_task_operation("upsert", ROOM_TASK, now_ms=NOW_MS + 5)
+
+    store.activate_joined_iroh_room(first)
+    assert _task_titles(store) == {"Account task"}
+    assert _room_task_records(store, second) == 1
+    store.queue_task_operation("upsert", task_from_title("First room"), now_ms=NOW_MS + 6)
+    store.set_replication_mode("centralized")
+
+    assert _task_titles(store) == {"Account task"}
+
+
+def test_activating_the_open_room_again_returns_to_the_account(store: Store) -> None:
+    room_id = store.create_iroh_room(SECRET, now_ms=NOW_MS + 2)
+    store.queue_task_operation("upsert", ROOM_TASK, now_ms=NOW_MS + 3)
+
+    store.activate_joined_iroh_room(room_id)
+    assert _task_titles(store) == {"Account task", "Room task"}
+    store.set_replication_mode("centralized")
+
+    assert _task_titles(store) == {"Account task"}
+
+
+def test_a_late_account_response_does_not_land_in_the_room_log(store: Store) -> None:
+    request = store.v2_sync_payload()
+    acks = [{"id": event["id"], "seq": 1, "outcome": "applied"} for event in request["push"]]
+    response = {
+        "logEpoch": 1, "baseSeq": 0, "headSeq": 1, "hasMore": False,
+        "serverTimeMs": NOW_MS + 5, "reset": False, "acks": acks, "events": [],
+    }
+    room_id = store.create_iroh_room(SECRET, now_ms=NOW_MS + 2)
+    _give_the_room_an_event_log(store, room_id)
+    store.queue_task_operation("upsert", ROOM_TASK, now_ms=NOW_MS + 3)
+    room_log, cursor = _open_log(store), store.event_log_cursor()
+
+    with pytest.raises(ValueError):
+        store.apply_v2_sync(response, request)
+
+    assert (_open_log(store), store.event_log_cursor()) == (room_log, cursor)
+    with pytest.raises(ValueError):
+        store.v2_sync_payload()
+
+
 def test_the_account_log_returns_with_its_place_and_healing_state(store: Store) -> None:
     with store._immediate_transaction():
         store._set_meta("eventLogDivergenceHealing", True)

@@ -70,8 +70,12 @@ class RoomWorkspaceLifecycle:
             with self._dependencies.immediate_transaction():
                 genesis = self._dependencies.projection.projected_local_genesis()
                 record, digest = self._validated_genesis(genesis)
-                return_workspace = self._dependencies.workspace.capture()
                 room_workspace = self._dependencies.projection.empty_workspace(genesis)
+                room_workspace["tables"]["task_plans"] = (
+                    self._dependencies.workspace.capture()["tables"]["task_plans"]
+                )
+                self._close_open_room_locked()
+                return_workspace = self._dependencies.workspace.capture()
                 created_at = now_ms if now_ms is not None else int(time.time() * 1000)
                 self._create_room_locked(
                     room_id,
@@ -128,7 +132,7 @@ class RoomWorkspaceLifecycle:
                 json.dumps(record, ensure_ascii=False, separators=(",", ":")),
             ),
         )
-        self._seed_room_task_plans_locked(room_id, return_workspace, room_workspace)
+        self._seed_room_task_plans_locked(room_id, room_workspace)
         self._dependencies.workspace.restore(room_workspace)
         self._open_workspace_locked(room_id)
         self._dependencies.write_meta("replicationMode", "iroh")
@@ -137,17 +141,12 @@ class RoomWorkspaceLifecycle:
     def _seed_room_task_plans_locked(
         self,
         room_id: str,
-        return_workspace: dict[str, Any],
         room_workspace: dict[str, Any],
     ) -> None:
         from .iroh_protocol import record_digest, validate_record
 
-        plan_rows = return_workspace.get("tables", {}).get("task_plans", [])
-        if not plan_rows:
-            return
         device_id = self._dependencies.device_id()
-        seeded_rows: list[dict[str, Any]] = []
-        for row in plan_rows:
+        for row in room_workspace["tables"]["task_plans"]:
             plan = json.loads(row["payload"])
             record = {
                 "domain": "taskPlan",
@@ -173,9 +172,6 @@ class RoomWorkspaceLifecycle:
                     json.dumps(record, ensure_ascii=False, separators=(",", ":")),
                 ),
             )
-            seeded_rows.append(row)
-        room_workspace["tables"]["task_plans"] = seeded_rows
-        self._dependencies.workspace.save_room(room_id, room_workspace)
 
     def _validated_genesis(
         self,
@@ -329,6 +325,7 @@ class RoomWorkspaceLifecycle:
 
     def activate_joined_room(self, room_id: str) -> None:
         with self._dependencies.immediate_transaction():
+            self._close_open_room_locked()
             room = self._dependencies.connection.execute(
                 "SELECT workspace, conflict FROM iroh_rooms WHERE room_id = ?",
                 (room_id,),
@@ -376,6 +373,15 @@ class RoomWorkspaceLifecycle:
             if mode == "iroh":
                 self._activate_latest_mode_locked()
             self._dependencies.write_meta("replicationMode", mode)
+
+    def _close_open_room_locked(self) -> None:
+        """Returns to the workspace outside rooms before another room opens.
+
+        A room opened from inside another one would otherwise return to that
+        room's workspace, and the account would then sync the room's data.
+        """
+        if self.active_room_id is not None:
+            self._deactivate_mode_locked()
 
     def _deactivate_mode_locked(self) -> None:
         room_id = self.active_room_id
