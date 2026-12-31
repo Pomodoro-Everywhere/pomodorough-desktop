@@ -161,8 +161,10 @@ class WorkspacePersistence:
             serverClockSample=None,
             commandPhysicalTimes={},
             serverSupportsOpenEnded=None,
-            eventLogCutover=None,
         )
+        cutover = metadata.get("eventLogCutover")
+        if not isinstance(cutover, dict) or "roomId" not in cutover:
+            metadata["eventLogCutover"] = None  # A room's own log is not the account's.
         if preserve_domain:
             metadata["snapshot"] = snapshot
             return cleared

@@ -4171,8 +4171,7 @@ class Store:
             ),
         )
         self._restore_workspace(current)
-        # The event log tables hold the account's log, also while in a room.
-        self._event_log_runtime.clear_locked()
+        self._event_log_runtime.discard_account_log_locked()
 
     def history_landscape(
         self,

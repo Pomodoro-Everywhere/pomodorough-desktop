@@ -8,6 +8,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Any
 
+from .event_log_scopes import EventLogScopes
 from .secure_store import SecretMutationJournal
 from .storage_replication_coordination import ReplicationTransactionCoordinator
 from .storage_replication_projection import ReplicatedStateProjection
@@ -33,6 +34,9 @@ class RoomLifecycleDependencies:
 class RoomWorkspaceLifecycle:
     def __init__(self, dependencies: RoomLifecycleDependencies) -> None:
         self._dependencies = dependencies
+        self._event_logs = EventLogScopes(
+            dependencies.connection, dependencies.read_meta, dependencies.write_meta
+        )
 
     @property
     def replication_mode(self) -> str:
@@ -43,6 +47,10 @@ class RoomWorkspaceLifecycle:
     def active_room_id(self) -> str | None:
         room_id = self._dependencies.read_meta("activeIrohRoomId", None)
         return room_id if isinstance(room_id, str) and room_id else None
+
+    def _open_workspace_locked(self, room_id: str | None) -> None:
+        self._dependencies.write_meta("activeIrohRoomId", room_id)
+        self._event_logs.open_locked(room_id)
 
     def create_room(
         self,
@@ -122,7 +130,7 @@ class RoomWorkspaceLifecycle:
         )
         self._seed_room_task_plans_locked(room_id, return_workspace, room_workspace)
         self._dependencies.workspace.restore(room_workspace)
-        self._dependencies.write_meta("activeIrohRoomId", room_id)
+        self._open_workspace_locked(room_id)
         self._dependencies.write_meta("replicationMode", "iroh")
         secret_mutations.save(room_secret_key, room_secret)
 
@@ -309,6 +317,7 @@ class RoomWorkspaceLifecycle:
                     "DELETE FROM iroh_rooms WHERE room_id = ?",
                     (room_id,),
                 )
+                self._event_logs.discard_locked(room_id)
                 secret_mutations.delete(self._dependencies.room_secret_key(room_id))
                 for peer in peers:
                     secret_mutations.delete(
@@ -352,7 +361,7 @@ class RoomWorkspaceLifecycle:
                 ),
             )
             self._dependencies.workspace.restore(workspace)
-            self._dependencies.write_meta("activeIrohRoomId", room_id)
+            self._open_workspace_locked(room_id)
             self._dependencies.write_meta("replicationMode", "iroh")
 
     def set_mode(self, mode: str) -> None:
@@ -391,7 +400,7 @@ class RoomWorkspaceLifecycle:
         self._dependencies.workspace.restore(
             self._dependencies.workspace.deserialize(room["return_workspace"])
         )
-        self._dependencies.write_meta("activeIrohRoomId", None)
+        self._open_workspace_locked(None)
 
     def _activate_latest_mode_locked(self) -> None:
         room = self._dependencies.connection.execute(
@@ -414,7 +423,7 @@ class RoomWorkspaceLifecycle:
         self._dependencies.workspace.restore(
             self._dependencies.workspace.deserialize(room["workspace"])
         )
-        self._dependencies.write_meta("activeIrohRoomId", str(room["room_id"]))
+        self._open_workspace_locked(str(room["room_id"]))
 
     def leave_room(self) -> None:
         if self.replication_mode != "iroh":

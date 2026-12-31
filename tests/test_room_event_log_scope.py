@@ -7,6 +7,7 @@ room's peers.
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from collections.abc import Iterator
@@ -61,9 +62,32 @@ def _activate_account_event_log(store: Store, user_id: str) -> None:
     assert store.is_event_log_active()
 
 
-def _account_log(store: Store) -> list[str]:
+def _open_log(store: Store) -> list[str]:
     rows = store.connection.execute("SELECT id FROM event_log_pending ORDER BY id")
     return [row["id"] for row in rows]
+
+
+def _parked_log(store: Store, scope: str) -> list[str]:
+    row = store.connection.execute(
+        "SELECT payload FROM event_log_parked WHERE scope = ?", (scope,)
+    ).fetchone()
+    if row is None:
+        return []
+    pending = json.loads(row["payload"])["tables"].get("event_log_pending", {"rows": []})
+    return sorted(event[0] for event in pending["rows"])
+
+
+def _account_log(store: Store) -> list[str]:
+    if store.active_iroh_room_id is None:
+        return _open_log(store)
+    return _parked_log(store, "account")
+
+
+def _give_the_room_an_event_log(store: Store, room_id: str) -> None:
+    """Stands in for the room's own cutover, which marks the log with its room."""
+    marker = {"ownerId": None, "revision": 0, "active": True, "roomId": room_id}
+    with store._immediate_transaction():
+        store._set_meta("eventLogCutover", marker)
 
 
 def _room_task_records(store: Store, room_id: str) -> int:
@@ -124,6 +148,99 @@ def test_sign_out_in_a_room_removes_the_account_log(store: Store) -> None:
     _activate_account_event_log(store, "second")
     assert store.v2_sync_payload()["push"] == []
     assert _task_titles(store) == set()
+
+
+def test_each_room_and_the_account_keep_their_own_log(store: Store) -> None:
+    account_log = _account_log(store)
+    first = store.create_iroh_room(SECRET, now_ms=NOW_MS + 2)
+    assert _open_log(store) == []
+    _give_the_room_an_event_log(store, first)
+    store.queue_task_operation("upsert", ROOM_TASK, now_ms=NOW_MS + 3)
+    first_log = _open_log(store)
+    assert len(first_log) == 1
+
+    second = store.create_iroh_room(bytes(reversed(SECRET)), now_ms=NOW_MS + 4)
+    assert store.active_iroh_room_id == second
+    assert _open_log(store) == []
+    assert _parked_log(store, f"room:{first}") == first_log
+    assert _account_log(store) == account_log
+
+    store.activate_joined_iroh_room(first)
+    assert _open_log(store) == first_log
+    assert store.is_event_log_active()
+
+
+def test_the_account_log_returns_with_its_place_and_healing_state(store: Store) -> None:
+    with store._immediate_transaction():
+        store._set_meta("eventLogDivergenceHealing", True)
+        store.connection.execute("UPDATE event_log_meta SET last_seq = 7")
+    before = dict(store.connection.execute("SELECT * FROM event_log_meta").fetchone())
+
+    store.create_iroh_room(SECRET, now_ms=NOW_MS + 2)
+    assert store.get_meta("eventLogDivergenceHealing", None) is False
+    store.set_replication_mode("centralized")
+
+    after = dict(store.connection.execute("SELECT * FROM event_log_meta").fetchone())
+    assert after == before
+    assert store.get_meta("eventLogDivergenceHealing", None) is True
+
+
+def test_sign_out_in_a_room_keeps_the_room_log(store: Store) -> None:
+    room_id = store.create_iroh_room(SECRET, now_ms=NOW_MS + 2)
+    _give_the_room_an_event_log(store, room_id)
+    store.queue_task_operation("upsert", ROOM_TASK, now_ms=NOW_MS + 3)
+    room_log = _open_log(store)
+
+    store.reset_account_data()
+
+    assert len(room_log) == 1
+    assert _open_log(store) == room_log
+    assert store.is_event_log_active()
+    assert _account_log(store) == []
+
+
+def test_sign_out_outside_a_room_keeps_the_room_log(store: Store) -> None:
+    room_id = store.create_iroh_room(SECRET, now_ms=NOW_MS + 2)
+    _give_the_room_an_event_log(store, room_id)
+    store.queue_task_operation("upsert", ROOM_TASK, now_ms=NOW_MS + 3)
+    room_log = _open_log(store)
+    store.set_replication_mode("centralized")
+
+    store.reset_account_data()
+
+    assert _account_log(store) == []
+    store.set_replication_mode("iroh")
+    assert _open_log(store) == room_log
+
+
+def test_a_discarded_room_leaves_no_log(store: Store) -> None:
+    room_id = store.create_iroh_room(SECRET, now_ms=NOW_MS + 2)
+    _give_the_room_an_event_log(store, room_id)
+    store.queue_task_operation("upsert", ROOM_TASK, now_ms=NOW_MS + 3)
+    store.set_replication_mode("centralized")
+    assert len(_parked_log(store, f"room:{room_id}")) == 1
+
+    store.discard_inactive_iroh_room(room_id)
+
+    assert _parked_log(store, f"room:{room_id}") == []
+
+
+@pytest.mark.parametrize("sign_out", [False, True])
+def test_a_room_opened_by_an_older_version_still_holds_the_account_log(
+    store: Store, sign_out: bool
+) -> None:
+    account_log = _account_log(store)
+    room_id = store.create_iroh_room(SECRET, now_ms=NOW_MS + 2)
+    store.set_replication_mode("centralized")
+    with store._immediate_transaction():
+        store._set_meta("activeIrohRoomId", room_id)
+        store._set_meta("replicationMode", "iroh")
+
+    if sign_out:
+        store.reset_account_data()
+    store.set_replication_mode("centralized")
+
+    assert _account_log(store) == ([] if sign_out else account_log)
 
 
 @pytest.fixture
