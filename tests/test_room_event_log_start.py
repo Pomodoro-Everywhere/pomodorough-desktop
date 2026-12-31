@@ -204,3 +204,25 @@ def test_start_needs_an_open_room(store: Store) -> None:
         store.start_iroh_room_log()
 
     assert _account_log(store) == account_log
+
+
+def test_log_of_a_room_opened_by_an_older_version_keeps_the_account_log(store: Store) -> None:
+    account_log = _account_log(store)
+    room_id = store.create_iroh_room(SECRET, now_ms=NOW_MS + 2)
+    store.set_replication_mode("centralized")
+    with store._immediate_transaction():
+        store._set_meta("activeIrohRoomId", room_id)
+        store._set_meta("replicationMode", "iroh")
+
+    store.start_iroh_room_log()
+
+    store.queue_task_operation("upsert", ROOM_TASK, now_ms=NOW_MS + 3)
+    room_log = _open_log(store)
+
+    assert len(room_log) == 1
+    assert _account_log(store) == account_log
+    store.set_replication_mode("centralized")
+    assert _open_log(store) == account_log
+    assert _task_titles(store) == {"Account task"}
+    store.set_replication_mode("iroh")
+    assert _open_log(store) == room_log

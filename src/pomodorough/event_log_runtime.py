@@ -644,6 +644,8 @@ class EventLogRuntime:
         self._install_peer_projection_locked(self._room_projection())
 
     def _open_empty_room_log_locked(self, room_id: str) -> EventLogSyncStore:
+        # A room opened by an older version still has the account's log in the tables.
+        self._scopes.open_locked(room_id)
         self._scopes.clear_open_locked()
         self._store._set_meta(
             "eventLogCutover",
