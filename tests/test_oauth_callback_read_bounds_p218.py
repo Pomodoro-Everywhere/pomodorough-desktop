@@ -16,6 +16,8 @@ from pomodorough import network
 # Only a hang reaches this. It stays far below the 180 s callback timeout, so a
 # cancelled flow that ends within it did not end by that timeout.
 HANG_GUARD_SECONDS = 20
+# How late a slow runner may stop a flow that ends by its callback deadline.
+DEADLINE_MARGIN_SECONDS = 2
 VALID_REQUEST = (
     b"GET /callback?state=expected&code=accepted HTTP/1.1\r\n"
     b"Host: localhost\r\n\r\n"
@@ -86,6 +88,7 @@ class CallbackFlow:
         self.requests = requests
         self.entered = threading.Event()
         self.finished = threading.Event()
+        self.finished_at = None
         self.responses = []
         self.errors = []
         self.servers = []
@@ -111,6 +114,7 @@ class CallbackFlow:
         except Exception as error:
             self.errors.append(error)
         finally:
+            self.finished_at = time.monotonic()
             self.finished.set()
 
     def start(self, after_send: Callable[[], None] | None = None):
@@ -149,6 +153,9 @@ class CallbackFlow:
             assert len(self.errors) == 1
             assert isinstance(self.errors[0], network.ApiError)
             assert message in str(self.errors[0])
+            if message == "timed out":
+                deadline = self.servers[-1].RequestHandlerClass.deadline
+                assert self.finished_at <= deadline + DEADLINE_MARGIN_SECONDS
 
     def close(self):
         self.transport.cancel()
