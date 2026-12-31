@@ -297,7 +297,7 @@ class TimerInteractionController:
         if self.auto_finish_in_progress:
             return done()
         self.auto_finish_in_progress = True
-        if context.replication_mode == "iroh":
+        if context.replication_mode == "iroh" and not context.store.is_event_log_active():
             try:
                 context.store.project_iroh_expiry(context.projection_now_ms)
             except (OSError, sqlite3.Error, SharedCoreError) as error:

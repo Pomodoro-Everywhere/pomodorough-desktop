@@ -291,6 +291,7 @@ def _timer(status: str) -> dict:
 class TimerHarness:
     def __init__(self, status: str = "idle") -> None:
         self.store = Mock()
+        self.store.is_event_log_active.return_value = False
         self.store.has_pending_auto_break.return_value = False
         self.store.process_auto_break.return_value = []
         self.cloud = SimpleNamespace(authenticated=False, busy=False)

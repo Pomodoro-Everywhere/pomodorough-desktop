@@ -16,6 +16,7 @@ from pomodorough.core import task_from_title
 from pomodorough.event_log_sync import EventLogSyncStore
 from pomodorough.shared_core import SharedCore, SharedCoreError
 from pomodorough.storage import Store
+from pomodorough.terminal import LocalTimer
 
 __all__ = ["store"]
 
@@ -163,3 +164,44 @@ def test_new_snapshot_without_events_counts_as_a_change(
 
     assert fresh.apply_iroh_delta(seeded, NOW_MS + 60_000) == 1
     assert fresh.apply_iroh_delta(seeded, NOW_MS + 60_001) == 0
+
+
+def _let_a_focus_run_out(store: Store) -> LocalTimer:
+    started_ms = NOW_MS + 61_000
+    ended_ms = started_ms + 40 * 60_000
+    with patch("time.time", return_value=started_ms / 1000):
+        timer = LocalTimer(store)
+        timer.issue("start", now_ms=started_ms)
+    with patch("time.time", return_value=ended_ms / 1000):
+        timer.state(now_ms=ended_ms, auto_finish=True)
+    return timer
+
+
+def test_focus_that_runs_out_in_a_joined_room_is_finished(
+    store: Store, joiner: Store, room: str
+) -> None:
+    _prepare(joiner, room)
+    joiner.join_iroh_room_log(room, _full_copy(store, room))
+
+    timer = _let_a_focus_run_out(joiner)
+
+    assert [(row["phase"], row["status"]) for row in timer.history] == [("focus", "completed")]
+    assert timer.selected_phase == "short_break"
+    assert _task_titles(joiner) == _task_titles(store)
+
+
+def test_focus_that_runs_out_keeps_a_room_once_held_as_records(
+    store: Store, joiner: Store, room: str
+) -> None:
+    joiner.create_iroh_room(SECRET, now_ms=NOW_MS + 4)
+    joiner.leave_iroh_room()
+    _prepare(joiner, room)
+    joiner.join_iroh_room_log(room, _full_copy(store, room))
+    titles = _task_titles(joiner)
+    assert ROOM_TASK["title"] in titles
+
+    timer = _let_a_focus_run_out(joiner)
+
+    assert [(row["phase"], row["status"]) for row in timer.history] == [("focus", "completed")]
+    assert timer.selected_phase == "short_break"
+    assert _task_titles(joiner) == titles
