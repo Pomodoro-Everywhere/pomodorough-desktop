@@ -358,6 +358,7 @@ class DomainBoundaryWiringTests(unittest.TestCase):
             invite_text=Mock(return_value=""),
             clear_invite_input=Mock(),
             iroh_failure=Mock(),
+            room_completions=Mock(return_value=[]),
         )
         return ReplicationController(ports), store, cloud, iroh
 

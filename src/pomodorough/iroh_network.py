@@ -7,7 +7,7 @@ import sys
 import threading
 import time
 from concurrent.futures import CancelledError, Future
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, Coroutine
 
@@ -171,8 +171,13 @@ class IrohService(QObject):
             tracked=True,
         )
 
-    def join_room(self, invite: RoomInvite | RoomInviteV3) -> None:
-        self._submit_join(invite.room_id, invite)
+    def join_room(
+        self,
+        invite: RoomInvite | RoomInviteV3,
+        completions: Sequence[dict[str, Any]] = (),
+    ) -> None:
+        """``completions`` are the board marks of a room saved before event logs."""
+        self._submit_join(invite.room_id, invite, completions)
 
     def resume_join(self, room_id: str) -> None:
         self._submit_join(room_id, None)
@@ -183,13 +188,18 @@ class IrohService(QObject):
             self.join_pending = False
             self.join_outcome = None
 
-    def _submit_join(self, room_id: str, invite: RoomInvite | RoomInviteV3 | None) -> None:
+    def _submit_join(
+        self,
+        room_id: str,
+        invite: RoomInvite | RoomInviteV3 | None,
+        completions: Sequence[dict[str, Any]] = (),
+    ) -> None:
         with self.workspace_lock:
             self._invalidate_join()
             self.join_pending = True
             generation = self._join_generation
             allowed, self.join_allowed = self.join_allowed, None
-            operation = self._run_join(room_id, invite, generation, allowed)
+            operation = self._run_join(room_id, invite, generation, allowed, completions)
             try:
                 future = None if self._closing else self._submit(operation, tracked=True)
             except Exception:
@@ -205,9 +215,9 @@ class IrohService(QObject):
 
     async def _run_join(
         self, room_id: str, invite: RoomInvite | RoomInviteV3 | None, generation: int,
-        allowed: Callable[[], bool] | None,
+        allowed: Callable[[], bool] | None, completions: Sequence[dict[str, Any]] = (),
     ) -> None:
-        operation = self._join_current(room_id, invite, generation, allowed)
+        operation = self._join_current(room_id, invite, generation, allowed, completions)
         try:
             await self._serialized(operation)
         except asyncio.CancelledError:
@@ -232,7 +242,7 @@ class IrohService(QObject):
 
     async def _join_current(
         self, room_id: str, invite: RoomInvite | RoomInviteV3 | None, generation: int,
-        allowed: Callable[[], bool] | None,
+        allowed: Callable[[], bool] | None, completions: Sequence[dict[str, Any]] = (),
     ) -> None:
         with self.workspace_lock:
             if generation != self._join_generation or self._closing:
@@ -241,7 +251,7 @@ class IrohService(QObject):
             if invite is None:
                 await self._resume_join(room_id, generation, allowed)
             else:
-                await self._join_room(invite, generation, allowed)
+                await self._join_room(invite, generation, allowed, completions)
         except asyncio.CancelledError:
             await self._stop_endpoint()
             raise
@@ -493,6 +503,7 @@ class IrohService(QObject):
     async def _join_room(
         self, invite: RoomInvite | RoomInviteV3, generation: int | None = None,
         allowed: Callable[[], bool] | None = None,
+        completions: Sequence[dict[str, Any]] = (),
     ) -> None:
         import iroh
 
@@ -518,7 +529,9 @@ class IrohService(QObject):
                 copy = await self._receive_room_copy(connection, invite)
             else:
                 await self._exchange(connection)
-            self._complete_join(invite.room_id, generation, allowed, origin, copy)
+            self._complete_join(
+                invite.room_id, generation, allowed, origin, copy, completions
+            )
         except Exception:
             await self._stop_endpoint()
             raise
@@ -540,6 +553,7 @@ class IrohService(QObject):
     def _complete_join(
         self, room_id: str, generation: int, allowed: Callable[[], bool] | None,
         origin: tuple[str, str | None], copy: dict[str, Any] | None = None,
+        completions: Sequence[dict[str, Any]] = (),
     ) -> None:
         with self.workspace_lock:
             if generation != self._join_generation or self._closing:
@@ -551,7 +565,7 @@ class IrohService(QObject):
             if copy is None:
                 store.activate_joined_iroh_room(room_id)
             else:
-                store.join_iroh_room_log(room_id, copy)
+                store.join_iroh_room_log(room_id, copy, completions)
             self._v3_session = None
             self.join_pending = False
             self.join_outcome = "joined"

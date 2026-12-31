@@ -130,7 +130,7 @@ class FakeIroh(QObject):
     def start_room(self, room_id: str, *, emit_invite: bool = False) -> None:
         self.started.append((room_id, emit_invite))
 
-    def join_room(self, invite) -> None:
+    def join_room(self, invite, completions) -> None:
         self.joined_invites.append(invite)
 
     def stop(self) -> None:

@@ -513,6 +513,7 @@ class ApplicationController:
                 invite_text=lambda: self.invite_input.toPlainText(),
                 clear_invite_input=lambda: self.invite_input.clear(),
                 iroh_failure=lambda message: self._iroh_failure(message),
+                room_completions=lambda room_id: self._room_completions(room_id),
             )
         )
 

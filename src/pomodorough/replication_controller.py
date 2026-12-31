@@ -79,6 +79,7 @@ class ReplicationPorts:
     invite_text: Callable[[], str]
     clear_invite_input: Callable[[], None]
     iroh_failure: Callable[[str], None]
+    room_completions: Callable[[str], list[dict[str, Any]]]
 
 
 class ReplicationController:
@@ -275,7 +276,10 @@ class ReplicationController:
             "SELECT room_id, conflict FROM iroh_rooms WHERE EXISTS "
             "(SELECT 1 FROM iroh_records AS records WHERE records.room_id = "
             "iroh_rooms.room_id AND records.domain = 'genesis' AND "
-            "records.operation_id = 'genesis') ORDER BY created_at_ms DESC LIMIT 1"
+            "records.operation_id = 'genesis') OR room_id = "
+            "CASE WHEN json_valid(workspace) THEN "
+            "json_extract(workspace, '$.metadata.eventLogCutover.roomId') END "
+            "ORDER BY created_at_ms DESC LIMIT 1"
         ).fetchone()
         if room is None:
             return False
@@ -408,7 +412,7 @@ class ReplicationController:
         try:
             context.cloud.cancel_restore()
             self._ports.apply_outcome(done(RenderNetwork()))
-            context.iroh.join_room(invite)
+            context.iroh.join_room(invite, self._ports.room_completions(invite.room_id))
         except Exception as error:
             # D32: join infrastructure failure is unexpected after invite
             # validation, so report it staying non-fatal. User-visible

@@ -89,7 +89,7 @@ class _Iroh:
     def stop(self) -> None:
         pass
 
-    def join_room(self, invite: object) -> None:
+    def join_room(self, invite: object, completions: list) -> None:
         pass
 
     def sync_now(self) -> None:
@@ -114,6 +114,7 @@ class ReplicationHarness:
             invite_text=lambda: "invite",
             clear_invite_input=lambda: None,
             iroh_failure=lambda message: None,
+            room_completions=lambda room_id: [],
         )
         self.controller = ReplicationController(self.ports)
 

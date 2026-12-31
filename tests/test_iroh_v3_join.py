@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import secrets
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -12,7 +13,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from test_iroh_v3_transport import _QueuePipe, _StreamPair
-from test_room_event_log_join import _log, _prepare, joiner, room
+from test_room_event_log_join import JOINER_TASK, _log, _prepare, joiner, room
 from test_room_event_log_scope import NOW_MS, ROOM_TASK, SECRET, _task_titles, store
 
 from pomodorough.iroh_network import IrohService
@@ -77,7 +78,10 @@ def _service(tmp_path: Path, joiner: Store, peer: _RoomPeer) -> IrohService:
     return service
 
 
-def _join(service: IrohService, room_id: str, secret: bytes = SECRET) -> None:
+def _join(
+    service: IrohService, room_id: str, secret: bytes = SECRET,
+    start: Callable[[RoomInviteV3], None] | None = None,
+) -> None:
     address = SimpleNamespace(id=lambda: PEER)
     ticket = SimpleNamespace(endpoint_addr=lambda: address)
     iroh = SimpleNamespace(EndpointTicket=SimpleNamespace(from_string=lambda _text: ticket))
@@ -86,7 +90,10 @@ def _join(service: IrohService, room_id: str, secret: bytes = SECRET) -> None:
         patch.dict(sys.modules, {"iroh": iroh}),
         patch("time.time", return_value=JOINED_MS / 1000),
     ):
-        asyncio.run(service._join_room(invite))
+        if start is None:
+            asyncio.run(service._join_room(invite))
+        else:
+            start(invite)
 
 
 def test_invite_join_takes_the_room_over_the_event_log(
@@ -106,6 +113,27 @@ def test_invite_join_takes_the_room_over_the_event_log(
     assert ROOM_TASK["title"] in _task_titles(joiner)
     joined.assert_called_once_with()
     peer.closed.assert_called_once_with(0, b"done")
+
+
+def test_join_of_a_room_held_as_records_keeps_its_board_marks(
+    tmp_path: Path, store: Store, joiner: Store, room: str
+) -> None:
+    joiner.create_iroh_room(SECRET, now_ms=NOW_MS + 4)
+    joiner.leave_iroh_room()
+    _prepare(joiner, room)
+    service = _service(tmp_path, joiner, _RoomPeer(store, room))
+    service._session_lock = asyncio.Lock()
+    service._submit = lambda operation, *, tracked: asyncio.run(operation) or Mock()
+    mark = {
+        "taskId": JOINER_TASK["id"], "done": True,
+        "editId": "mark-1", "updatedAtMs": NOW_MS + 5,
+    }
+
+    _join(service, room, start=lambda invite: service.join_room(invite, [mark]))
+
+    assert service.join_outcome == "joined"
+    rows = joiner.v2_task_completions()
+    assert [(row["taskId"], row["done"]) for row in rows] == [(JOINER_TASK["id"], True)]
 
 
 def test_peer_with_another_secret_joins_nothing(

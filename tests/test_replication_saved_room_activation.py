@@ -47,6 +47,13 @@ def retain_room(harness, *, seed=1, created_at=100):
     return room_id
 
 
+def empty_room_copy(room_id):
+    return {
+        "type": "event_log_delta", "roomId": room_id, "keyEpoch": 1,
+        "events": [], "snapshot": None, "historySegments": [],
+    }
+
+
 def persisted_state(store):
     return "\n".join(store.connection.iterdump())
 
@@ -210,6 +217,24 @@ def test_saved_room_selection_matches_store_with_multiple_and_incomplete_rooms(
     assert harness.store.iroh_room(pending_id)["operationCount"] == 0
     assert harness.store.iroh_room_secret(pending_id) == pending_secret
     assert len(secrets.values) == 4
+
+
+def test_saved_room_held_only_as_a_log_opens_again(saved_room_controller):
+    harness, _secrets = saved_room_controller
+    secret = bytes([3]) * 32
+    room_id = room_id_for_secret(secret)
+    harness.store.prepare_iroh_join(room_id, secret, "Joined", "endpoint", "ticket")
+    harness.store.join_iroh_room_log(room_id, empty_room_copy(room_id))
+    harness.controller.mode = "iroh"
+    harness.controller.replication_mode_changed("offline")
+    clear_controller_events(harness)
+
+    harness.controller.replication_mode_changed("iroh")
+
+    assert harness.store.active_iroh_room_id == room_id
+    assert harness.store.is_event_log_active()
+    assert harness.iroh.calls == [("start", room_id, False)]
+    assert harness.screens == []
 
 
 @pytest.mark.parametrize("room_state", ["absent", "incomplete", "missing-genesis"])

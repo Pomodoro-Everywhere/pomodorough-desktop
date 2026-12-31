@@ -103,8 +103,10 @@ class FakeIroh:
     def stop(self) -> None:
         self.calls.append(("stop",))
 
-    def join_room(self, invite: RoomInvite) -> None:
-        self.calls.append(("join", invite))
+    def join_room(
+        self, invite: RoomInvite, completions: list[dict[str, object]]
+    ) -> None:
+        self.calls.append(("join", invite, completions))
 
     def refresh_invite(self) -> None:
         self.calls.append(("refresh",))
@@ -143,6 +145,8 @@ class ControllerHarness:
         self.invite_clears = 0
         self.room_name = "  Team room  "
         self.invite = "invalid invite"
+        self.completions: list[dict[str, object]] = []
+        self.completion_reads: list[str] = []
         self.ports = ReplicationPorts(
             context=self.context,
             apply_outcome=self.applied.append,
@@ -155,6 +159,7 @@ class ControllerHarness:
             invite_text=lambda: self.invite,
             clear_invite_input=self.clear_invite,
             iroh_failure=self.failures.append,
+            room_completions=self.read_completions,
         )
         self.controller = ReplicationController(self.ports)
 
@@ -166,6 +171,10 @@ class ControllerHarness:
             strings=FakeStrings(),
             closed=self.closed,
         )
+
+    def read_completions(self, room_id: str) -> list[dict[str, object]]:
+        self.completion_reads.append(room_id)
+        return self.completions
 
     def clear_invite(self) -> None:
         self.invite_clears += 1
@@ -289,7 +298,8 @@ class ReplicationControllerTests(unittest.TestCase):
         self.assertTrue(harness.controller.iroh_join_pending)
         self.assertEqual(harness.controller.iroh_status, "network.status.joining_room")
         self.assertEqual(harness.store.calls[-1][0], "prepare_join")
-        self.assertEqual(iroh.calls[-1], ("join", invite))
+        self.assertEqual(iroh.calls[-1], ("join", invite, harness.completions))
+        self.assertEqual(harness.completion_reads, ["room-joined"])
         self.assertIsInstance(harness.applied[-1].effects[0], RenderNetwork)
 
         with patch(
