@@ -6,6 +6,7 @@ import re
 import sqlite3
 import time
 import uuid
+from collections.abc import Sequence
 from typing import Any
 
 from .core import PHASES, task_from_title
@@ -28,6 +29,15 @@ _LEGACY_QUEUE_TABLES = (
 _AUXILIARY_QUEUE_TABLES = (
     "pending_auto_break_starts",
     "pending_phase_advances",
+)
+
+_SEED_STATE_KEYS = (
+    "canonicalTimer",
+    "history",
+    "tasks",
+    "durationsMs",
+    "autoStartBreaks",
+    "selectedTaskId",
 )
 
 _PENDING_SYNC_DOMAINS = (
@@ -580,13 +590,81 @@ class EventLogRuntime:
         actions = _collect_legacy_actions(self._store.connection)
         if not actions:
             return
+        self._clear_legacy_queues_locked()
+        self._record_actions_locked(actions, self._trusted_now_ms())
+
+    def _clear_legacy_queues_locked(self) -> None:
         for table in (*_LEGACY_QUEUE_TABLES, *_AUXILIARY_QUEUE_TABLES):
             self._store.connection.execute(f"DELETE FROM {table}")
         self._store._set_meta(
             "deliveryProof", {domain: [] for domain in DELIVERY_QUEUE_DOMAINS}
         )
         self._store._set_meta("commandPhysicalTimes", {})
-        self._record_actions_locked(actions, self._trusted_now_ms())
+
+    def start_room_log_locked(self, completions: Sequence[dict[str, Any]] = ()) -> None:
+        """Moves the open room to its own log, from the state it shows now.
+
+        The state includes the queued edits, so their queues are emptied.
+        ``completions`` are the room's board marks, which live outside the store.
+        """
+        room_id = self._store.active_iroh_room_id
+        if room_id is None:
+            raise ValueError("No Iroh room is active.")
+        if self.is_active():
+            return
+        snapshot = self._core_call(
+            "eventLog.seedSnapshot.v1", {"state": self._room_seed_state(completions)}
+        )["snapshot"]
+        self._clear_legacy_queues_locked()
+        self._open_empty_room_log_locked(room_id).install_seed(snapshot)
+        self._install_room_state_locked()
+
+    def join_room_log_locked(
+        self, delta: dict[str, Any], completions: Sequence[dict[str, Any]] = ()
+    ) -> None:
+        """Adds a peer's copy of the open room to this device's log of it.
+
+        A room saved with records keeps them. A new room starts empty.
+        """
+        room_id = self._store.active_iroh_room_id
+        if room_id is None or delta.get("roomId") != room_id:
+            raise ValueError("The peer's copy is of another room.")
+        if not self.is_active():
+            if self._room_has_records(room_id):
+                self.start_room_log_locked(completions)
+            else:
+                self._open_empty_room_log_locked(room_id)
+        self._log_store().apply_iroh_delta(delta, self._trusted_now_ms())
+        self._install_room_state_locked()
+
+    def _open_empty_room_log_locked(self, room_id: str) -> EventLogSyncStore:
+        self._scopes.clear_open_locked()
+        self._store._set_meta(
+            "eventLogCutover",
+            {"ownerId": None, "revision": 0, "active": True, "roomId": room_id},
+        )
+        return self._log_store()
+
+    def _install_room_state_locked(self) -> None:
+        log_store = self._log_store()
+        snapshot = log_store.snapshot() or {}
+        now_ms = max(self._trusted_now_ms(), int(snapshot.get("compactedAtMs") or 0))
+        self._install_projection_locked(log_store.reduce(now_ms))
+
+    def _room_has_records(self, room_id: str) -> bool:
+        row = self._store.connection.execute(
+            "SELECT 1 FROM iroh_records WHERE room_id = ? AND domain = 'genesis'", (room_id,)
+        ).fetchone()
+        return row is not None
+
+    def _room_seed_state(self, completions: Sequence[dict[str, Any]]) -> dict[str, Any]:
+        genesis = self._store._projected_local_genesis()
+        rows = self._store.connection.execute("SELECT payload FROM task_plans ORDER BY task_id")
+        return {
+            **{key: genesis[key] for key in _SEED_STATE_KEYS},
+            "taskPlans": [json.loads(row[0]) for row in rows],
+            "taskCompletions": list(completions),
+        }
 
     def task_completions(self) -> list[dict[str, Any]]:
         if not self.is_active():

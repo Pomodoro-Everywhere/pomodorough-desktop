@@ -248,6 +248,15 @@ class EventLogSyncStore:
         self._conn.execute("DELETE FROM event_log_rejected")
         self._conn.executemany("INSERT INTO event_log_rejected(id, payload_json) VALUES (?, ?)", rows)
 
+    def install_seed(self, snapshot: dict[str, Any]) -> None:
+        """Starts an empty log from a checkpoint. Later events are dated after it."""
+        with self._tx():
+            self._conn.execute(
+                "UPDATE event_log_meta SET snapshot_json = ?, max_at_ms = MAX(max_at_ms, ?) "
+                "WHERE singleton = 1",
+                (json.dumps(snapshot, separators=(",", ":")), int(snapshot["compactedAtMs"])),
+            )
+
     def record_local_action(
         self,
         action: dict[str, Any],
@@ -420,7 +429,9 @@ class EventLogSyncStore:
         return self._core_call("eventLog.engine.buildIrohDelta.v1", payload)["delta"]
 
     def apply_iroh_delta(self, delta: dict[str, Any], now_ms: int) -> int:
+        """Returns the number of changes: new events, and one for a new snapshot."""
         with self._tx():
+            state = self._load_engine_state()
             normalized = {
                 "type": delta.get("type") or "event_log_delta",
                 "roomId": delta.get("roomId") or "",
@@ -433,13 +444,14 @@ class EventLogSyncStore:
             out = self._core_call(
                 "eventLog.engine.applyIrohDelta.v1",
                 {
-                    "state": self._load_engine_state(),
+                    "state": state,
                     "delta": normalized,
                     "nowMs": max(int(now_ms), 1),
                 },
             )
             self._save_engine_state(out["state"])
-            return int(out["acceptedCount"])
+            new_snapshot = out["state"].get("snapshot") != state.get("snapshot")
+            return int(out["acceptedCount"]) + int(new_snapshot)
 
     def maybe_compact_local(self, now_ms: int, policy: CompactionPolicy | None = None) -> bool:
         pol = policy or CompactionPolicy()

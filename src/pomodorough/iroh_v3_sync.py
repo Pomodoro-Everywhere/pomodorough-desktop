@@ -16,6 +16,7 @@ from .iroh_protocol import (
     IrohProtocolError,
     b64url_decode,
     b64url_encode,
+    _ticket_endpoint_id,
     room_id_for_secret,
 )
 
@@ -32,6 +33,10 @@ class RoomInviteV3:
     endpoint_ticket: str
     room_secret: bytes
     room_name: str | None = None
+
+    @property
+    def endpoint_id(self) -> str:
+        return _ticket_endpoint_id(self.endpoint_ticket)
 
 
 def encode_epoch_frame(secret: bytes, key_epoch: int, payload: dict[str, Any]) -> bytes:

@@ -7,7 +7,7 @@ import sys
 import threading
 import time
 from concurrent.futures import CancelledError, Future
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, Coroutine
 
@@ -36,7 +36,8 @@ from .iroh_protocol import (
     parse_invite,
     valid_identifier,
 )
-from .iroh_v3_sync import ALPN_V3, IrohV3RoomSession
+from .iroh_v3_join import ROOM_KEY_EPOCH, receive_room_copy
+from .iroh_v3_sync import ALPN_V3, IrohV3RoomSession, RoomInviteV3, create_invite_v3
 from .iroh_v3_transport import exchange_v3_initiator, exchange_v3_responder
 from .localization import Strings
 from .sentry_monitoring import capture_exception
@@ -170,8 +171,13 @@ class IrohService(QObject):
             tracked=True,
         )
 
-    def join_room(self, invite: RoomInvite) -> None:
-        self._submit_join(invite.room_id, invite)
+    def join_room(
+        self,
+        invite: RoomInvite | RoomInviteV3,
+        completions: Sequence[dict[str, Any]] = (),
+    ) -> None:
+        """``completions`` are the board marks of a room saved before event logs."""
+        self._submit_join(invite.room_id, invite, completions)
 
     def resume_join(self, room_id: str) -> None:
         self._submit_join(room_id, None)
@@ -182,13 +188,18 @@ class IrohService(QObject):
             self.join_pending = False
             self.join_outcome = None
 
-    def _submit_join(self, room_id: str, invite: RoomInvite | None) -> None:
+    def _submit_join(
+        self,
+        room_id: str,
+        invite: RoomInvite | RoomInviteV3 | None,
+        completions: Sequence[dict[str, Any]] = (),
+    ) -> None:
         with self.workspace_lock:
             self._invalidate_join()
             self.join_pending = True
             generation = self._join_generation
             allowed, self.join_allowed = self.join_allowed, None
-            operation = self._run_join(room_id, invite, generation, allowed)
+            operation = self._run_join(room_id, invite, generation, allowed, completions)
             try:
                 future = None if self._closing else self._submit(operation, tracked=True)
             except Exception:
@@ -203,10 +214,10 @@ class IrohService(QObject):
                 self.failure.emit(self.strings.text("network.iroh_join_not_started"))
 
     async def _run_join(
-        self, room_id: str, invite: RoomInvite | None, generation: int,
-        allowed: Callable[[], bool] | None,
+        self, room_id: str, invite: RoomInvite | RoomInviteV3 | None, generation: int,
+        allowed: Callable[[], bool] | None, completions: Sequence[dict[str, Any]] = (),
     ) -> None:
-        operation = self._join_current(room_id, invite, generation, allowed)
+        operation = self._join_current(room_id, invite, generation, allowed, completions)
         try:
             await self._serialized(operation)
         except asyncio.CancelledError:
@@ -230,8 +241,8 @@ class IrohService(QObject):
                     self.join_pending = False
 
     async def _join_current(
-        self, room_id: str, invite: RoomInvite | None, generation: int,
-        allowed: Callable[[], bool] | None,
+        self, room_id: str, invite: RoomInvite | RoomInviteV3 | None, generation: int,
+        allowed: Callable[[], bool] | None, completions: Sequence[dict[str, Any]] = (),
     ) -> None:
         with self.workspace_lock:
             if generation != self._join_generation or self._closing:
@@ -240,7 +251,7 @@ class IrohService(QObject):
             if invite is None:
                 await self._resume_join(room_id, generation, allowed)
             else:
-                await self._join_room(invite, generation, allowed)
+                await self._join_room(invite, generation, allowed, completions)
         except asyncio.CancelledError:
             await self._stop_endpoint()
             raise
@@ -398,7 +409,7 @@ class IrohService(QObject):
             iroh.EndpointOptions(
                 preset=iroh.preset_n0(),
                 secret_key=endpoint_secret,
-                alpns=[ALPN_V3, ALPN] if self._v3_session is not None else [ALPN],
+                alpns=[ALPN_V3, ALPN],
             )
         )
         if owner != self._generation or self._closing:
@@ -479,16 +490,20 @@ class IrohService(QObject):
         room = store.iroh_room(room_id)
         if room is None:
             raise IrohProtocolError("Iroh room metadata is missing.")
-        self.invite_ready.emit(
-            create_invite(secret, ticket, room.get("roomName"))
-        )
+        name = room.get("roomName")
+        if self._ensure_v3_session(room_id, secret) is not None:
+            invite = create_invite_v3(room_id, ROOM_KEY_EPOCH, secret, ticket, name)
+        else:
+            invite = create_invite(secret, ticket, name)
+        self.invite_ready.emit(invite)
 
     async def _emit_invite(self) -> None:
         self._emit_invite_if_ready()
 
     async def _join_room(
-        self, invite: RoomInvite, generation: int | None = None,
+        self, invite: RoomInvite | RoomInviteV3, generation: int | None = None,
         allowed: Callable[[], bool] | None = None,
+        completions: Sequence[dict[str, Any]] = (),
     ) -> None:
         import iroh
 
@@ -501,20 +516,44 @@ class IrohService(QObject):
             parsed = iroh.EndpointTicket.from_string(invite.endpoint_ticket)
             if str(parsed.endpoint_addr().id()) != invite.endpoint_id:
                 raise IrohProtocolError("Invite endpoint ticket identity changed.")
+            by_log = isinstance(invite, RoomInviteV3)
             async with asyncio.timeout(30):
-                connection = await endpoint.connect(parsed.endpoint_addr(), ALPN)
+                connection = await endpoint.connect(
+                    parsed.endpoint_addr(), ALPN_V3 if by_log else ALPN
+                )
             if str(connection.remote_id()) != invite.endpoint_id:
                 connection.close(1, b"ticket identity mismatch")
                 raise IrohProtocolError("Connected endpoint does not match invite ticket.")
-            await self._exchange(connection)
-            self._complete_join(invite.room_id, generation, allowed, origin)
+            copy = None
+            if by_log:
+                copy = await self._receive_room_copy(connection, invite)
+            else:
+                await self._exchange(connection)
+            self._complete_join(
+                invite.room_id, generation, allowed, origin, copy, completions
+            )
         except Exception:
             await self._stop_endpoint()
             raise
 
+    async def _receive_room_copy(
+        self, connection: Any, invite: RoomInviteV3
+    ) -> dict[str, Any]:
+        core = getattr(self._required_store(), "_shared_core", None) or SharedCore()
+        try:
+            async with asyncio.timeout(30):
+                stream = await connection.open_bi()
+                return await receive_room_copy(
+                    stream, invite, invite.endpoint_id, self.device_id,
+                    core.dispatch, lock=self.workspace_lock,
+                )
+        finally:
+            connection.close(0, b"done")
+
     def _complete_join(
         self, room_id: str, generation: int, allowed: Callable[[], bool] | None,
-        origin: tuple[str, str | None],
+        origin: tuple[str, str | None], copy: dict[str, Any] | None = None,
+        completions: Sequence[dict[str, Any]] = (),
     ) -> None:
         with self.workspace_lock:
             if generation != self._join_generation or self._closing:
@@ -523,7 +562,10 @@ class IrohService(QObject):
             if ((allowed is not None and not allowed())
                     or origin != (store.replication_mode, store.active_iroh_room_id)):
                 raise IrohProtocolError("Iroh room join was superseded.")
-            store.activate_joined_iroh_room(room_id)
+            if copy is None:
+                store.activate_joined_iroh_room(room_id)
+            else:
+                store.join_iroh_room_log(room_id, copy, completions)
             self._v3_session = None
             self.join_pending = False
             self.join_outcome = "joined"

@@ -81,7 +81,7 @@ def add_genesis(store, invite):
 
 def begin_join(rig, monkeypatch, invite=None):
     invite = invite or invite_for()
-    monkeypatch.setattr("pomodorough.replication_controller.parse_invite", lambda _: invite)
+    monkeypatch.setattr("pomodorough.replication_controller.parse_room_invite", lambda _: invite)
     rig.controller.join_iroh_room("injected invite")
     return invite
 
@@ -293,7 +293,7 @@ def test_synchronous_storage_failure_does_not_latch_transition(rig, monkeypatch,
 def test_join_submission_failure_restores_cloud_and_allows_retry(rig, monkeypatch):
     rig.controller.replication_mode_changed("centralized")
     original = seed_workspace(rig.store)
-    def fail(invite):
+    def fail(invite, completions):
         raise RuntimeError("submission failed")
     monkeypatch.setattr(rig.iroh, "join_room", fail)
     begin_join(rig, monkeypatch)
@@ -489,7 +489,7 @@ async def resumed_join_scenario(rig, monkeypatch, cancel):
     original = seed_workspace(rig.store)
     transport = DelayedTransport(rig, monkeypatch)
     monkeypatch.setattr(
-        transport.service, "join_room", lambda invite: transport.service.resume_join(invite.room_id),
+        transport.service, "join_room", lambda invite, completions: transport.service.resume_join(invite.room_id),
     )
     invite = await transport.begin(monkeypatch)
     if cancel:
@@ -524,7 +524,7 @@ def test_controller_cancellation_waits_for_worker_commit(rig, monkeypatch):
     service = IrohService(rig.store.path, rig.store.device_id, key_store=EndpointKeyStore(rig.vault))
     rig.iroh = service
     monkeypatch.setattr(service, "availability", lambda: (True, "test"))
-    monkeypatch.setattr(service, "join_room", lambda invite: None)
+    monkeypatch.setattr(service, "join_room", lambda invite, completions: None)
     monkeypatch.setattr(service, "_emit_details", lambda: None)
     invite = begin_join(rig, monkeypatch)
     add_genesis(rig.store, invite)

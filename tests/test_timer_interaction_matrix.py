@@ -34,6 +34,7 @@ def timer(status: str, *, phase: str = "focus") -> dict[str, object]:
 class TimerHarness:
     def __init__(self, status: str = "idle") -> None:
         self.store = Mock()
+        self.store.is_event_log_active.return_value = False
         self.store.has_pending_auto_break.return_value = False
         self.store.process_auto_break.return_value = []
         self.cloud = SimpleNamespace(authenticated=False, busy=False)
@@ -121,6 +122,16 @@ class TimerInteractionBranchMatrixTests(unittest.TestCase):
         )
         self.assertNotIn(Synchronize, tuple(map(type, failed.effects)))
         self.assertFalse(harness.controller.auto_finish_in_progress)
+
+    def test_expired_timer_in_a_room_with_an_event_log_is_finished(self) -> None:
+        harness = TimerHarness("completed")
+        harness.replication_mode = "iroh"
+        harness.store.is_event_log_active.return_value = True
+
+        self.assertEqual(harness.controller.tick().effects, ())
+
+        self.assertEqual(harness.issued, [("finish", True)])
+        harness.store.project_iroh_expiry.assert_not_called()
 
     def test_expired_centralized_timer_delegates_eligibility_to_store(self) -> None:
         harness = TimerHarness("completed")

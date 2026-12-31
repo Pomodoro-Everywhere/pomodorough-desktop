@@ -18,6 +18,10 @@ from .shared_core import DayPlanResult, SharedCoreError
 from .task_completions import BoardCompletions
 
 
+def _room_group(room_id: str) -> str:
+    return f"rooms/{hashlib.sha256(room_id.encode()).hexdigest()}"
+
+
 class TodayWindowMixin:
     """Owns Today task rows, BoardCompletions journal, and Core day-plan edits."""
 
@@ -72,8 +76,7 @@ class TodayWindowMixin:
             if self._board_room is not None:
                 prefs.endGroup()
             if room_id is not None:
-                digest = hashlib.sha256(room_id.encode()).hexdigest()
-                prefs.beginGroup(f"rooms/{digest}")
+                prefs.beginGroup(_room_group(room_id))
             self._board_room = room_id
             self.completions = BoardCompletions(prefs)
         if room_id is None and account:
@@ -84,6 +87,22 @@ class TodayWindowMixin:
             if previous != owner:
                 prefs.setValue("boardOwner", owner)
                 prefs.sync()
+
+    def _room_completions(self: Any, room_id: str) -> list[dict[str, Any]]:
+        """The room's saved board marks, whether or not the board shows the room."""
+        prefs = getattr(self, "_board_prefs", None)
+        if not isinstance(prefs, QSettings):
+            return []
+        shown = self._board_room
+        if shown is not None:
+            prefs.endGroup()
+        prefs.beginGroup(_room_group(room_id))
+        try:
+            return list(BoardCompletions(prefs).records.values())
+        finally:
+            prefs.endGroup()
+            if shown is not None:
+                prefs.beginGroup(_room_group(shown))
 
     def _clear_board_completions(self: Any) -> None:
         for key in (

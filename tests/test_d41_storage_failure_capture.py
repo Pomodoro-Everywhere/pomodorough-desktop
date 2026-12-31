@@ -89,7 +89,7 @@ class _Iroh:
     def stop(self) -> None:
         pass
 
-    def join_room(self, invite: object) -> None:
+    def join_room(self, invite: object, completions: list) -> None:
         pass
 
     def sync_now(self) -> None:
@@ -114,6 +114,7 @@ class ReplicationHarness:
             invite_text=lambda: "invite",
             clear_invite_input=lambda: None,
             iroh_failure=lambda message: None,
+            room_completions=lambda room_id: [],
         )
         self.controller = ReplicationController(self.ports)
 
@@ -212,7 +213,7 @@ class ReplicationD41Tests(unittest.TestCase):
         def run(error: Exception):
             harness.store.failure = error
             with patch(
-                "pomodorough.replication_controller.parse_invite",
+                "pomodorough.replication_controller.parse_room_invite",
                 return_value=_invite(),
             ):
                 return harness.controller.join_iroh_room("inv"), []
@@ -227,7 +228,7 @@ class ReplicationD41Tests(unittest.TestCase):
             "pomodorough.replication_controller.capture_exception",
         ) as capture:
             with patch(
-                "pomodorough.replication_controller.parse_invite",
+                "pomodorough.replication_controller.parse_room_invite",
                 side_effect=IrohProtocolError("bad invite"),
             ):
                 outcome = harness.controller.join_iroh_room("bad")
@@ -291,6 +292,7 @@ def _timer(status: str) -> dict:
 class TimerHarness:
     def __init__(self, status: str = "idle") -> None:
         self.store = Mock()
+        self.store.is_event_log_active.return_value = False
         self.store.has_pending_auto_break.return_value = False
         self.store.process_auto_break.return_value = []
         self.cloud = SimpleNamespace(authenticated=False, busy=False)
