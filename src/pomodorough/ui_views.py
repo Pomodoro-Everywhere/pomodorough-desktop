@@ -1020,9 +1020,7 @@ class MainWindowViewMixin(
             self.replication_mode, signed_in=bool(self.cloud.authenticated)
         )
 
-    def _render_network(self) -> None:
-        if not hasattr(self, "network_screen"):
-            return
+    def _bind_board_workspace(self) -> dict[str, Any] | None:
         room = self._cached_iroh_room_value()
         account = (
             self.user.get("id")
@@ -1035,6 +1033,12 @@ class MainWindowViewMixin(
             else None
         )
         self._use_board_workspace(room_id, account)
+        return room
+
+    def _render_network(self) -> None:
+        if not hasattr(self, "network_screen"):
+            return
+        room = self._bind_board_workspace()
         available = self.iroh is not None and self.iroh.availability()[0]
         reason = self._iroh_unavailable_reason(available)
         self.network_screen.render(

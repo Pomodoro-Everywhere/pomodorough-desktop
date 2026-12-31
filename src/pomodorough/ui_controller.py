@@ -866,6 +866,9 @@ class ApplicationController:
             and getattr(self.store, "is_event_log_active", lambda: False)()
             and hasattr(self.completions, "install_v2_completions")
         ):
+            # A mode switch loads state before it renders. Without this, the
+            # account's rows would overwrite the journal of the room just left.
+            self._bind_board_workspace()
             self.completions.install_v2_completions(self.store.v2_task_completions())
         if hasattr(self, "settings_screen"):
             self.settings_screen.refresh_durations(self.settings)
