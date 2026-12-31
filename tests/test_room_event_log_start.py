@@ -181,6 +181,22 @@ def test_second_start_changes_nothing(store: Store, room: str) -> None:
     assert (_shown(store), _open_log(store)) == (shown, log)
 
 
+def test_log_ends_a_conflict_between_old_records(store: Store, room: str) -> None:
+    with store._immediate_transaction():
+        store.connection.execute(
+            "UPDATE iroh_rooms SET conflict = ? WHERE room_id = ?", ('{"id":"x"}', room)
+        )
+    shown = _shown(store)
+
+    store.start_iroh_room_log()
+
+    assert _shown(store) == shown
+    assert store.iroh_room(room)["conflict"] is None
+    store.set_replication_mode("offline")
+    store.set_replication_mode("iroh")
+    assert store.active_iroh_room_id == room
+
+
 def test_start_needs_an_open_room(store: Store) -> None:
     account_log = _account_log(store)
 
@@ -188,3 +204,25 @@ def test_start_needs_an_open_room(store: Store) -> None:
         store.start_iroh_room_log()
 
     assert _account_log(store) == account_log
+
+
+def test_log_of_a_room_opened_by_an_older_version_keeps_the_account_log(store: Store) -> None:
+    account_log = _account_log(store)
+    room_id = store.create_iroh_room(SECRET, now_ms=NOW_MS + 2)
+    store.set_replication_mode("centralized")
+    with store._immediate_transaction():
+        store._set_meta("activeIrohRoomId", room_id)
+        store._set_meta("replicationMode", "iroh")
+
+    store.start_iroh_room_log()
+
+    store.queue_task_operation("upsert", ROOM_TASK, now_ms=NOW_MS + 3)
+    room_log = _open_log(store)
+
+    assert len(room_log) == 1
+    assert _account_log(store) == account_log
+    store.set_replication_mode("centralized")
+    assert _open_log(store) == account_log
+    assert _task_titles(store) == {"Account task"}
+    store.set_replication_mode("iroh")
+    assert _open_log(store) == room_log

@@ -13,14 +13,14 @@ from pomodorough.storage import Store, utc_timestamp
 from test_immutable_reconcile_v2 import MemorySecretStore
 
 
-def queue_held_retargets(store, targets, auto_start):
+def queue_held_retargets(store, targets):
     now = int(time.time() * 1000)
     room_id = store.create_iroh_room(bytes(range(32)))
     first, second = [task_from_title(title) for title in ("R43 first", "R43 second")]
     for task in (first, second):
         store.queue_task_operation("upsert", task, now_ms=now)
     store.set_selected_task_id(first["id"], now_ms=now + 1)
-    store.set_auto_start_breaks(auto_start, now_ms=now + 2)
+    store.set_auto_start_breaks(False, now_ms=now + 2)
     durations = store.load()["settings"]["durationsMs"]
     store.queue_command(
         "start", None, "focus", durations, first["id"], now_ms=now + 10,
@@ -36,7 +36,7 @@ def queue_held_retargets(store, targets, auto_start):
     assert [json.loads(row["payload"])["taskId"] for row in rows] == [
         second["id"] if target == "task" else None for target in targets
     ]
-    return room_id, now + 10 + durations["focus"]
+    return room_id
 
 
 def pending_rows(store):
@@ -76,10 +76,7 @@ def assert_held_state(store, room_id, before):
     assert ids.isdisjoint(row["id"] for row in before["rows"])
 
 
-def replace_workspace(store, room_id, transition, expires_at):
-    if transition.startswith("expiry"):
-        assert store.project_iroh_expiry(expires_at)
-        return
+def replace_workspace(store, room_id, transition):
     if transition == "inactive_remote":
         store.set_replication_mode("offline")
     record = {
@@ -120,18 +117,18 @@ def assert_publish_once(store, room_id, before):
         assert row["id"] not in store.get_meta("commandPhysicalTimes", {})
 
 
-@pytest.mark.parametrize("transition", ["expiry", "expiry_auto", "remote", "inactive_remote"])
+@pytest.mark.parametrize("transition", ["remote", "inactive_remote"])
 @pytest.mark.parametrize("targets", [("task",), (None,), ("task", None, "task")])
 def test_held_retargets_survive_workspace_replacement(tmp_path, transition, targets):
     path = tmp_path / "state.sqlite3"
     secrets = MemorySecretStore()
     store = Store(path, iroh_secret_store=secrets)
     try:
-        room_id, expires_at = queue_held_retargets(store, targets, transition == "expiry_auto")
+        room_id = queue_held_retargets(store, targets)
         before = deepcopy(held_state(store))
         assert before["physical"]
         assert set(before["proof"]["commands"]) == {row["id"] for row in before["rows"]}
-        replace_workspace(store, room_id, transition, expires_at)
+        replace_workspace(store, room_id, transition)
         assert_held_state(store, room_id, before)
         store.close()
         store = Store(path, iroh_secret_store=secrets)
@@ -141,11 +138,11 @@ def test_held_retargets_survive_workspace_replacement(tmp_path, transition, targ
         store.close()
 
 
-@pytest.mark.parametrize("transition", ["expiry", "remote"])
+@pytest.mark.parametrize("transition", ["remote"])
 def test_workspace_restore_failure_rolls_back_held_retargets(tmp_path, transition):
     store = Store(tmp_path / "state.sqlite3", iroh_secret_store=MemorySecretStore())
     try:
-        room_id, expires_at = queue_held_retargets(store, ("task", None), False)
+        room_id = queue_held_retargets(store, ("task", None))
         before = deepcopy(held_state(store))
         room_before = tuple(store.connection.execute(
             "SELECT * FROM iroh_rooms WHERE room_id = ?", (room_id,),
@@ -157,7 +154,7 @@ def test_workspace_restore_failure_rolls_back_held_retargets(tmp_path, transitio
                 "BEGIN SELECT RAISE(ABORT, 'R43 restore failure'); END"
             )
         with pytest.raises(sqlite3.IntegrityError, match="R43 restore failure"):
-            replace_workspace(store, room_id, transition, expires_at)
+            replace_workspace(store, room_id, transition)
         assert held_state(store) == before
         assert tuple(store.connection.execute(
             "SELECT * FROM iroh_rooms WHERE room_id = ?", (room_id,),

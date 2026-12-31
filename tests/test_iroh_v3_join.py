@@ -19,7 +19,6 @@ from test_room_event_log_scope import NOW_MS, ROOM_TASK, SECRET, _task_titles, s
 from pomodorough.iroh_network import IrohService
 from pomodorough.iroh_protocol import (
     IrohProtocolError,
-    RoomInvite,
     UnsupportedInviteVersionError,
 )
 from pomodorough.iroh_v3_join import parse_room_invite
@@ -38,6 +37,7 @@ __all__ = ["joiner", "room", "store"]
 
 PEER = "peer-a"
 TICKET = "endpointa"
+OWN_ID, OWN_TICKET = "joiner", "endpointjoiner"
 JOINED_MS = NOW_MS + 70_000
 
 
@@ -52,6 +52,9 @@ class _RoomPeer:
         self.alpns: list[bytes] = []
         self.closed = Mock()
         self.serving: asyncio.Task[Any] | None = None
+
+    def addr(self) -> str:
+        return "joiner-address"
 
     async def connect(self, _address: Any, alpn: bytes) -> Any:
         self.alpns.append(alpn)
@@ -75,16 +78,22 @@ def _service(tmp_path: Path, joiner: Store, peer: _RoomPeer) -> IrohService:
     service._start_room = AsyncMock()
     service._stop_endpoint = AsyncMock()
     service._endpoint = peer
+    service._room_id, service._room_secret = peer.session.room_id, SECRET
     return service
+
+
+def _ticket(text: str) -> SimpleNamespace:
+    """A parsed endpoint ticket. This device and its peer have one each."""
+    endpoint_id = {TICKET: PEER, OWN_TICKET: OWN_ID}[text]
+    return SimpleNamespace(endpoint_addr=lambda: SimpleNamespace(id=lambda: endpoint_id))
 
 
 def _join(
     service: IrohService, room_id: str, secret: bytes = SECRET,
     start: Callable[[RoomInviteV3], None] | None = None,
 ) -> None:
-    address = SimpleNamespace(id=lambda: PEER)
-    ticket = SimpleNamespace(endpoint_addr=lambda: address)
-    iroh = SimpleNamespace(EndpointTicket=SimpleNamespace(from_string=lambda _text: ticket))
+    tickets = SimpleNamespace(from_string=_ticket, from_addr=lambda _address: OWN_TICKET)
+    iroh = SimpleNamespace(EndpointTicket=tickets)
     invite = RoomInviteV3(room_id, 1, TICKET, secret)
     with (
         patch.dict(sys.modules, {"iroh": iroh}),
@@ -166,12 +175,13 @@ def test_room_with_its_own_log_invites_over_the_event_log(
     assert (invite.room_id, invite.room_secret, invite.key_epoch) == (room, SECRET, 1)
 
 
-def test_room_invite_text_selects_its_protocol(room: str) -> None:
+def test_room_invite_text_from_an_older_app_asks_for_an_update(room: str) -> None:
     text = create_invite_v3(room, 1, SECRET, TICKET, "Desk")
     assert parse_room_invite(text) == RoomInviteV3(room, 1, TICKET, SECRET, "Desk")
-    with patch("pomodorough.iroh_v3_join.parse_invite") as parse_older:
-        parse_older.return_value = RoomInvite(room, TICKET, PEER, SECRET)
-        assert parse_room_invite("pomodorough2.x") is parse_older.return_value
+    with pytest.raises(UnsupportedInviteVersionError):
+        parse_room_invite("pomodorough1.e30")
+    with pytest.raises(IrohProtocolError, match="prefix"):
+        parse_room_invite("anything else")
 
 
 def test_invite_with_a_later_key_epoch_asks_for_an_update(room: str) -> None:

@@ -34,7 +34,6 @@ def timer(status: str, *, phase: str = "focus") -> dict[str, object]:
 class TimerHarness:
     def __init__(self, status: str = "idle") -> None:
         self.store = Mock()
-        self.store.is_event_log_active.return_value = False
         self.store.has_pending_auto_break.return_value = False
         self.store.process_auto_break.return_value = []
         self.cloud = SimpleNamespace(authenticated=False, busy=False)
@@ -104,41 +103,15 @@ class TimerInteractionBranchMatrixTests(unittest.TestCase):
         harness.controller.auto_finish_in_progress = True
         self.assertEqual(harness.controller.tick().effects, ())
 
-    def test_expired_iroh_timer_projects_and_recovers_projection_failure(self) -> None:
-        harness = TimerHarness("completed")
-        harness.replication_mode = "iroh"
-        outcome = harness.controller.tick()
-        self.assertEqual(
-            tuple(map(type, outcome.effects)), (LoadState, Render, Synchronize)
-        )
-        harness.store.project_iroh_expiry.assert_called_once_with(123_000)
-        harness.store.project_iroh_expiry.side_effect = ValueError("projection failed")
-        failed = harness.controller.tick()
-        # D41: the failure surfaces and omits Synchronize. R2-B3: it carries
-        # the error for the window to word, not the error text.
-        self.assertIsInstance(failed.effects[-1], EmitFailure)
-        self.assertIs(
-            failed.effects[-1].error, harness.store.project_iroh_expiry.side_effect
-        )
-        self.assertNotIn(Synchronize, tuple(map(type, failed.effects)))
-        self.assertFalse(harness.controller.auto_finish_in_progress)
+    def test_expired_timer_is_finished_in_every_mode(self) -> None:
+        for mode in ("offline", "centralized", "iroh"):
+            with self.subTest(mode=mode):
+                harness = TimerHarness("completed")
+                harness.replication_mode = mode
 
-    def test_expired_timer_in_a_room_with_an_event_log_is_finished(self) -> None:
-        harness = TimerHarness("completed")
-        harness.replication_mode = "iroh"
-        harness.store.is_event_log_active.return_value = True
+                self.assertEqual(harness.controller.tick().effects, ())
 
-        self.assertEqual(harness.controller.tick().effects, ())
-
-        self.assertEqual(harness.issued, [("finish", True)])
-        harness.store.project_iroh_expiry.assert_not_called()
-
-    def test_expired_centralized_timer_delegates_eligibility_to_store(self) -> None:
-        harness = TimerHarness("completed")
-
-        self.assertEqual(harness.controller.tick().effects, ())
-
-        self.assertEqual(harness.issued, [("finish", True)])
+                self.assertEqual(harness.issued, [("finish", True)])
 
     def test_automatic_finish_is_stamped_with_the_server_clock(self) -> None:
         harness = TimerHarness("completed")

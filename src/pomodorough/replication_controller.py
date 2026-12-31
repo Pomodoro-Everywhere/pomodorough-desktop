@@ -137,8 +137,23 @@ class ReplicationController:
                 ShowStatus(context.strings.text("network.iroh_not_packaged")),
                 RenderNetwork(),
             )
-        context.iroh.start_room(room_id)
-        return done()
+        return self._start_iroh_room(room_id)
+
+    def _start_iroh_room(
+        self, room_id: str, *, emit_invite: bool = False
+    ) -> ControllerOutcome[None]:
+        """Opens the room's route. A room without its own event log gets one first."""
+        context = self._context()
+        without_log = not context.store.is_event_log_active()
+        if without_log:
+            try:
+                context.store.start_iroh_room_log(self._ports.room_completions(room_id))
+            except (OSError, sqlite3.Error, SharedCoreError, ValueError) as error:
+                capture_exception(error)
+                self.iroh_status = context.strings.text("network.unavailable")
+                return done(EmitFailure(error), RenderNetwork())
+        context.iroh.start_room(room_id, emit_invite=emit_invite)
+        return done(LoadState(), Render()) if without_log else done()
 
     @_workspace_transition
     def replication_mode_changed(self, selection: int | str) -> ControllerOutcome[None]:
@@ -170,8 +185,9 @@ class ReplicationController:
         previous = self.mode
         self.mode = mode
         self._record_mode_switch(previous, mode, cancelled_join=cancelled_join)
-        self._activate_replication_mode_value(previous, mode)
-        return done(LoadState(), Render())
+        started = self._activate_replication_mode_value(previous, mode)
+        failures = (effect for effect in started.effects if isinstance(effect, EmitFailure))
+        return done(*failures, LoadState(), Render())
 
     def _record_mode_switch(
         self, previous: str, mode: str, *, cancelled_join: bool
@@ -294,11 +310,13 @@ class ReplicationController:
     def activate_replication_mode(
         self, previous: str, mode: str
     ) -> ControllerOutcome[None]:
-        if not self.iroh_join_pending:
-            self._activate_replication_mode_value(previous, mode)
-        return done()
+        if self.iroh_join_pending:
+            return done()
+        return self._activate_replication_mode_value(previous, mode)
 
-    def _activate_replication_mode_value(self, previous: str, mode: str) -> None:
+    def _activate_replication_mode_value(
+        self, previous: str, mode: str
+    ) -> ControllerOutcome[None]:
         context = self._context()
         if mode != "centralized":
             self.cloud_restore_after_iroh_stop = False
@@ -312,7 +330,8 @@ class ReplicationController:
         if mode == "iroh" and context.iroh is not None:
             room_id = context.store.active_iroh_room_id
             if room_id:
-                context.iroh.start_room(room_id)
+                return self._start_iroh_room(room_id)
+        return done()
 
     @_workspace_transition
     def create_iroh_room(
@@ -351,8 +370,7 @@ class ReplicationController:
         context.cloud.cancel_restore()
         self._ports.set_replication_mode(self.mode)
         self._ports.apply_outcome(done(LoadState(), Render()))
-        context.iroh.start_room(room_id, emit_invite=True)
-        return done()
+        return self._start_iroh_room(room_id, emit_invite=True)
 
     @_workspace_transition
     def join_iroh_room(

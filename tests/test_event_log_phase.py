@@ -1,0 +1,260 @@
+"""The selected phase follows sessions that end while the event log syncs."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+from unittest.mock import Mock, patch
+
+import pytest
+from room_logs import exchange, join_room, recorded_event_ids
+from test_iroh_storage import MemorySecretStore
+
+from pomodorough.core import task_from_title
+from pomodorough.shared_core import SharedCore
+from pomodorough.storage import Store
+from pomodorough.terminal import LocalTimer
+
+START_MS = 1_786_000_000_000
+SECRET = bytes(range(32))
+
+
+@pytest.fixture(autouse=True)
+def wall_clock() -> Iterator[Mock]:
+    with patch("time.time", return_value=START_MS / 1000) as clock:
+        yield clock
+
+
+def _advance_to(now_ms: int) -> None:
+    time.time.return_value = now_ms / 1000
+
+
+@pytest.fixture
+def stores(tmp_path: Path) -> Iterator[list[Store]]:
+    core = SharedCore()
+    opened = [
+        Store(tmp_path / f"{name}.sqlite3", shared_core=core, iroh_secret_store=MemorySecretStore())
+        for name in ("local", "peer")
+    ]
+    try:
+        yield opened
+    finally:
+        for store in opened:
+            store.close()
+
+
+def _shared_room(local: Store, peer: Store) -> str:
+    room_id = local.create_iroh_room(SECRET, now_ms=START_MS)
+    local.start_iroh_room_log()
+    join_room(local, peer, room_id, SECRET)
+    return room_id
+
+
+def _phase(store: Store) -> str:
+    return store.load()["settings"]["selectedPhase"]
+
+
+def _duration(store: Store, phase: str) -> int:
+    return store.load()["settings"]["durationsMs"][phase]
+
+
+def _timer(store: Store, now_ms: int) -> dict[str, Any] | None:
+    state = store.load(projection=True)
+    return store.projected_state(now_ms=now_ms, state=state).canonical_timer
+
+
+def _start(store: Store, phase: str, now_ms: int) -> None:
+    _advance_to(now_ms)
+    durations = store.load()["settings"]["durationsMs"]
+    store.set_selected_phase(phase)
+    store.queue_command("start", None, phase, durations, now_ms=now_ms)
+
+
+def _run_out(store: Store, phase: str, now_ms: int) -> int:
+    """Starts a session and moves the clock to its end, with no tick yet."""
+    _start(store, phase, now_ms)
+    done_ms = now_ms + _duration(store, phase)
+    _advance_to(done_ms)
+    return done_ms
+
+
+def _tick(store: Store, now_ms: int) -> None:
+    """One terminal frame: it finishes a session that ran out."""
+    controller = LocalTimer(store)
+    controller.reload(now_ms=now_ms)
+    controller.state(now_ms=now_ms, auto_finish=True)
+
+
+def _press_finish(store: Store, phase: str, now_ms: int) -> None:
+    _advance_to(now_ms)
+    durations = store.load()["settings"]["durationsMs"]
+    store.queue_command("finish", _timer(store, now_ms), phase, durations, now_ms=now_ms)
+
+
+@pytest.mark.parametrize("auto_start", [False, True])
+@pytest.mark.parametrize(
+    ("phase", "following"),
+    [("focus", "short_break"), ("short_break", "focus"), ("long_break", "focus")],
+)
+def test_a_session_that_runs_out_in_a_room_selects_the_next_phase(
+    stores, phase, following, auto_start
+) -> None:
+    local, peer = stores
+    room_id = _shared_room(local, peer)
+    if auto_start:
+        local.set_auto_start_breaks(True, now_ms=START_MS + 1)
+    done_ms = _run_out(local, phase, START_MS + 1_000)
+
+    _tick(local, done_ms)
+    exchange(local, peer, room_id)
+
+    assert _phase(local) == following
+    if auto_start and phase == "focus":
+        # The peer follows the break that is running.
+        assert _timer(peer, done_ms)["phase"] == following
+    else:
+        assert _phase(peer) == following
+    assert len(local.load()["snapshot"]["history"]) == 1
+
+
+@pytest.mark.parametrize("before_tick", ["nothing", "sync", "edit"])
+def test_only_the_device_that_started_a_focus_starts_its_break(stores, before_tick) -> None:
+    local, peer = stores
+    room_id = _shared_room(local, peer)
+    local.set_auto_start_breaks(True, now_ms=START_MS + 1)
+    done_ms = _run_out(local, "focus", START_MS + 1_000)
+    exchange(local, peer, room_id)
+    if before_tick == "sync":
+        exchange(peer, local, room_id)
+    elif before_tick == "edit":
+        local.queue_task_operation("upsert", task_from_title("Read"), now_ms=done_ms)
+    if before_tick != "nothing":
+        assert _timer(local, done_ms - 1)["status"] == "running"
+
+    _tick(peer, done_ms)
+    assert not peer.process_auto_break(require_canonical=False, now_ms=done_ms + 2_000)
+    _tick(local, done_ms)
+    _tick(local, done_ms + 2_000)
+    exchange(local, peer, room_id)
+
+    for store in stores:
+        timer = _timer(store, done_ms + 2_000)
+        assert (timer["phase"], timer["status"]) == ("short_break", "running")
+        assert _phase(store) == "short_break"
+
+
+def test_the_break_a_sync_started_first_is_not_started_again(stores) -> None:
+    local, peer = stores
+    room_id = _shared_room(local, peer)
+    local.set_auto_start_breaks(True, now_ms=START_MS + 1)
+    done_ms = _run_out(local, "focus", START_MS + 1_000)
+    _tick(local, done_ms)
+    _tick(local, done_ms + 2_000)
+    recorded = recorded_event_ids(local)
+
+    exchange(peer, local, room_id)
+    _tick(local, done_ms + 3_000)
+
+    assert recorded_event_ids(local) == recorded
+
+
+def test_an_older_room_keeps_a_focus_that_ran_out_while_the_app_was_closed(stores) -> None:
+    local, _peer = stores
+    local.create_iroh_room(SECRET, now_ms=START_MS)
+    local.set_auto_start_breaks(True, now_ms=START_MS + 1)
+    _start(local, "focus", START_MS + 1_000)
+    done_ms = START_MS + 1_000 + _duration(local, "focus")
+    _advance_to(done_ms - 60_000)
+    local.queue_task_operation("upsert", task_from_title("Read"), now_ms=done_ms - 60_000)
+    _advance_to(done_ms)
+
+    local.start_iroh_room_log()
+    assert [task["title"] for task in local.load()["snapshot"]["tasks"]] == ["Read"]
+    _tick(local, done_ms)
+    _tick(local, done_ms + 2_000)
+
+    timer = _timer(local, done_ms + 2_000)
+    assert (timer["phase"], timer["status"]) == ("short_break", "running")
+    assert [item["status"] for item in local.load()["snapshot"]["history"]] == ["completed"]
+
+
+def test_an_older_room_keeps_a_finished_focus_finished(stores) -> None:
+    local, _peer = stores
+    local.create_iroh_room(SECRET, now_ms=START_MS)
+    _start(local, "focus", START_MS + 1_000)
+    _press_finish(local, "focus", START_MS + 61_000)
+
+    local.start_iroh_room_log()
+    _tick(local, START_MS + 62_000)
+
+    assert recorded_event_ids(local) == []
+    assert _timer(local, START_MS + 62_000) is None
+    assert len(local.load()["snapshot"]["history"]) == 1
+
+
+def test_joining_a_room_keeps_the_phase_of_an_older_session(stores) -> None:
+    local, peer = stores
+    room_id = local.create_iroh_room(SECRET, now_ms=START_MS)
+    local.start_iroh_room_log()
+    _start(local, "focus", START_MS + 1_000)
+    _press_finish(local, "focus", START_MS + 2_000)
+
+    join_room(local, peer, room_id, SECRET)
+
+    assert _phase(peer) == "short_break"
+
+
+class _AccountServer:
+    """Numbers the pushed events and returns the ones a device has not seen."""
+
+    def __init__(self) -> None:
+        self.events: list[dict[str, Any]] = []
+
+    def sync(self, store: Store) -> None:
+        request = store.v2_sync_payload()
+        first = len(self.events) + 1
+        self.events += [{**event, "seq": seq} for seq, event in enumerate(request["push"], first)]
+        pushed = self.events[first - 1:]
+        store.apply_v2_sync({
+            "logEpoch": 1, "baseSeq": request["afterSeq"], "headSeq": len(self.events), "hasMore": False,
+            "serverTimeMs": int(time.time() * 1000), "reset": False,
+            "acks": [{"id": e["id"], "status": "accepted", "seq": e["seq"]} for e in pushed],
+            "events": [e for e in self.events if e["seq"] > request["afterSeq"]],
+        }, request)
+
+
+@pytest.fixture
+def account(stores) -> _AccountServer:
+    server = _AccountServer()
+    for store in stores:
+        store.begin_event_log_adoption(0, user={"id": "same-account"})
+        server.sync(store)
+        assert store.is_event_log_active()
+    return server
+
+
+def test_an_account_device_follows_a_finish_on_another_device(stores, account) -> None:
+    local, peer = stores
+    start_ms = START_MS + 1_000
+    for following in ("short_break", "short_break", "short_break", "long_break"):
+        for phase, expected in (("focus", following), (following, "focus")):
+            _start(peer, phase, start_ms)
+            _press_finish(peer, phase, start_ms + 1_000)
+            account.sync(peer)
+            account.sync(local)
+            assert (_phase(peer), _phase(local)) == (expected, expected)
+            start_ms += 5_000
+
+
+def test_an_account_device_keeps_the_phase_its_user_chose(stores, account) -> None:
+    local, peer = stores
+    local.set_selected_phase("long_break")
+    _start(peer, "focus", START_MS + 1_000)
+    _press_finish(peer, "focus", START_MS + 2_000)
+
+    account.sync(peer)
+    account.sync(local)
+
+    assert _phase(local) == "long_break"

@@ -41,20 +41,9 @@ class ReplicationStorageDependencies(Protocol):
     def _peer_ticket_key(self, room_id: str, endpoint_id: str) -> str: ...
     def _preflight_pending_queues(self) -> dict[str, Any]: ...
     def _project_operation(self, *args: Any, **kwargs: Any) -> Any: ...
-    def _queue_command(self, *args: Any, **kwargs: Any) -> dict[str, Any]: ...
     def _retire_delivery_proof_locked(
         self, retired: dict[str, list[str]]
     ) -> None: ...
-    def _reserve_generation(
-        self,
-        physical_now_ms: int,
-        *,
-        sequence_count: int = 0,
-        clock_count: int = 1,
-        use_server_clock: bool = True,
-        use_monotonic: bool = False,
-    ) -> tuple[int, list[int], list[tuple[int, int]]]: ...
-    def _reserve_uuid7_ids(self, wall_ms: int, count: int) -> list[str]: ...
     def _room_secret_key(self, room_id: str) -> str: ...
     def _secure_reference(self, key: str) -> bytes: ...
     def _set_meta(self, key: str, value: Any) -> None: ...
@@ -105,9 +94,6 @@ def _assemble_transactions(
             immediate_transaction=dependencies._immediate_transaction,
             normalize_settings=dependencies._normalize_settings,
             preflight_pending_queues=dependencies._preflight_pending_queues,
-            queue_command=dependencies._queue_command,
-            reserve_generation=dependencies._reserve_generation,
-            reserve_uuid7_ids=dependencies._reserve_uuid7_ids,
             peer_ticket_key=dependencies._peer_ticket_key,
             workspace=workspace_storage,
             records=record_storage,
@@ -159,7 +145,6 @@ def _bind_component_interfaces(facade: ReplicationStorage) -> None:
     facade._capture_local_iroh_records_locked = (
         facade._transactions.capture_local_records_locked
     )
-    facade.project_iroh_expiry = facade._transactions.project_expiry
     facade.insert_remote_iroh_records = facade._transactions.insert_remote_records
     facade.missing_iroh_references = facade._transactions.missing_references
     facade.upsert_iroh_peer = facade._transactions.upsert_peer
@@ -179,7 +164,6 @@ class ReplicationStorage:
     iroh_room: Callable[..., dict[str, Any] | None]
     iroh_room_secret: Callable[[str], bytes]
     capture_local_iroh_records: Callable[[], bool]
-    project_iroh_expiry: Callable[[int | None], bool]
     insert_remote_iroh_records: Callable[..., bool]
     missing_iroh_references: Callable[..., list[dict[str, str]]]
     upsert_iroh_peer: Callable[..., None]

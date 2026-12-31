@@ -18,7 +18,8 @@ from test_replication_controller import ControllerHarness, FakeIroh
 from pomodorough.controller_outcomes import EmitFailure, EmitNotice, LoadState, Render
 from pomodorough.core import task_from_title
 from pomodorough.iroh_network import EndpointKeyStore, IrohService
-from pomodorough.iroh_protocol import RoomInvite, room_id_for_secret
+from pomodorough.iroh_protocol import room_id_for_secret
+from pomodorough.iroh_v3_sync import RoomInviteV3
 from pomodorough.network_screen import NetworkScreen
 from pomodorough.storage import Store
 
@@ -63,7 +64,14 @@ def retain_room(rig):
 
 def invite_for(seed=44):
     secret = bytes([seed]) * 32
-    return RoomInvite(room_id_for_secret(secret), "fake-ticket", "fake-peer", secret)
+    return RoomInviteV3(room_id_for_secret(secret), 1, "fake-ticket", secret)
+
+
+def peer_copy(invite):
+    """What the peer of an empty room sends to a device that joins it."""
+    return {
+        "type": "event_log_delta", "roomId": invite.room_id, "keyEpoch": 1, "events": [],
+    }
 
 
 def add_genesis(store, invite):
@@ -82,6 +90,7 @@ def add_genesis(store, invite):
 def begin_join(rig, monkeypatch, invite=None):
     invite = invite or invite_for()
     monkeypatch.setattr("pomodorough.replication_controller.parse_room_invite", lambda _: invite)
+    monkeypatch.setattr("pomodorough.iroh_v3_sync._ticket_endpoint_id", lambda _: "fake-peer")
     rig.controller.join_iroh_room("injected invite")
     return invite
 
@@ -137,7 +146,7 @@ class DelayedTransport:
         monkeypatch.setattr(self.service, "_ensure_loop", asyncio.get_running_loop)
         monkeypatch.setattr(self.service, "_start_room", self.start)
         monkeypatch.setattr(self.service, "_stop_endpoint", AsyncMock())
-        monkeypatch.setattr(self.service, "_exchange", self.exchange)
+        monkeypatch.setattr(self.service, "_receive_room_copy", self.receive_copy)
         monkeypatch.setattr(self.service, "_emit_details", lambda: None)
         address = SimpleNamespace(id=lambda: "fake-peer")
         ticket = SimpleNamespace(endpoint_addr=lambda: address)
@@ -155,17 +164,17 @@ class DelayedTransport:
 
     async def start(self, room_id, *, emit_invite):
         self.service._room_id = room_id
-        connection = SimpleNamespace(remote_id=lambda: "fake-peer")
-        self.service._endpoint = SimpleNamespace(connect=AsyncMock(return_value=connection))
+        self.service._endpoint = SimpleNamespace()
 
-    async def exchange(self, connection):
+    async def receive_copy(self, address, invite, peer_id):
+        assert peer_id == "fake-peer"
         self.entered.set()
         await self.release.wait()
+        return peer_copy(invite)
 
     async def begin(self, monkeypatch, invite=None):
         invite = begin_join(self.rig, monkeypatch, invite)
         await asyncio.wait_for(self.entered.wait(), 2)
-        add_genesis(self.rig.store, invite)
         return invite
 
     async def finish(self):
@@ -321,7 +330,6 @@ def test_mutation_boundary_holds_lock_through_sqlite_commit(rig, monkeypatch):
     service = IrohService(rig.store.path, rig.store.device_id, key_store=EndpointKeyStore(rig.vault))
     service._store = rig.store
     invite = begin_join(rig, monkeypatch)
-    add_genesis(rig.store, invite)
     entered, acquired = threading.Event(), threading.Event()
     def competing_transition():
         entered.set()
@@ -339,7 +347,7 @@ def test_mutation_boundary_holds_lock_through_sqlite_commit(rig, monkeypatch):
     rig.store.connection = CommitObservedConnection(connection, guarded_commit)
     monkeypatch.setattr(service, "_emit_details", lambda: None)
     try:
-        service._complete_join(invite.room_id, 0, lambda: True, ("offline", None))
+        service._complete_join(invite.room_id, 0, lambda: True, ("offline", None), peer_copy(invite))
     finally:
         rig.store.connection = connection
     for worker in workers:
@@ -418,7 +426,7 @@ def test_native_dispatch_errors_do_not_leave_pending_flag(rig, monkeypatch, fail
 async def dispatch_failure_scenario(rig, monkeypatch, failure):
     transport = DelayedTransport(rig, monkeypatch)
     if failure == "cancelled":
-        monkeypatch.setattr(transport.service, "_exchange", AsyncMock(side_effect=asyncio.CancelledError))
+        monkeypatch.setattr(transport.service, "_receive_room_copy", AsyncMock(side_effect=asyncio.CancelledError))
     elif failure == "session-lock":
         transport.service._session_lock = None
     elif failure == "closed":
@@ -527,7 +535,6 @@ def test_controller_cancellation_waits_for_worker_commit(rig, monkeypatch):
     monkeypatch.setattr(service, "join_room", lambda invite, completions: None)
     monkeypatch.setattr(service, "_emit_details", lambda: None)
     invite = begin_join(rig, monkeypatch)
-    add_genesis(rig.store, invite)
     committing, cancel_started, release = (threading.Event() for _ in range(3))
     errors = []
     worker = threading.Thread(
@@ -567,7 +574,9 @@ def complete_on_worker(rig, service, invite, committing, release, errors):
         return connection.commit()
     store.connection = CommitObservedConnection(connection, paused_commit)
     try:
-        service._complete_join(invite.room_id, 0, service.join_allowed, ("offline", None))
+        service._complete_join(
+            invite.room_id, 0, service.join_allowed, ("offline", None), peer_copy(invite)
+        )
     except Exception as error:
         errors.append(error)
     finally:

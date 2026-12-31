@@ -604,7 +604,7 @@ def test_static_secret_names_survive_with_filtered_values(name):
     ("abcdefghijklmno1", True), ("abc-defghijklmn12", True),
     ("a_b", True), ("_a", True), ("A", True), ("", True), ("1a", False),
     ("0", True), ("12345", True), ("123456", False), ("1.2", False), ("-1", False),
-    ("pomodorough1", False), ("Pomodorough1x", False), ("pomodorough2", True),
+    ("pomodorough1", False), ("Pomodorough1x", False), ("pomodorough2", True), ("pomodorough3", False),
     ("v1.2.3.4", False), ("v1.2.3", True), ("a@b", False), ("a%b", False),
     ("a~b", False), ("a+b", False), ("a/b", False), ("a:b", False),
 ])

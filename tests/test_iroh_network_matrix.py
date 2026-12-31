@@ -220,13 +220,13 @@ class IrohServiceAsyncMatrixTests(unittest.IsolatedAsyncioTestCase):
                 return_value="fresh-endpoint-ticket",
             ),
             patch(
-                "pomodorough.iroh_network.create_invite", return_value="encoded-invite"
+                "pomodorough.iroh_network.create_invite_v3", return_value="encoded-invite"
             ) as create,
         ):
             await self.service._emit_invite()
 
         create.assert_called_once_with(
-            bytes(range(32)), "fresh-endpoint-ticket", "Matrix room"
+            self.service._room_id, 1, bytes(range(32)), "fresh-endpoint-ticket", "Matrix room"
         )
         self.assertEqual(invites, ["encoded-invite"])
         self.assertTrue(self.service._invite_requested)

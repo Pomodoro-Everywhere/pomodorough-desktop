@@ -8,12 +8,13 @@ import unittest
 from concurrent.futures import CancelledError
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import ANY, AsyncMock, Mock, patch
 
 from PySide6.QtCore import Qt
 
 from pomodorough.iroh_network import IrohService
-from pomodorough.iroh_protocol import ALPN, ImmutableConflict, IrohProtocolError
+from pomodorough.iroh_protocol import ImmutableConflict, IrohProtocolError
+from pomodorough.iroh_v3_sync import ALPN_V3
 
 
 class FakeEndpoint:
@@ -216,7 +217,7 @@ class IrohNativeBoundaryTests(unittest.TestCase):
     def test_incoming_connections_enforce_protocol_and_connection_limits(self) -> None:
         async def scenario() -> None:
             handled = AsyncMock()
-            self.service._handle_incoming = handled
+            self.service._handle_incoming_v3 = handled
 
             wrong_protocol = self._connection(alpn=b"wrong")
             await self.service._accept_incoming(self._incoming(wrong_protocol), 0)
@@ -232,7 +233,7 @@ class IrohNativeBoundaryTests(unittest.TestCase):
             accepted = self._connection()
             self.service._authenticated_connections = 0
             await self.service._accept_incoming(self._incoming(accepted), 0)
-            handled.assert_awaited_once_with(accepted, 0)
+            handled.assert_awaited_once_with(accepted)
             self.assertEqual(self.service._authenticated_connections, 0)
 
             handled.side_effect = RuntimeError("bad hello")
@@ -420,10 +421,15 @@ class IrohNativeBoundaryTests(unittest.TestCase):
         asyncio.run(scenario())
 
     def test_peer_sync_checks_saved_and_connected_identity_before_exchange(self) -> None:
-        connection = SimpleNamespace(remote_id=lambda: "peer-1")
+        stream = SimpleNamespace()
+        connection = SimpleNamespace(
+            remote_id=lambda: "peer-1", open_bi=AsyncMock(return_value=stream), close=Mock()
+        )
         endpoint = FakeEndpoint()
         endpoint.connect = AsyncMock(return_value=connection)
         self.service._endpoint = endpoint
+        session = SimpleNamespace(membership={})
+        self.service.set_v3_session(session)
         store = SimpleNamespace(
             capture_local_iroh_records=Mock(),
             iroh_peers=Mock(
@@ -433,25 +439,31 @@ class IrohNativeBoundaryTests(unittest.TestCase):
             ),
         )
         self.service._store = store
-        self.service._exchange = AsyncMock()
         self.service._emit_ready_status = Mock()
         self.service._emit_details = Mock()
         native = self._native_with_ticket(FakeTicket("peer-1"))
+        exchange = AsyncMock()
 
         async def scenario() -> None:
-            with patch.dict(sys.modules, {"iroh": native}):
+            with (
+                patch.dict(sys.modules, {"iroh": native}),
+                patch("pomodorough.iroh_network.exchange_v3_initiator", exchange),
+            ):
                 self.assertTrue(await self.service._sync_known_peers())
-                self.service._exchange.assert_awaited_once_with(connection)
+                exchange.assert_awaited_once()
+                self.assertEqual(exchange.await_args.args, (stream, session, "peer-1"))
+                endpoint.connect.assert_awaited_once_with(ANY, ALPN_V3)
 
                 native.EndpointTicket.from_string.return_value = FakeTicket("changed")
-                self.service._exchange.reset_mock()
+                exchange.reset_mock()
                 self.assertFalse(await self.service._sync_known_peers())
-                self.service._exchange.assert_not_awaited()
+                exchange.assert_not_awaited()
 
                 native.EndpointTicket.from_string.return_value = FakeTicket("peer-1")
                 connection.remote_id = lambda: "impostor"
                 self.assertFalse(await self.service._sync_known_peers())
-                self.service._exchange.assert_not_awaited()
+                exchange.assert_not_awaited()
+                connection.close.assert_called_with(1, b"peer identity mismatch")
 
         asyncio.run(scenario())
 
@@ -522,7 +534,7 @@ class IrohNativeBoundaryTests(unittest.TestCase):
         return self.service._write_message.await_args.args[0]
 
     @staticmethod
-    def _connection(*, alpn: bytes = ALPN) -> SimpleNamespace:
+    def _connection(*, alpn: bytes = ALPN_V3) -> SimpleNamespace:
         return SimpleNamespace(
             alpn=lambda: alpn,
             close=Mock(),

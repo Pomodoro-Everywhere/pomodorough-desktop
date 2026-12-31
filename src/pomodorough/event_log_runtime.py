@@ -9,11 +9,13 @@ import uuid
 from collections.abc import Sequence
 from typing import Any
 
-from .core import PHASES, task_from_title
+from .core import PHASES, parse_timestamp_ms, task_from_title
 from .event_log_scopes import EventLogScopes
 from .event_log_sync import EventLogSyncStore, _normalize_response
+from .selected_phase import advance_after_peer_finish, return_to_focus_after_peer_clear
 from .storage_model import DELIVERY_QUEUE_DOMAINS, _default_shared_core
 from .storage_projection_checkpoint import delete_projection_checkpoint
+from .storage_replication_projection import GeneratedBreakPlanner
 
 _MAX_SAFE_INT = 9_007_199_254_740_991
 
@@ -384,7 +386,7 @@ class EventLogRuntime:
                 next_marker["active"] = True
                 next_marker.pop("revision", None)
             self._store._set_meta("eventLogCutover", next_marker)
-            self._install_projection_locked(projection)
+            self._install_peer_projection_locked(projection)
             pending_count = len(log_store.pending_events())
             log_epoch, last_seq = self.stream_cursor()
         set_anchor = getattr(self._store, "_set_trusted_time_anchor", None)
@@ -617,7 +619,11 @@ class EventLogRuntime:
         )["snapshot"]
         self._clear_legacy_queues_locked()
         self._open_empty_room_log_locked(room_id).install_seed(snapshot)
-        self._install_room_state_locked()
+        # The conflict was between old records, which the log replaces.
+        self._store.connection.execute(
+            "UPDATE iroh_rooms SET conflict = NULL WHERE room_id = ?", (room_id,)
+        )
+        self._install_projection_locked(self._room_projection())
 
     def join_room_log_locked(
         self, delta: dict[str, Any], completions: Sequence[dict[str, Any]] = ()
@@ -635,9 +641,11 @@ class EventLogRuntime:
             else:
                 self._open_empty_room_log_locked(room_id)
         self._log_store().apply_iroh_delta(delta, self._trusted_now_ms())
-        self._install_room_state_locked()
+        self._install_peer_projection_locked(self._room_projection())
 
     def _open_empty_room_log_locked(self, room_id: str) -> EventLogSyncStore:
+        # A room opened by an older version still has the account's log in the tables.
+        self._scopes.open_locked(room_id)
         self._scopes.clear_open_locked()
         self._store._set_meta(
             "eventLogCutover",
@@ -645,11 +653,8 @@ class EventLogRuntime:
         )
         return self._log_store()
 
-    def _install_room_state_locked(self) -> None:
-        log_store = self._log_store()
-        snapshot = log_store.snapshot() or {}
-        now_ms = max(self._trusted_now_ms(), int(snapshot.get("compactedAtMs") or 0))
-        self._install_projection_locked(log_store.reduce(now_ms))
+    def _room_projection(self) -> dict[str, Any]:
+        return self._reduce_from_snapshot(self._trusted_now_ms())
 
     def _room_has_records(self, room_id: str) -> bool:
         row = self._store.connection.execute(
@@ -658,13 +663,31 @@ class EventLogRuntime:
         return row is not None
 
     def _room_seed_state(self, completions: Sequence[dict[str, Any]]) -> dict[str, Any]:
-        genesis = self._store._projected_local_genesis()
+        genesis = self._room_genesis()
         rows = self._store.connection.execute("SELECT payload FROM task_plans ORDER BY task_id")
         return {
             **{key: genesis[key] for key in _SEED_STATE_KEYS},
             "taskPlans": [json.loads(row[0]) for row in rows],
             "taskCompletions": list(completions),
         }
+
+    def _room_genesis(self) -> dict[str, Any]:
+        """The room's state, with a session of this device open until it is finished.
+
+        The records end a session that ran out by the clock alone. The device that
+        started it still has to finish it, start its break and announce its end.
+        """
+        genesis = self._store._projected_local_genesis()
+        shown = genesis["canonicalTimer"] or {}
+        ended = genesis["history"][0] if genesis["history"] else {}
+        ended_ms = parse_timestamp_ms(ended.get("completedAt"))
+        if shown.get("status") in ("running", "paused") or ended_ms is None:
+            return genesis
+        before_end = self._store._projected_local_genesis(ended_ms - 1)
+        timer = before_end["canonicalTimer"] or {}
+        ran_out = timer.get("status") == "running" and timer["id"] == ended["timerId"]
+        own = timer.get("startedByDeviceId") == self._store.device_id
+        return before_end if ran_out and own else genesis
 
     def task_completions(self) -> list[dict[str, Any]]:
         if not self.is_active():
@@ -677,9 +700,54 @@ class EventLogRuntime:
             return
         with self._store._immediate_transaction():
             projection = self._log_store().reduce(self._trusted_now_ms())
-            self._install_projection_locked(projection)
+            self._install_peer_projection_locked(projection)
 
-    def _install_projection_locked(self, projection: dict[str, Any]) -> None:
+    def _install_peer_projection_locked(self, projection: dict[str, Any]) -> None:
+        """Installs a state that may hold a session a peer ended, and follows it."""
+        shown = self._store.get_meta("snapshot", {})
+        projection = self._install_projection_locked(projection)
+        metadata = {
+            "settings": self._store._normalize_settings(self._store.get_meta("settings", {})),
+            "selectedPhaseVersion": self._store.get_meta("selectedPhaseVersion", 0),
+            "automaticPhaseAdvance": self._store.get_meta("automaticPhaseAdvance", None),
+        }
+        planner = GeneratedBreakPlanner(lambda: self._store._shared_core)
+        return_to_focus_after_peer_clear(
+            planner, metadata, shown.get("canonicalTimer"), projection
+        )
+        advance_after_peer_finish(
+            planner, metadata, projection, shown.get("history") or [], self._store.device_id
+        )
+        self._store._set_meta("settings", metadata["settings"])
+        self._store._set_meta("automaticPhaseAdvance", metadata["automaticPhaseAdvance"])
+
+    def _with_own_session_open(self, projection: dict[str, Any]) -> dict[str, Any]:
+        """Shows a session this device started as running until it finishes it.
+
+        The log shows a session that ran out as completed. The device that
+        started it still has to finish it, start its break and announce its end.
+        """
+        timer = projection.get("canonicalTimer")
+        if not isinstance(timer, dict) or timer.get("status") != "completed":
+            return projection
+        intent = timer.get("lastIntent") or {}
+        set_going_ms = parse_timestamp_ms(intent.get("occurredAt"))
+        if (
+            timer.get("startedByDeviceId") != self._store.device_id
+            or intent.get("type") not in ("start", "resume")
+            or set_going_ms is None
+        ):
+            return projection
+        return self._reduce_from_snapshot(set_going_ms)
+
+    def _reduce_from_snapshot(self, now_ms: int) -> dict[str, Any]:
+        log_store = self._log_store()
+        snapshot = log_store.snapshot() or {}
+        return log_store.reduce(max(now_ms, int(snapshot.get("compactedAtMs") or 0)))
+
+    def _install_projection_locked(self, projection: dict[str, Any]) -> dict[str, Any]:
+        """Stores the state the app shows, and returns it."""
+        projection = self._with_own_session_open(projection)
         existing_snapshot = self._store.get_meta("snapshot", {})
         user = existing_snapshot.get("user") if isinstance(existing_snapshot, dict) else None
         tasks = list(projection.get("tasks") or [])
@@ -710,6 +778,7 @@ class EventLogRuntime:
         self._install_task_plans_locked(projection.get("taskPlans") or [])
         self._prune_auto_breaks_locked(projection)
         delete_projection_checkpoint(self._store.connection)
+        return projection
 
     def _prune_auto_breaks_locked(self, projection: dict[str, Any]) -> None:
         conn = self._store.connection

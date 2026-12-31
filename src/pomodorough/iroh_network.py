@@ -17,7 +17,6 @@ from .event_log_runtime import EventLogRuntime
 from .event_log_sync import EventLogSyncStore
 from .failure_notice import describe_failure
 from .iroh_protocol import (
-    ALPN,
     MAX_ENDPOINT_TICKET,
     MAX_FRAME_BODY,
     MAX_INVENTORY,
@@ -28,7 +27,6 @@ from .iroh_protocol import (
     IrohProtocolError,
     ImmutableConflict,
     RoomInvite,
-    create_invite,
     decode_frame,
     decode_message,
     encode_frame,
@@ -37,6 +35,7 @@ from .iroh_protocol import (
     valid_identifier,
 )
 from .iroh_v3_join import ROOM_KEY_EPOCH, receive_room_copy
+from .iroh_v3_routes import PeerRoutes, parse_peer_routes
 from .iroh_v3_sync import ALPN_V3, IrohV3RoomSession, RoomInviteV3, create_invite_v3
 from .iroh_v3_transport import exchange_v3_initiator, exchange_v3_responder
 from .localization import Strings
@@ -172,9 +171,7 @@ class IrohService(QObject):
         )
 
     def join_room(
-        self,
-        invite: RoomInvite | RoomInviteV3,
-        completions: Sequence[dict[str, Any]] = (),
+        self, invite: RoomInviteV3, completions: Sequence[dict[str, Any]] = ()
     ) -> None:
         """``completions`` are the board marks of a room saved before event logs."""
         self._submit_join(invite.room_id, invite, completions)
@@ -189,9 +186,7 @@ class IrohService(QObject):
             self.join_outcome = None
 
     def _submit_join(
-        self,
-        room_id: str,
-        invite: RoomInvite | RoomInviteV3 | None,
+        self, room_id: str, invite: RoomInviteV3 | None,
         completions: Sequence[dict[str, Any]] = (),
     ) -> None:
         with self.workspace_lock:
@@ -214,7 +209,7 @@ class IrohService(QObject):
                 self.failure.emit(self.strings.text("network.iroh_join_not_started"))
 
     async def _run_join(
-        self, room_id: str, invite: RoomInvite | RoomInviteV3 | None, generation: int,
+        self, room_id: str, invite: RoomInviteV3 | None, generation: int,
         allowed: Callable[[], bool] | None, completions: Sequence[dict[str, Any]] = (),
     ) -> None:
         operation = self._join_current(room_id, invite, generation, allowed, completions)
@@ -241,7 +236,7 @@ class IrohService(QObject):
                     self.join_pending = False
 
     async def _join_current(
-        self, room_id: str, invite: RoomInvite | RoomInviteV3 | None, generation: int,
+        self, room_id: str, invite: RoomInviteV3 | None, generation: int,
         allowed: Callable[[], bool] | None, completions: Sequence[dict[str, Any]] = (),
     ) -> None:
         with self.workspace_lock:
@@ -409,7 +404,7 @@ class IrohService(QObject):
             iroh.EndpointOptions(
                 preset=iroh.preset_n0(),
                 secret_key=endpoint_secret,
-                alpns=[ALPN_V3, ALPN],
+                alpns=[ALPN_V3],
             )
         )
         if owner != self._generation or self._closing:
@@ -490,18 +485,15 @@ class IrohService(QObject):
         room = store.iroh_room(room_id)
         if room is None:
             raise IrohProtocolError("Iroh room metadata is missing.")
-        name = room.get("roomName")
-        if self._ensure_v3_session(room_id, secret) is not None:
-            invite = create_invite_v3(room_id, ROOM_KEY_EPOCH, secret, ticket, name)
-        else:
-            invite = create_invite(secret, ticket, name)
-        self.invite_ready.emit(invite)
+        self.invite_ready.emit(
+            create_invite_v3(room_id, ROOM_KEY_EPOCH, secret, ticket, room.get("roomName"))
+        )
 
     async def _emit_invite(self) -> None:
         self._emit_invite_if_ready()
 
     async def _join_room(
-        self, invite: RoomInvite | RoomInviteV3, generation: int | None = None,
+        self, invite: RoomInviteV3, generation: int | None = None,
         allowed: Callable[[], bool] | None = None,
         completions: Sequence[dict[str, Any]] = (),
     ) -> None:
@@ -512,23 +504,12 @@ class IrohService(QObject):
         origin = (store.replication_mode, store.active_iroh_room_id)
         try:
             await self._start_room(invite.room_id, emit_invite=False)
-            endpoint = self._required_endpoint()
             parsed = iroh.EndpointTicket.from_string(invite.endpoint_ticket)
             if str(parsed.endpoint_addr().id()) != invite.endpoint_id:
                 raise IrohProtocolError("Invite endpoint ticket identity changed.")
-            by_log = isinstance(invite, RoomInviteV3)
-            async with asyncio.timeout(30):
-                connection = await endpoint.connect(
-                    parsed.endpoint_addr(), ALPN_V3 if by_log else ALPN
-                )
-            if str(connection.remote_id()) != invite.endpoint_id:
-                connection.close(1, b"ticket identity mismatch")
-                raise IrohProtocolError("Connected endpoint does not match invite ticket.")
-            copy = None
-            if by_log:
-                copy = await self._receive_room_copy(connection, invite)
-            else:
-                await self._exchange(connection)
+            copy = await self._receive_room_copy(
+                parsed.endpoint_addr(), invite, invite.endpoint_id
+            )
             self._complete_join(
                 invite.room_id, generation, allowed, origin, copy, completions
             )
@@ -537,22 +518,27 @@ class IrohService(QObject):
             raise
 
     async def _receive_room_copy(
-        self, connection: Any, invite: RoomInviteV3
+        self, address: Any, invite: RoomInviteV3, peer_id: str
     ) -> dict[str, Any]:
         core = getattr(self._required_store(), "_shared_core", None) or SharedCore()
+        async with asyncio.timeout(30):
+            connection = await self._required_endpoint().connect(address, ALPN_V3)
+        if str(connection.remote_id()) != peer_id:
+            connection.close(1, b"ticket identity mismatch")
+            raise IrohProtocolError("Connected endpoint does not match invite ticket.")
         try:
             async with asyncio.timeout(30):
                 stream = await connection.open_bi()
                 return await receive_room_copy(
-                    stream, invite, invite.endpoint_id, self.device_id,
-                    core.dispatch, lock=self.workspace_lock,
+                    stream, invite, peer_id, self.device_id, core.dispatch,
+                    lock=self.workspace_lock, peer_routes=self._peer_routes(),
                 )
         finally:
             connection.close(0, b"done")
 
     def _complete_join(
         self, room_id: str, generation: int, allowed: Callable[[], bool] | None,
-        origin: tuple[str, str | None], copy: dict[str, Any] | None = None,
+        origin: tuple[str, str | None], copy: dict[str, Any],
         completions: Sequence[dict[str, Any]] = (),
     ) -> None:
         with self.workspace_lock:
@@ -562,10 +548,7 @@ class IrohService(QObject):
             if ((allowed is not None and not allowed())
                     or origin != (store.replication_mode, store.active_iroh_room_id)):
                 raise IrohProtocolError("Iroh room join was superseded.")
-            if copy is None:
-                store.activate_joined_iroh_room(room_id)
-            else:
-                store.join_iroh_room_log(room_id, copy, completions)
+            store.join_iroh_room_log(room_id, copy, completions)
             self._v3_session = None
             self.join_pending = False
             self.join_outcome = "joined"
@@ -590,6 +573,7 @@ class IrohService(QObject):
         origin = (store.replication_mode, store.active_iroh_room_id)
         await self._start_room(room_id, emit_invite=False)
         peers = store.iroh_peers(room_id)
+        secret = store.iroh_room_secret(room_id)
         if not peers:
             raise IrohProtocolError("Incomplete Iroh room has no saved peer route.")
         import iroh
@@ -598,14 +582,13 @@ class IrohService(QObject):
         for peer in peers:
             try:
                 ticket = iroh.EndpointTicket.from_string(peer["endpointTicket"])
-                async with asyncio.timeout(30):
-                    connection = await self._required_endpoint().connect(
-                        ticket.endpoint_addr(), ALPN
-                    )
-                if str(connection.remote_id()) != peer["endpointId"]:
-                    raise IrohProtocolError("Connected peer identity changed.")
-                await self._exchange(connection)
-                self._complete_join(room_id, generation, allowed, origin)
+                saved = RoomInviteV3(
+                    room_id, ROOM_KEY_EPOCH, peer["endpointTicket"], secret
+                )
+                copy = await self._receive_room_copy(
+                    ticket.endpoint_addr(), saved, peer["endpointId"]
+                )
+                self._complete_join(room_id, generation, allowed, origin, copy)
                 return
             except Exception as error:
                 last_error = error
@@ -654,21 +637,15 @@ class IrohService(QObject):
         try:
             async with asyncio.timeout(self.HANDSHAKE_TIMEOUT):
                 connection = await (await incoming.accept()).connect()
-            if generation != self._generation or connection.alpn() not in (ALPN, ALPN_V3):
+            if generation != self._generation or connection.alpn() != ALPN_V3:
                 connection.close(1, b"wrong protocol")
-                return
-            if connection.alpn() == ALPN_V3 and self._v3_session is None:
-                connection.close(1, b"v3 session unavailable")
                 return
             if self._authenticated_connections >= self.MAX_AUTHENTICATED_CONNECTIONS:
                 connection.close(1, b"connection limit")
                 return
             self._authenticated_connections += 1
             try:
-                if connection.alpn() == ALPN_V3:
-                    await self._handle_incoming_v3(connection)
-                else:
-                    await self._handle_incoming(connection, generation)
+                await self._handle_incoming_v3(connection)
             finally:
                 self._authenticated_connections -= 1
         except asyncio.CancelledError:
@@ -713,8 +690,28 @@ class IrohService(QObject):
         log_store = EventLogSyncStore(store.connection, self.device_id, core.dispatch)
         self._v3_session = IrohV3RoomSession(
             log_store, core.dispatch, room_secret, room_id=room_id, active_peer_ids=peers,
+            peer_routes=self._peer_routes(),
         )
         return self._v3_session
+
+    def _peer_routes(self) -> PeerRoutes:
+        return PeerRoutes(self._local_routes, self._save_peer_routes)
+
+    def _local_routes(self) -> dict[str, Any]:
+        return {
+            "endpointTicket": self._current_endpoint_ticket(),
+            "peers": self._gossip_peers(self._required_context()[0]),
+        }
+
+    def _save_peer_routes(self, peer_id: str, hello: dict[str, Any]) -> None:
+        """Keeps the way back to a peer, and the ways to the peers it knows."""
+        routes = parse_peer_routes(hello)
+        if routes is None:
+            return
+        if self._ticket_endpoint_id(routes["endpointTicket"]) != peer_id:
+            raise IrohProtocolError("Peer hello ticket does not match Iroh identity.")
+        self._save_peer(routes, peer_id)
+        self._merge_gossip_peers(routes["peers"])
 
     def _reconcile_v3_projection_locked(self, accepted: int) -> bool:
         if accepted > 0:
@@ -769,7 +766,7 @@ class IrohService(QObject):
         try:
             async with asyncio.timeout(30):
                 connection = await self._endpoint.connect(endpoint_addr, ALPN_V3)
-        except Exception:  # noqa: BLE001 - peer may only support legacy ALPN v2
+        except Exception:  # noqa: BLE001 - the peer is offline or its app is too old
             return False
         if str(connection.remote_id()) != expected_peer_id:
             connection.close(1, b"peer identity mismatch")
@@ -954,14 +951,9 @@ class IrohService(QObject):
                 self.status_changed.emit(
                     f"EXCHANGING · {ticket.endpoint_addr().id().fmt_short().upper()}"
                 )
-                if await self._sync_peer_v3(ticket.endpoint_addr(), peer["endpointId"]):
-                    return True
-                async with asyncio.timeout(self.REQUEST_TIMEOUT):
-                    connection = await self._endpoint.connect(ticket.endpoint_addr(), ALPN)
-                if str(connection.remote_id()) != peer["endpointId"]:
-                    raise IrohProtocolError("Connected peer identity changed.")
-                await self._exchange(connection)
-                return True
+                return await self._sync_peer_v3(
+                    ticket.endpoint_addr(), peer["endpointId"]
+                )
             except (ImmutableConflict, asyncio.CancelledError):
                 raise
             except Exception:  # noqa: BLE001 - per-peer transient failure.
