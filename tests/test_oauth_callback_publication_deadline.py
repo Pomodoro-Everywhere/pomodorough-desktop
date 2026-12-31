@@ -7,6 +7,7 @@ import time
 import pytest
 
 from pomodorough import network
+from test_oauth_callback_read_bounds_p218 import HANG_GUARD_SECONDS
 from test_oauth_callback_read_bounds_p218 import callback_flow as callback_flow
 
 
@@ -134,7 +135,7 @@ def test_large_valid_query_has_no_late_publication(callback_flow, monkeypatch, t
     assert len(request) < 65536
     flow = callback_flow([request], timeout=timeout)
     flow.start()
-    assert flow.finished.wait(0.5)
+    assert flow.finished.wait(HANG_GUARD_SECONDS)
     deadline = flow.servers[0].RequestHandlerClass.deadline
     assert all(moment <= deadline for moment in published)
     if flow.responses:

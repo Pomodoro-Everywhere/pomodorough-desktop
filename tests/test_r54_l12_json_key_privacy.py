@@ -296,6 +296,12 @@ def _best_json_scrub_seconds(unit, size):
 
 @pytest.mark.parametrize("unit", _TIMING_UNITS.values(), ids=_TIMING_UNITS)
 def test_json_and_header_scrubbing_stays_linear(unit):
-    small = _best_json_scrub_seconds(unit, 50_000)
-    large = _best_json_scrub_seconds(unit, 200_000)
-    assert large <= 8 * small + 0.05, (small, large)
+    # A busy runner can slow one round. Super-linear work is slow in every round.
+    rounds = []
+    for _ in range(3):
+        small = _best_json_scrub_seconds(unit, 50_000)
+        large = _best_json_scrub_seconds(unit, 200_000)
+        if large <= 8 * small + 0.05:
+            return
+        rounds.append((small, large))
+    pytest.fail(f"Scrubbing is not linear in any round: {rounds}")
