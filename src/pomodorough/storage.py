@@ -4049,10 +4049,24 @@ class Store:
             require_canonical, source_timestamp,
         )
         if not policy.generated_break_eligible:
+            if self._another_session_took_over(trigger, optimistic):
+                return _AutoBreakContext(settings, None, False)
             return None
         return _AutoBreakContext(
             settings, policy.generated_break_phase,
             policy.source_already_accepted,
+        )
+
+    @staticmethod
+    def _another_session_took_over(
+        trigger: _AutoBreakTrigger, optimistic: ProjectionApplyV2
+    ) -> bool:
+        """An ended session that another one replaced never gets a break."""
+        current = optimistic.canonical_timer
+        if current is None or current.get("id") == trigger.timer_id:
+            return False
+        return any(
+            item.get("timerId") == trigger.timer_id for item in optimistic.history
         )
 
     @staticmethod
