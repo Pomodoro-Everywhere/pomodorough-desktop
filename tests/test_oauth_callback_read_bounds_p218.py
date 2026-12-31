@@ -153,7 +153,7 @@ class CallbackFlow:
             assert len(self.errors) == 1
             assert isinstance(self.errors[0], network.ApiError)
             assert message in str(self.errors[0])
-            if message == "timed out":
+            if "timed out" in message:
                 deadline = self.servers[-1].RequestHandlerClass.deadline
                 assert self.finished_at <= deadline + DEADLINE_MARGIN_SECONDS
 
