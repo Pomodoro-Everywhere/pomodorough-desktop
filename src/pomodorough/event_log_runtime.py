@@ -253,6 +253,13 @@ class EventLogRuntime:
             return None
         return value
 
+    def _account_cutover(self) -> dict[str, Any]:
+        """The marker for a server exchange. A room's log has no server."""
+        marker = self.cutover()
+        if not marker or "roomId" in marker:
+            raise ValueError("Event log cutover not started.")
+        return marker
+
     def is_active(self) -> bool:
         marker = self.cutover()
         return bool(marker and marker.get("active") is True)
@@ -333,9 +340,7 @@ class EventLogRuntime:
                 raise ValueError("Drain pending changes before cutover.")
 
     def build_sync_request(self) -> dict[str, Any]:
-        marker = self.cutover()
-        if not marker:
-            raise ValueError("Event log cutover not started.")
+        marker = self._account_cutover()
         log_store = self._log_store()
         want_fp = marker.get("active") is True and len(log_store.pending_events()) == 0
         request = log_store.build_sync_request(include_fingerprint=want_fp)
@@ -355,9 +360,7 @@ class EventLogRuntime:
         request: dict[str, Any],
     ) -> dict[str, Any]:
         validate_v2_page(response, request)
-        marker = self.cutover()
-        if not marker:
-            raise ValueError("Event log cutover not started.")
+        marker = self._account_cutover()
         was_active = marker.get("active") is True
         log_store = self._log_store()
         with self._store._immediate_transaction():
