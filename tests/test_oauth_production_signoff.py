@@ -15,6 +15,8 @@ from pomodorough import oauth_production_signoff as signoff
 
 
 _WINDOWS_LOCAL_SYSTEM_SID = "S-1-5-18"
+# PowerShell can take over 30 seconds to start on a busy CI machine.
+_WINDOWS_ACL_TIMEOUT_SECONDS = 60
 
 
 def windows_acl_failure(
@@ -38,27 +40,36 @@ def windows_acl_failure(
     )
 
 
-def windows_acl_command(path: Path, command: str) -> str:
+def run_windows_acl_tool(
+    path: Path, arguments: list[str], environment: dict[str, str] | None = None,
+) -> str:
+    """Run one ACL tool, once more after a timeout: every caller is repeatable."""
+    def run() -> str:
+        return subprocess.run(
+            arguments, env=environment, capture_output=True, text=True, check=True,
+            timeout=_WINDOWS_ACL_TIMEOUT_SECONDS,
+        ).stdout
+
     try:
-        result = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-             "$ErrorActionPreference = 'Stop'; " + command],
-            env={**os.environ, "POMODOROUGH_TEST_ACL_PATH": str(path)},
-            capture_output=True, text=True, check=True, timeout=30,
-        )
+        try:
+            return run()
+        except subprocess.TimeoutExpired:
+            return run()
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
         raise windows_acl_failure(path, error) from None
-    return result.stdout
+
+
+def windows_acl_command(path: Path, command: str) -> str:
+    return run_windows_acl_tool(
+        path,
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+         "$ErrorActionPreference = 'Stop'; " + command],
+        {**os.environ, "POMODOROUGH_TEST_ACL_PATH": str(path)},
+    )
 
 
 def run_icacls(path: Path, *arguments: str) -> None:
-    try:
-        subprocess.run(
-            ["icacls.exe", str(path), *arguments],
-            capture_output=True, text=True, check=True, timeout=30,
-        )
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
-        raise windows_acl_failure(path, error) from None
+    run_windows_acl_tool(path, ["icacls.exe", str(path), *arguments])
 
 
 def restrict_windows_receipt_directory(path: Path) -> None:
@@ -228,7 +239,7 @@ class WindowsReceiptAclFixtureTests(unittest.TestCase):
             self.assertTrue(call.kwargs["capture_output"])
             self.assertTrue(call.kwargs["text"])
             self.assertTrue(call.kwargs["check"])
-            self.assertEqual(call.kwargs["timeout"], 30)
+            self.assertEqual(call.kwargs["timeout"], 60)
 
     def test_fixture_fails_closed_when_foreign_rule_survives_removal(self) -> None:
         path = Path("receipt directory")
@@ -264,18 +275,19 @@ class WindowsReceiptAclFixtureTests(unittest.TestCase):
         path = Path("receipt directory's [literal] name")
         environment = {"USERNAME": "private-user", "USERDOMAIN": "private-host"}
         failure = subprocess.TimeoutExpired(
-            ["icacls.exe"], 30, stderr=b"PRIVATE-HOST\\PRIVATE-USER timed out",
+            ["icacls.exe"], 60, stderr=b"PRIVATE-HOST\\PRIVATE-USER timed out",
         )
         with (
             patch.dict(os.environ, environment, clear=True),
-            patch.object(subprocess, "run", side_effect=failure),
+            patch.object(subprocess, "run", side_effect=failure) as run,
             self.assertRaises(AssertionError) as raised,
         ):
             restrict_windows_receipt_directory(path)
 
+        self.assertEqual(run.call_count, 2)
         self.assertEqual(
             str(raised.exception),
-            "Windows receipt ACL command timed out after 30 seconds: "
+            "Windows receipt ACL command timed out after 60 seconds: "
             "<redacted>\\<redacted> timed out",
         )
         self.assertTrue(raised.exception.__suppress_context__)
@@ -304,7 +316,7 @@ class WindowsReceiptAclFixtureTests(unittest.TestCase):
         self.assertNotIn(str(path), script)
         self.assertEqual(run.call_args.kwargs["env"]["POMODOROUGH_TEST_ACL_PATH"], str(path))
         self.assertTrue(run.call_args.kwargs["check"])
-        self.assertEqual(run.call_args.kwargs["timeout"], 30)
+        self.assertEqual(run.call_args.kwargs["timeout"], 60)
 
     def test_command_reports_stderr_without_operator_identifiers_or_stdout(self) -> None:
         path = Path("receipt directory's [literal] name")
@@ -325,6 +337,25 @@ class WindowsReceiptAclFixtureTests(unittest.TestCase):
         self.assertEqual(str(raised.exception), "Windows receipt ACL command failed (exit 1): "
                          "Access denied: <redacted> <redacted> <redacted>\\<redacted> <sid>")
         self.assertTrue(raised.exception.__suppress_context__)
+
+    def test_command_runs_again_after_one_timeout(self) -> None:
+        with patch.object(subprocess, "run", side_effect=[
+            subprocess.TimeoutExpired(["powershell.exe"], 60),
+            SimpleNamespace(stdout="acl"),
+        ]) as run:
+            self.assertEqual(windows_acl_command(Path("receipt.json"), "fixture command"), "acl")
+
+        self.assertEqual(run.call_args_list[0], run.call_args_list[1])
+
+    def test_command_does_not_run_again_after_a_failure(self) -> None:
+        failure = subprocess.CalledProcessError(1, ["powershell.exe"], stderr="denied")
+        with (
+            patch.object(subprocess, "run", side_effect=[failure, SimpleNamespace(stdout="acl")]) as run,
+            self.assertRaisesRegex(AssertionError, "exit 1.*denied"),
+        ):
+            windows_acl_command(Path("receipt.json"), "fixture command")
+
+        run.assert_called_once()
 
     def test_command_reports_empty_stderr(self) -> None:
         for stderr in (None, ""):
