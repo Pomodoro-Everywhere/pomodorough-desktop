@@ -654,7 +654,11 @@ class EventLogRuntime:
         return self._log_store()
 
     def _room_projection(self) -> dict[str, Any]:
-        return self._reduce_from_snapshot(self._trusted_now_ms())
+        log_store = self._log_store()
+        snapshot = log_store.snapshot() or {}
+        return log_store.reduce(
+            max(self._trusted_now_ms(), int(snapshot.get("compactedAtMs") or 0))
+        )
 
     def _room_has_records(self, room_id: str) -> bool:
         row = self._store.connection.execute(
@@ -738,12 +742,8 @@ class EventLogRuntime:
             or set_going_ms is None
         ):
             return projection
-        return self._reduce_from_snapshot(set_going_ms)
-
-    def _reduce_from_snapshot(self, now_ms: int) -> dict[str, Any]:
-        log_store = self._log_store()
-        snapshot = log_store.snapshot() or {}
-        return log_store.reduce(max(now_ms, int(snapshot.get("compactedAtMs") or 0)))
+        # A compaction may be later than the end, so its time must not count here.
+        return self._log_store().reduce(set_going_ms)
 
     def _install_projection_locked(self, projection: dict[str, Any]) -> dict[str, Any]:
         """Stores the state the app shows, and returns it."""

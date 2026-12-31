@@ -58,6 +58,8 @@ class _Device:
             id=lambda: name, addr=lambda: name, connect=self._connect, is_closed=lambda: False
         )
         self.accepting: list[asyncio.Task[None]] = []
+        self.closes: list[str] = []
+        self.hangs_up = True
         network[name] = self
 
     def open_room(self, room_id: str) -> None:
@@ -67,8 +69,15 @@ class _Device:
     async def _connect(self, address: Any, alpn: bytes) -> Any:
         peer = self.network[str(address.id())]
         there, back = _QueuePipe(), _QueuePipe()
+        hung_up = asyncio.Event()
+
+        def hang_up(*_reason: Any) -> None:
+            self.closes.append("caller")
+            hung_up.set()
+
         incoming = SimpleNamespace(
-            alpn=lambda: alpn, remote_id=lambda: self.name, close=Mock(),
+            alpn=lambda: alpn, remote_id=lambda: self.name, closed=hung_up.wait,
+            close=lambda *_reason: self.closes.append("host"),
             accept_bi=AsyncMock(return_value=_StreamPair(back, there)),
         )
         accepted = SimpleNamespace(connect=AsyncMock(return_value=incoming))
@@ -78,7 +87,7 @@ class _Device:
             asyncio.create_task(peer.service._accept_incoming(handshake, generation))
         )
         return SimpleNamespace(
-            remote_id=lambda: peer.name, close=Mock(),
+            remote_id=lambda: peer.name, close=hang_up if self.hangs_up else Mock(),
             open_bi=AsyncMock(return_value=_StreamPair(there, back)),
         )
 
@@ -120,6 +129,19 @@ def test_host_reaches_a_device_that_just_joined(
     assert host.routes()[GUEST] == _ticket(GUEST)
     assert guest.routes()[HOST] == _ticket(HOST)
     assert "Sent later" in _task_titles(joiner)
+
+
+@pytest.mark.parametrize("caller_hangs_up", [True, False])
+def test_the_answering_device_closes_after_the_caller(
+    devices: tuple[_Device, _Device], room: str, caller_hangs_up: bool
+) -> None:
+    host, guest = devices
+    guest.hangs_up = caller_hangs_up
+    host.service.PEER_CLOSE_TIMEOUT = 5 if caller_hangs_up else 0.01
+
+    asyncio.run(_join(host, guest, room))
+
+    assert guest.closes == (["caller", "host"] if caller_hangs_up else ["host"])
 
 
 def test_joiner_learns_the_way_to_the_other_room_devices(
