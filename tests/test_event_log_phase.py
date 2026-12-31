@@ -9,10 +9,11 @@ from typing import Any
 from unittest.mock import Mock, patch
 
 import pytest
-from room_logs import exchange, join_room, recorded_event_ids
+from room_logs import exchange, join_room, recorded_event_ids, room_log
 from test_iroh_storage import MemorySecretStore
 
 from pomodorough.core import task_from_title
+from pomodorough.event_log_sync import CompactionPolicy
 from pomodorough.shared_core import SharedCore
 from pomodorough.storage import Store
 from pomodorough.terminal import LocalTimer
@@ -143,6 +144,29 @@ def test_only_the_device_that_started_a_focus_starts_its_break(stores, before_ti
         timer = _timer(store, done_ms + 2_000)
         assert (timer["phase"], timer["status"]) == ("short_break", "running")
         assert _phase(store) == "short_break"
+
+
+def test_a_log_compacted_after_the_end_keeps_the_own_focus_open(stores) -> None:
+    local, peer = stores
+    room_id = _shared_room(local, peer)
+    local.set_auto_start_breaks(True, now_ms=START_MS + 1)
+    done_ms = _run_out(local, "focus", START_MS + 1_000)
+    later_ms = done_ms + 60_000
+    _advance_to(later_ms)
+    for title in ("Read", "Write", "Walk"):
+        peer.queue_task_operation("upsert", task_from_title(title), now_ms=later_ms)
+    exchange(peer, local, room_id)
+    policy = CompactionPolicy(trigger_row_count=1, min_tail_events=1)
+    assert room_log(local).maybe_compact_local(later_ms, policy)
+    assert room_log(local).snapshot()["compactedAtMs"] > done_ms
+
+    local._event_log_runtime.install_current_projection()
+
+    assert _timer(local, done_ms - 1)["status"] == "running"
+    _tick(local, later_ms)
+    _tick(local, later_ms + 2_000)
+    timer = _timer(local, later_ms + 2_000)
+    assert (timer["phase"], timer["status"]) == ("short_break", "running")
 
 
 def test_the_break_a_sync_started_first_is_not_started_again(stores) -> None:

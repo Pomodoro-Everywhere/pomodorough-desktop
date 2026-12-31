@@ -8,6 +8,7 @@ import threading
 import time
 from concurrent.futures import CancelledError, Future
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, Coroutine
 
@@ -70,6 +71,7 @@ class IrohService(QObject):
     MAX_AUTHENTICATED_CONNECTIONS = 8
     MAX_CONCURRENT_PEER_SYNCS = 4
     HANDSHAKE_TIMEOUT = 10
+    PEER_CLOSE_TIMEOUT = 5
     status_changed = Signal(str)
     details_changed = Signal(object)
     invite_ready = Signal(str)
@@ -728,16 +730,25 @@ class IrohService(QObject):
             changed = self._reconcile_v3_projection_locked(accepted) or changed
 
         try:
-            async with asyncio.timeout(self.HANDSHAKE_TIMEOUT):
-                stream = await connection.accept_bi()
-            async with asyncio.timeout(30):
-                await exchange_v3_responder(
-                    stream, session, peer_id, lock=self.workspace_lock, on_applied=on_applied
-                )
+            try:
+                async with asyncio.timeout(self.HANDSHAKE_TIMEOUT):
+                    stream = await connection.accept_bi()
+                async with asyncio.timeout(30):
+                    await exchange_v3_responder(
+                        stream, session, peer_id, lock=self.workspace_lock, on_applied=on_applied
+                    )
+            finally:
+                if changed:
+                    self.projection_changed.emit()
+            await self._wait_for_peer_close(connection)
         finally:
-            if changed:
-                self.projection_changed.emit()
             connection.close(0, b"done")
+
+    async def _wait_for_peer_close(self, connection: Any) -> None:
+        """Lets the peer read the end of the stream: closing at once can drop it."""
+        with suppress(TimeoutError):
+            async with asyncio.timeout(self.PEER_CLOSE_TIMEOUT):
+                await connection.closed()
 
     async def _sync_peer_v3(self, endpoint_addr: Any, expected_peer_id: str) -> bool:
         session = self._active_v3_session(expected_peer_id)
