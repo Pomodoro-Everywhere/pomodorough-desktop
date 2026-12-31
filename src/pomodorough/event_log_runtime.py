@@ -663,13 +663,31 @@ class EventLogRuntime:
         return row is not None
 
     def _room_seed_state(self, completions: Sequence[dict[str, Any]]) -> dict[str, Any]:
-        genesis = self._store._projected_local_genesis()
+        genesis = self._room_genesis()
         rows = self._store.connection.execute("SELECT payload FROM task_plans ORDER BY task_id")
         return {
             **{key: genesis[key] for key in _SEED_STATE_KEYS},
             "taskPlans": [json.loads(row[0]) for row in rows],
             "taskCompletions": list(completions),
         }
+
+    def _room_genesis(self) -> dict[str, Any]:
+        """The room's state, with a session of this device open until it is finished.
+
+        The records end a session that ran out by the clock alone. The device that
+        started it still has to finish it, start its break and announce its end.
+        """
+        genesis = self._store._projected_local_genesis()
+        shown = genesis["canonicalTimer"] or {}
+        ended = genesis["history"][0] if genesis["history"] else {}
+        ended_ms = parse_timestamp_ms(ended.get("completedAt"))
+        if shown.get("status") in ("running", "paused") or ended_ms is None:
+            return genesis
+        before_end = self._store._projected_local_genesis(ended_ms - 1)
+        timer = before_end["canonicalTimer"] or {}
+        ran_out = timer.get("status") == "running" and timer["id"] == ended["timerId"]
+        own = timer.get("startedByDeviceId") == self._store.device_id
+        return before_end if ran_out and own else genesis
 
     def task_completions(self) -> list[dict[str, Any]]:
         if not self.is_active():

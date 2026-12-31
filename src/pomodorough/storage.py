@@ -873,8 +873,8 @@ class Store:
     def has_pending_auto_break(self) -> bool:
         return self._replication_storage.has_pending_auto_break()
 
-    def _projected_local_genesis(self) -> dict[str, Any]:
-        return self._replication_storage._projected_local_genesis()
+    def _projected_local_genesis(self, now_ms: int | None = None) -> dict[str, Any]:
+        return self._replication_storage._projected_local_genesis(now_ms)
 
     @staticmethod
     def _workspace_table_columns() -> dict[str, tuple[str, ...]]:

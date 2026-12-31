@@ -44,8 +44,9 @@ def _route(entry: dict[str, Any]) -> dict[str, Any]:
     if not _text(ticket, MAX_ENDPOINT_TICKET) or not valid_identifier(device_id):
         raise IrohProtocolError("Peer hello has an invalid route.")
     route = {"endpointTicket": ticket, "deviceId": device_id}
-    if _text(entry.get("displayName"), 64):
-        route["displayName"] = entry["displayName"]
+    display_name = entry.get("displayName")
+    if isinstance(display_name, str) and 1 <= len(display_name) <= 64:
+        route["displayName"] = display_name
     return route
 
 

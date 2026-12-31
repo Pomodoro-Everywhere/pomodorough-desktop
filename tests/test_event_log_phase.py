@@ -160,6 +160,40 @@ def test_the_break_a_sync_started_first_is_not_started_again(stores) -> None:
     assert recorded_event_ids(local) == recorded
 
 
+def test_an_older_room_keeps_a_focus_that_ran_out_while_the_app_was_closed(stores) -> None:
+    local, _peer = stores
+    local.create_iroh_room(SECRET, now_ms=START_MS)
+    local.set_auto_start_breaks(True, now_ms=START_MS + 1)
+    _start(local, "focus", START_MS + 1_000)
+    done_ms = START_MS + 1_000 + _duration(local, "focus")
+    _advance_to(done_ms - 60_000)
+    local.queue_task_operation("upsert", task_from_title("Read"), now_ms=done_ms - 60_000)
+    _advance_to(done_ms)
+
+    local.start_iroh_room_log()
+    assert [task["title"] for task in local.load()["snapshot"]["tasks"]] == ["Read"]
+    _tick(local, done_ms)
+    _tick(local, done_ms + 2_000)
+
+    timer = _timer(local, done_ms + 2_000)
+    assert (timer["phase"], timer["status"]) == ("short_break", "running")
+    assert [item["status"] for item in local.load()["snapshot"]["history"]] == ["completed"]
+
+
+def test_an_older_room_keeps_a_finished_focus_finished(stores) -> None:
+    local, _peer = stores
+    local.create_iroh_room(SECRET, now_ms=START_MS)
+    _start(local, "focus", START_MS + 1_000)
+    _press_finish(local, "focus", START_MS + 61_000)
+
+    local.start_iroh_room_log()
+    _tick(local, START_MS + 62_000)
+
+    assert recorded_event_ids(local) == []
+    assert _timer(local, START_MS + 62_000) is None
+    assert len(local.load()["snapshot"]["history"]) == 1
+
+
 def test_joining_a_room_keeps_the_phase_of_an_older_session(stores) -> None:
     local, peer = stores
     room_id = local.create_iroh_room(SECRET, now_ms=START_MS)

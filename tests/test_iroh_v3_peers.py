@@ -168,6 +168,8 @@ def _hello(**changes: Any) -> dict[str, Any]:
 def test_hello_routes_keep_only_known_fields() -> None:
     routes = parse_peer_routes(_hello(displayName="Desk", vectorClock={}))
     assert routes == {**_hello(), "displayName": "Desk"}
+    assert parse_peer_routes(_hello(displayName="Ж" * 64)) == _hello(displayName="Ж" * 64)
+    assert parse_peer_routes(_hello(displayName="Ж" * 65)) == _hello()
     assert parse_peer_routes({"deviceId": "guest-device-01"}) is None
 
 

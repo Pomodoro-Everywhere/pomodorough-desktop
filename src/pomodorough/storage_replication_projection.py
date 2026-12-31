@@ -194,12 +194,12 @@ class ReplicatedStateProjection:
     def __init__(self, dependencies: ProjectionDependencies) -> None:
         self._dependencies = dependencies
 
-    def projected_local_genesis(self) -> dict[str, Any]:
+    def projected_local_genesis(self, now_ms: int | None = None) -> dict[str, Any]:
         state = self._dependencies.load_state()
         settings = self._dependencies.normalize_settings(state["settings"])
         projection = self._dependencies.project_operation(
             settings,
-            now=utc_timestamp(int(time.time() * 1000)),
+            now=utc_timestamp(int(time.time() * 1000) if now_ms is None else now_ms),
         )
         wall, counter = self._max_local_clock(state)
         return {
