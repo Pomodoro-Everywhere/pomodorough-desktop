@@ -14,6 +14,14 @@ from .storage_replication_coordination import ReplicationTransactionCoordinator
 from .storage_replication_projection import ReplicatedStateProjection
 from .storage_workspace import WorkspacePersistence
 
+_UNUSABLE_JOINED_ROOM = "Joined Iroh room has no valid genesis or requires repair."
+
+
+def _has_own_event_log(workspace: dict[str, Any], room_id: str) -> bool:
+    """A room starts as a copy of the account's workspace, with its marker."""
+    marker = workspace.get("metadata", {}).get("eventLogCutover")
+    return isinstance(marker, dict) and marker.get("roomId") == room_id
+
 
 @dataclass(frozen=True)
 class RoomLifecycleDependencies:
@@ -335,18 +343,16 @@ class RoomWorkspaceLifecycle:
                 "AND operation_id = 'genesis'",
                 (room_id,),
             ).fetchone()
-            if room is None or genesis is None or room["conflict"] is not None:
-                raise ValueError(
-                    "Joined Iroh room has no valid genesis or requires repair."
-                )
-            projection = self._dependencies.projection.project_room(room_id)
+            if room is None or room["conflict"] is not None:
+                raise ValueError(_UNUSABLE_JOINED_ROOM)
             return_workspace = self._dependencies.workspace.capture()
-            workspace = self._dependencies.projection.workspace_with_projection(
-                self._dependencies.workspace.deserialize(room["workspace"]),
-                projection,
-            )
-            cutover = workspace.get("metadata", {}).get("eventLogCutover")
-            if not isinstance(cutover, dict) or cutover.get("roomId") != room_id:
+            workspace = self._dependencies.workspace.deserialize(room["workspace"])
+            if not _has_own_event_log(workspace, room_id):
+                if genesis is None:
+                    raise ValueError(_UNUSABLE_JOINED_ROOM)
+                workspace = self._dependencies.projection.workspace_with_projection(
+                    workspace, self._dependencies.projection.project_room(room_id)
+                )
                 workspace.setdefault("metadata", {})["eventLogCutover"] = None
             self._dependencies.connection.execute(
                 "UPDATE iroh_rooms SET return_workspace = ?, workspace = ? "
@@ -413,7 +419,9 @@ class RoomWorkspaceLifecycle:
             "SELECT room_id, workspace, conflict FROM iroh_rooms WHERE EXISTS "
             "(SELECT 1 FROM iroh_records AS records WHERE records.room_id = "
             "iroh_rooms.room_id AND records.domain = 'genesis' AND "
-            "records.operation_id = 'genesis') ORDER BY created_at_ms DESC LIMIT 1"
+            "records.operation_id = 'genesis') OR room_id = "
+            "json_extract(workspace, '$.metadata.eventLogCutover.roomId') "
+            "ORDER BY created_at_ms DESC LIMIT 1"
         ).fetchone()
         if room is None:
             raise ValueError("Create or join an Iroh room before selecting Iroh mode.")

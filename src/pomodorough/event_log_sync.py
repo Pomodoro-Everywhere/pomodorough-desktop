@@ -248,6 +248,15 @@ class EventLogSyncStore:
         self._conn.execute("DELETE FROM event_log_rejected")
         self._conn.executemany("INSERT INTO event_log_rejected(id, payload_json) VALUES (?, ?)", rows)
 
+    def install_seed(self, snapshot: dict[str, Any]) -> None:
+        """Starts an empty log from a checkpoint. Later events are dated after it."""
+        with self._tx():
+            self._conn.execute(
+                "UPDATE event_log_meta SET snapshot_json = ?, max_at_ms = MAX(max_at_ms, ?) "
+                "WHERE singleton = 1",
+                (json.dumps(snapshot, separators=(",", ":")), int(snapshot["compactedAtMs"])),
+            )
+
     def record_local_action(
         self,
         action: dict[str, Any],

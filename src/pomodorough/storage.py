@@ -4,7 +4,7 @@ import json
 import sqlite3
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -541,6 +541,10 @@ class Store:
 
     def event_log_cursor(self) -> tuple[int, int]:
         return self._event_log_runtime.stream_cursor()
+
+    def start_iroh_room_log(self, completions: Sequence[dict[str, Any]] = ()) -> None:
+        with self._immediate_transaction():
+            self._event_log_runtime.start_room_log_locked(completions)
 
     def begin_event_log_adoption(
         self,
