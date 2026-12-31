@@ -212,7 +212,7 @@ class ReplicationD41Tests(unittest.TestCase):
         def run(error: Exception):
             harness.store.failure = error
             with patch(
-                "pomodorough.replication_controller.parse_invite",
+                "pomodorough.replication_controller.parse_room_invite",
                 return_value=_invite(),
             ):
                 return harness.controller.join_iroh_room("inv"), []
@@ -227,7 +227,7 @@ class ReplicationD41Tests(unittest.TestCase):
             "pomodorough.replication_controller.capture_exception",
         ) as capture:
             with patch(
-                "pomodorough.replication_controller.parse_invite",
+                "pomodorough.replication_controller.parse_room_invite",
                 side_effect=IrohProtocolError("bad invite"),
             ):
                 outcome = harness.controller.join_iroh_room("bad")

@@ -331,7 +331,14 @@ class RoomWorkspaceLifecycle:
                         )
                     )
 
-    def activate_joined_room(self, room_id: str) -> None:
+    def activate_joined_room(
+        self, room_id: str, join_log: Callable[[], None] | None = None
+    ) -> None:
+        """Opens a joined room.
+
+        ``join_log`` adds the peer's copy of the room's event log in the same
+        transaction, so a room without records is never left open and empty.
+        """
         with self._dependencies.immediate_transaction():
             self._close_open_room_locked()
             room = self._dependencies.connection.execute(
@@ -348,11 +355,12 @@ class RoomWorkspaceLifecycle:
             return_workspace = self._dependencies.workspace.capture()
             workspace = self._dependencies.workspace.deserialize(room["workspace"])
             if not _has_own_event_log(workspace, room_id):
-                if genesis is None:
+                if genesis is not None:
+                    workspace = self._dependencies.projection.workspace_with_projection(
+                        workspace, self._dependencies.projection.project_room(room_id)
+                    )
+                elif join_log is None:
                     raise ValueError(_UNUSABLE_JOINED_ROOM)
-                workspace = self._dependencies.projection.workspace_with_projection(
-                    workspace, self._dependencies.projection.project_room(room_id)
-                )
                 workspace.setdefault("metadata", {})["eventLogCutover"] = None
             self._dependencies.connection.execute(
                 "UPDATE iroh_rooms SET return_workspace = ?, workspace = ? "
@@ -366,6 +374,8 @@ class RoomWorkspaceLifecycle:
             self._dependencies.workspace.restore(workspace)
             self._open_workspace_locked(room_id)
             self._dependencies.write_meta("replicationMode", "iroh")
+            if join_log is not None:
+                join_log()
 
     def set_mode(self, mode: str) -> None:
         if mode not in {"offline", "iroh", "centralized"}:

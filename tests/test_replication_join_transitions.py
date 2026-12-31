@@ -81,7 +81,7 @@ def add_genesis(store, invite):
 
 def begin_join(rig, monkeypatch, invite=None):
     invite = invite or invite_for()
-    monkeypatch.setattr("pomodorough.replication_controller.parse_invite", lambda _: invite)
+    monkeypatch.setattr("pomodorough.replication_controller.parse_room_invite", lambda _: invite)
     rig.controller.join_iroh_room("injected invite")
     return invite
 

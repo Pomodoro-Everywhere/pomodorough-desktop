@@ -429,7 +429,9 @@ class EventLogSyncStore:
         return self._core_call("eventLog.engine.buildIrohDelta.v1", payload)["delta"]
 
     def apply_iroh_delta(self, delta: dict[str, Any], now_ms: int) -> int:
+        """Returns the number of changes: new events, and one for a new snapshot."""
         with self._tx():
+            state = self._load_engine_state()
             normalized = {
                 "type": delta.get("type") or "event_log_delta",
                 "roomId": delta.get("roomId") or "",
@@ -442,13 +444,14 @@ class EventLogSyncStore:
             out = self._core_call(
                 "eventLog.engine.applyIrohDelta.v1",
                 {
-                    "state": self._load_engine_state(),
+                    "state": state,
                     "delta": normalized,
                     "nowMs": max(int(now_ms), 1),
                 },
             )
             self._save_engine_state(out["state"])
-            return int(out["acceptedCount"])
+            new_snapshot = out["state"].get("snapshot") != state.get("snapshot")
+            return int(out["acceptedCount"]) + int(new_snapshot)
 
     def maybe_compact_local(self, now_ms: int, policy: CompactionPolicy | None = None) -> bool:
         pol = policy or CompactionPolicy()

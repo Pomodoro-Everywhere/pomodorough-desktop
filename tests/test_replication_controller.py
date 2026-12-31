@@ -283,7 +283,7 @@ class ReplicationControllerTests(unittest.TestCase):
             room_name="Joined room",
         )
         harness.controller.mode = "offline"
-        with patch("pomodorough.replication_controller.parse_invite", return_value=invite):
+        with patch("pomodorough.replication_controller.parse_room_invite", return_value=invite):
             joined = harness.controller.join_iroh_room("  invitation  ")
         self.assertEqual(joined.effects, ())
         self.assertTrue(harness.controller.iroh_join_pending)
@@ -293,7 +293,7 @@ class ReplicationControllerTests(unittest.TestCase):
         self.assertIsInstance(harness.applied[-1].effects[0], RenderNetwork)
 
         with patch(
-            "pomodorough.replication_controller.parse_invite",
+            "pomodorough.replication_controller.parse_room_invite",
             side_effect=IrohProtocolError("bad invite"),
         ):
             rejected = harness.controller.join_iroh_room("bad")

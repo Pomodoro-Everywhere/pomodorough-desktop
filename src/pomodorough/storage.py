@@ -719,6 +719,17 @@ class Store:
     def activate_joined_iroh_room(self, room_id: str) -> None:
         self._replication_storage.activate_joined_iroh_room(room_id)
 
+    def join_iroh_room_log(
+        self,
+        room_id: str,
+        delta: dict[str, Any],
+        completions: Sequence[dict[str, Any]] = (),
+    ) -> None:
+        """Opens a joined room with the event log copy its peer sent."""
+        self._replication_storage.activate_joined_iroh_room(
+            room_id, lambda: self._event_log_runtime.join_room_log_locked(delta, completions)
+        )
+
     def set_replication_mode(self, mode: str) -> None:
         self._replication_storage.set_replication_mode(mode)
 

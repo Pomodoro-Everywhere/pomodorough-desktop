@@ -616,15 +616,46 @@ class EventLogRuntime:
             "eventLog.seedSnapshot.v1", {"state": self._room_seed_state(completions)}
         )["snapshot"]
         self._clear_legacy_queues_locked()
+        self._open_empty_room_log_locked(room_id).install_seed(snapshot)
+        self._install_room_state_locked()
+
+    def join_room_log_locked(
+        self, delta: dict[str, Any], completions: Sequence[dict[str, Any]] = ()
+    ) -> None:
+        """Adds a peer's copy of the open room to this device's log of it.
+
+        A room saved with records keeps them. A new room starts empty.
+        """
+        room_id = self._store.active_iroh_room_id
+        if room_id is None or delta.get("roomId") != room_id:
+            raise ValueError("The peer's copy is of another room.")
+        if not self.is_active():
+            if self._room_has_records(room_id):
+                self.start_room_log_locked(completions)
+            else:
+                self._open_empty_room_log_locked(room_id)
+        self._log_store().apply_iroh_delta(delta, self._trusted_now_ms())
+        self._install_room_state_locked()
+
+    def _open_empty_room_log_locked(self, room_id: str) -> EventLogSyncStore:
         self._scopes.clear_open_locked()
-        log_store = self._log_store()
-        log_store.install_seed(snapshot)
         self._store._set_meta(
             "eventLogCutover",
             {"ownerId": None, "revision": 0, "active": True, "roomId": room_id},
         )
-        now_ms = max(self._trusted_now_ms(), int(snapshot["compactedAtMs"]))
+        return self._log_store()
+
+    def _install_room_state_locked(self) -> None:
+        log_store = self._log_store()
+        snapshot = log_store.snapshot() or {}
+        now_ms = max(self._trusted_now_ms(), int(snapshot.get("compactedAtMs") or 0))
         self._install_projection_locked(log_store.reduce(now_ms))
+
+    def _room_has_records(self, room_id: str) -> bool:
+        row = self._store.connection.execute(
+            "SELECT 1 FROM iroh_records WHERE room_id = ? AND domain = 'genesis'", (room_id,)
+        ).fetchone()
+        return row is not None
 
     def _room_seed_state(self, completions: Sequence[dict[str, Any]]) -> dict[str, Any]:
         genesis = self._store._projected_local_genesis()

@@ -173,7 +173,7 @@ class ReplicationStorage:
     create_iroh_room: Callable[..., str]
     prepare_iroh_join: Callable[..., None]
     discard_inactive_iroh_room: Callable[[str], None]
-    activate_joined_iroh_room: Callable[[str], None]
+    activate_joined_iroh_room: Callable[..., None]
     set_replication_mode: Callable[[str], None]
     leave_iroh_room: Callable[[], None]
     iroh_room: Callable[..., dict[str, Any] | None]

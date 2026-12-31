@@ -573,7 +573,7 @@ def test_rejected_invite_names_the_invite_and_hides_the_parser_text(
     harness = ReplicationHarness()
     rejection = IrohProtocolError(RAW_DETAIL)
     with (
-        patch("pomodorough.replication_controller.parse_invite", side_effect=rejection),
+        patch("pomodorough.replication_controller.parse_room_invite", side_effect=rejection),
         _window(app, tmp_path, "en") as window,
         _dialogs("en") as dialogs,
     ):

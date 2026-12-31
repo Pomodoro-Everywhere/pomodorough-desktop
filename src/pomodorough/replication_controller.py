@@ -26,9 +26,9 @@ from .failure_notice import describe_failure
 from .iroh_protocol import (
     IrohProtocolError,
     UnsupportedInviteVersionError,
-    parse_invite,
     room_id_for_secret,
 )
+from .iroh_v3_join import parse_room_invite
 from .sentry_monitoring import (
     add_domain_breadcrumb,
     capture_exception,
@@ -368,7 +368,7 @@ class ReplicationController:
                 if isinstance(requested_invite, str)
                 else self._ports.invite_text().strip()
             )
-            invite = parse_invite(invite_text)
+            invite = parse_room_invite(invite_text)
             if self.iroh_join_pending:
                 return done(EmitNotice(context.strings.text("network.wait_join")))
             context.store.prepare_iroh_join(
