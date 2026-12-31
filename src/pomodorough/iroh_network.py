@@ -18,20 +18,9 @@ from .event_log_sync import EventLogSyncStore
 from .failure_notice import describe_failure
 from .iroh_protocol import (
     MAX_ENDPOINT_TICKET,
-    MAX_FRAME_BODY,
-    MAX_INVENTORY,
-    MAX_OPERATION_REFS,
     MAX_PEERS,
-    PEER_CAPABILITIES,
-    PROTOCOL_VERSION,
     IrohProtocolError,
     ImmutableConflict,
-    RoomInvite,
-    decode_frame,
-    decode_message,
-    encode_frame,
-    encode_message,
-    parse_invite,
     valid_identifier,
 )
 from .iroh_v3_join import ROOM_KEY_EPOCH, receive_room_copy
@@ -43,7 +32,6 @@ from .sentry_monitoring import capture_exception
 from .shared_core import SharedCore
 from .storage import Store
 from .secure_store import PlatformSecretStore
-from .uuid7 import reserve_uuid7
 
 
 def _endpoint_has_relay(endpoint: Any) -> bool | None:
@@ -60,12 +48,6 @@ def _endpoint_has_relay(endpoint: Any) -> bool | None:
     if hasattr(addr, "relay_url"):
         return bool(addr.relay_url)
     return None
-
-
-def _peer_excluded_domains(capabilities: list[str] | None) -> frozenset[str]:
-    if isinstance(capabilities, list) and "task-plans-v1" in capabilities:
-        return frozenset()
-    return frozenset({"taskPlan"})
 
 
 class EndpointKeyStore:
@@ -88,8 +70,6 @@ class IrohService(QObject):
     MAX_AUTHENTICATED_CONNECTIONS = 8
     MAX_CONCURRENT_PEER_SYNCS = 4
     HANDSHAKE_TIMEOUT = 10
-    REQUEST_TIMEOUT = 30
-    CONNECTION_IDLE_TIMEOUT = 2
     status_changed = Signal(str)
     details_changed = Signal(object)
     invite_ready = Signal(str)
@@ -789,117 +769,6 @@ class IrohService(QObject):
                 self.projection_changed.emit()
             connection.close(0, b"done")
 
-    async def _handle_incoming(self, connection: Any, generation: int) -> None:
-        secret = self._required_context()[1]
-        async with asyncio.timeout(self.HANDSHAKE_TIMEOUT):
-            hello_stream = await connection.accept_bi()
-        hello = await self._read_message(hello_stream.recv(), secret, 32 * 1024)
-        if hello["kind"] != "hello":
-            connection.close(1, b"hello required")
-            return
-        self._validate_hello(hello, str(connection.remote_id()))
-        self._save_peer(hello, str(connection.remote_id()))
-        await self._write_message(
-            self._local_hello(hello["requestId"]), hello_stream.send(), secret
-        )
-        peer_caps = hello.get("capabilities")
-        await self._exchange_after_hello(
-            connection,
-            generation,
-            peer_caps if isinstance(peer_caps, list) else None,
-        )
-
-    async def _serve_requests(
-        self,
-        connection: Any,
-        generation: int,
-        peer_capabilities: list[str] | None = None,
-    ) -> None:
-        remote_id_fn = getattr(connection, "remote_id", None)
-        remote_id = str(remote_id_fn()) if callable(remote_id_fn) else None
-        while generation == self._generation and connection.close_reason() is None:
-            try:
-                async with asyncio.timeout(self.CONNECTION_IDLE_TIMEOUT):
-                    stream = await connection.accept_bi()
-                await self._handle_request(stream, peer_capabilities, remote_id=remote_id)
-            except asyncio.CancelledError:
-                raise
-            except TimeoutError:
-                return
-            except Exception:
-                # D25 triage: serving untrusted peer requests; expected
-                # protocol errors already become error responses inside
-                # _handle_request, so survivors are peer disconnects and
-                # store/encode races. Capturing every disconnect would spam
-                # Sentry; aggregate health surfaces via WAITING FOR PEERS /
-                # ready status, so close and stay silent.
-                # D28 re-triage: still silent by intent (peer-driven close
-                # is the common case, not an app bug); no sampled capture
-                # because even 1% would be peer-PII noise without signal.
-                # D30 sampled-capture decision: re-affirmed silent, no
-                # sampled capture.
-                connection.close(0, b"connection ended")
-                return
-
-    async def _handle_request(
-        self,
-        stream: Any,
-        peer_capabilities: list[str] | None = None,
-        *,
-        remote_id: str | None = None,
-    ) -> None:
-        room_id, secret, _ticket = self._required_context()
-        try:
-            request = await self._read_message(stream.recv(), secret)
-        except IrohProtocolError:
-            await stream.recv().stop(1)
-            await stream.send().reset(1)
-            return
-        try:
-            response = self._dispatch_request(
-                room_id, request, peer_capabilities, remote_id=remote_id
-            )
-        except ImmutableConflict:
-            response = self._error(
-                request, "immutable_conflict", "Room requires immutable-ID repair."
-            )
-        except ValueError as error:
-            response = self._error(request, "invalid_request", str(error))
-        await self._write_message(response, stream.send(), secret)
-
-    def _dispatch_request(
-        self,
-        room_id: str,
-        request: dict[str, Any],
-        peer_capabilities: list[str] | None,
-        *,
-        remote_id: str | None = None,
-    ) -> dict[str, Any]:
-        if request["roomId"] != room_id:
-            return self._error(request, "wrong_room", "Request names a different room.")
-        if request["kind"] == "inventory":
-            excluded = _peer_excluded_domains(peer_capabilities)
-            entries, cursor = self._inventory_for_peer(
-                room_id, request["after"], request["limit"], excluded
-            )
-            return self._envelope(
-                request["requestId"], "inventoryResult", entries=entries, next=cursor
-            )
-        if request["kind"] == "operations":
-            try:
-                records = self._required_store().iroh_operations(room_id, request["refs"])
-            except KeyError:
-                return self._error(request, "not_found", "Requested operation was not found.")
-            return self._envelope(request["requestId"], "operationsResult", records=records)
-        if request["kind"] == "peers":
-            peers = self._gossip_peers(room_id, exclude_endpoint_id=remote_id)
-            return self._envelope(request["requestId"], "peersResult", peers=peers)
-        return self._error(
-            request,
-            "invalid_request",
-            "Only inventory, operations, and peers requests are allowed after hello.",
-        )
-
     def _gossip_peers(
         self, room_id: str, *, exclude_endpoint_id: str | None = None
     ) -> list[dict[str, Any]]:
@@ -1014,178 +883,6 @@ class IrohService(QObject):
                 task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def _perform_hello(self, connection: Any) -> list[str] | None:
-        request_id = self._request_id()
-        response = await self._request(
-            connection, self._local_hello(request_id)
-        )
-        if response["kind"] != "hello" or response["requestId"] != request_id:
-            raise IrohProtocolError("Peer did not return matching hello.")
-        self._validate_hello(response, str(connection.remote_id()))
-        self._save_peer(response, str(connection.remote_id()))
-        caps = response.get("capabilities")
-        return caps if isinstance(caps, list) else None
-
-    def _inventory_for_peer(
-        self,
-        room_id: str,
-        after: str | None,
-        limit: int,
-        excluded: frozenset[str],
-    ) -> tuple[list[dict[str, str]], str | None]:
-        store = self._required_store()
-        if excluded:
-            try:
-                return store.iroh_inventory(
-                    room_id, after, limit, exclude_domains=excluded
-                )
-            except TypeError:
-                entries, cursor = store.iroh_inventory(room_id, after, limit)
-                return [
-                    item for item in entries if item.get("domain") not in excluded
-                ], cursor
-        return store.iroh_inventory(room_id, after, limit)
-
-    async def _pull_until_converged(self, connection: Any) -> None:
-        room_id = self._required_context()[0]
-        store = self._required_store()
-        while True:
-            changed = False
-            cursor = None
-            while True:
-                inventory = await self._request(
-                    connection,
-                    self._envelope(
-                        self._request_id(),
-                        "inventory",
-                        after=cursor,
-                        limit=MAX_INVENTORY,
-                    ),
-                )
-                if inventory["kind"] != "inventoryResult":
-                    raise IrohProtocolError("Peer returned wrong inventory response.")
-                missing = store.missing_iroh_references(
-                    room_id, inventory["entries"]
-                )
-                for start in range(0, len(missing), MAX_OPERATION_REFS):
-                    references = missing[start : start + MAX_OPERATION_REFS]
-                    advertised = {
-                        (entry["domain"], entry["id"]): entry["digest"]
-                        for entry in inventory["entries"]
-                        if (entry["domain"], entry["id"])
-                        in {(item["domain"], item["id"]) for item in references}
-                    }
-                    if await self._fetch_records(
-                        connection, store, room_id, references, advertised
-                    ):
-                        changed = True
-                        self.projection_changed.emit()
-                next_cursor = inventory["next"]
-                if next_cursor is not None and (
-                    next_cursor == cursor
-                    or not inventory["entries"]
-                    or next_cursor
-                    != inventory["entries"][-1]["domain"]
-                    + "\0"
-                    + inventory["entries"][-1]["id"]
-                ):
-                    raise IrohProtocolError("Peer inventory cursor did not advance correctly.")
-                cursor = next_cursor
-                if cursor is None:
-                    break
-            if not changed:
-                break
-
-    async def _fetch_records(
-        self,
-        connection: Any,
-        store: Store,
-        room_id: str,
-        references: list[dict[str, str]],
-        advertised_digests: dict[tuple[str, str], str],
-    ) -> bool:
-        result = await self._request(
-            connection,
-            self._envelope(self._request_id(), "operations", refs=references),
-        )
-        if result["kind"] != "operationsResult":
-            raise IrohProtocolError("Peer returned wrong operations response.")
-        returned = {
-            (
-                record["domain"],
-                "genesis"
-                if record["domain"] == "genesis"
-                else record["operation"]["id"],
-            )
-            for record in result["records"]
-        }
-        expected = {(item["domain"], item["id"]) for item in references}
-        if len(result["records"]) != len(references) or returned != expected:
-            raise IrohProtocolError(
-                "Peer returned a partial or unrequested operation set."
-            )
-        return store.insert_remote_iroh_records(
-            room_id, result["records"], advertised_digests
-        )
-
-    async def _request(self, connection: Any, message: dict[str, Any]) -> dict[str, Any]:
-        secret = self._required_context()[1]
-        async with asyncio.timeout(30):
-            stream = await connection.open_bi()
-            await self._write_message(message, stream.send(), secret)
-            response = await self._read_message(
-                stream.recv(),
-                secret,
-                32 * 1024 if message["kind"] == "hello" else MAX_FRAME_BODY,
-            )
-        if response["requestId"] != message["requestId"]:
-            raise IrohProtocolError("Peer response request ID does not match.")
-        if response["roomId"] != message["roomId"]:
-            raise IrohProtocolError("Peer response names a different room.")
-        if response["kind"] == "error":
-            if response["code"] == "immutable_conflict":
-                raise ImmutableConflict(response["message"])
-            raise IrohProtocolError(response["message"])
-        return response
-
-    async def _read_message(
-        self, stream: Any, secret: bytes, maximum: int = MAX_FRAME_BODY
-    ) -> dict[str, Any]:
-        async with asyncio.timeout(self.REQUEST_TIMEOUT):
-            frame = await stream.read_to_end(maximum + 36)
-        return decode_message(decode_frame(frame, secret))
-
-    async def _write_message(
-        self, message: dict[str, Any], stream: Any, secret: bytes
-    ) -> None:
-        async with asyncio.timeout(30):
-            await stream.write_all(encode_frame(encode_message(message), secret))
-            await stream.finish()
-
-    def _local_hello(self, request_id: str) -> dict[str, Any]:
-        return self._envelope(
-            request_id,
-            "hello",
-            deviceId=self.device_id,
-            endpointTicket=self._current_endpoint_ticket(),
-            platform=self._platform_name(),
-            capabilities=list(PEER_CAPABILITIES),
-        )
-
-    def _validate_hello(self, hello: dict[str, Any], remote_id: str) -> None:
-        import iroh
-
-        room_id = self._required_context()[0]
-        if (
-            hello["kind"] != "hello"
-            or hello["roomId"] != room_id
-            or not valid_identifier(hello["deviceId"])
-        ):
-            raise IrohProtocolError("Peer hello is invalid or names another room.")
-        ticket = iroh.EndpointTicket.from_string(hello["endpointTicket"])
-        if str(ticket.endpoint_addr().id()) != remote_id:
-            raise IrohProtocolError("Peer hello ticket does not match Iroh identity.")
-
     def _save_peer(self, hello: dict[str, Any], remote_id: str) -> None:
         capabilities = hello.get("capabilities")
         self._required_store().upsert_iroh_peer(
@@ -1198,33 +895,6 @@ class IrohService(QObject):
             capabilities if isinstance(capabilities, list) else None,
         )
         self._emit_details()
-
-    def _envelope(
-        self, request_id: str, kind: str, **fields: Any
-    ) -> dict[str, Any]:
-        return {
-            "protocolVersion": PROTOCOL_VERSION,
-            "roomId": self._required_context()[0],
-            "requestId": request_id,
-            "kind": kind,
-            **fields,
-        }
-
-    def _error(
-        self, request: dict[str, Any], code: str, message: str
-    ) -> dict[str, Any]:
-        encoded = message.encode("utf-8", errors="replace")[:1024]
-        safe_message = encoded.decode("utf-8", errors="ignore")
-        return self._envelope(
-            request["requestId"],
-            "error",
-            code=code,
-            message=safe_message,
-            retryable=code == "internal",
-        )
-
-    def _request_id(self) -> str:
-        return reserve_uuid7(int(time.time() * 1000), 1, None)[0]
 
     def _emit_details(self) -> None:
         if self._room_id is None or self._store is None:
@@ -1301,14 +971,6 @@ class IrohService(QObject):
         except Exception:
             return None
 
-    async def _pull_peers(self, connection: Any) -> None:
-        response = await self._request(
-            connection, self._envelope(self._request_id(), "peers")
-        )
-        if response["kind"] != "peersResult":
-            raise IrohProtocolError("Peer returned wrong peers response.")
-        self._merge_gossip_peers(response["peers"])
-
     def _merge_gossip_peers(self, peers: list[dict[str, Any]]) -> bool:
         room_id = self._required_context()[0]
         store = self._required_store()
@@ -1354,41 +1016,6 @@ class IrohService(QObject):
             self._emit_details()
         return changed
 
-    async def _exchange(self, connection: Any) -> None:
-        try:
-            peer_capabilities = await self._perform_hello(connection)
-            await self._exchange_after_hello(
-                connection, self._generation, peer_capabilities
-            )
-        finally:
-            connection.close(0, b"sync complete")
-
-    async def _exchange_after_hello(
-        self,
-        connection: Any,
-        generation: int,
-        peer_capabilities: list[str] | None = None,
-    ) -> None:
-        serving = asyncio.create_task(
-            self._serve_requests(connection, generation, peer_capabilities)
-        )
-        try:
-            await self._pull_until_converged(connection)
-            if (
-                isinstance(peer_capabilities, list)
-                and "peer-gossip-v1" in peer_capabilities
-            ):
-                try:
-                    await self._pull_peers(connection)
-                except (ImmutableConflict, asyncio.CancelledError):
-                    raise
-                except Exception:  # noqa: BLE001 - peer gossip is best-effort after record sync.
-                    pass
-            await serving
-        finally:
-            serving.cancel()
-            await asyncio.gather(serving, return_exceptions=True)
-
     async def _serialized(self, coroutine: Coroutine[Any, Any, Any]) -> Any:
         lock = self._session_lock
         if lock is None:
@@ -1407,6 +1034,4 @@ class IrohService(QObject):
 __all__ = [
     "EndpointKeyStore",
     "IrohService",
-    "RoomInvite",
-    "parse_invite",
 ]

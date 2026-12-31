@@ -4,7 +4,6 @@ import asyncio
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 from pomodorough.iroh_network import EndpointKeyStore, IrohService
 from pomodorough.iroh_protocol import (
@@ -45,19 +44,6 @@ class EndpointKeyStoreTests(unittest.TestCase):
             EndpointKeyStore(secrets).load_or_create()
 
         self.assertEqual(secrets.values["endpoint-key-v1"], b"short")
-
-    def test_hello_omits_machine_name(self) -> None:
-        service = IrohService.__new__(IrohService)
-        service.device_id = "device-12345678"
-        service._room_id = "room-id"
-        service._room_secret = bytes(range(32))
-        service._endpoint_ticket = "endpoint-ticket"
-        service._current_endpoint_ticket = lambda: "endpoint-ticket"
-
-        hello = service._local_hello("018f47f3-7b5c-7000-8000-000000000001")
-
-        self.assertNotIn("displayName", hello)
-
 
 class IrohServiceBoundaryTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -107,39 +93,6 @@ class IrohServiceBoundaryTests(unittest.TestCase):
         )
         self.service._closing = True
         self.assertFalse(self.service.running)
-
-    def test_protocol_envelopes_bound_peer_visible_errors_and_platform_names(self) -> None:
-        self.service._room_id = "room-1"
-        self.service._room_secret = bytes(range(32))
-        self.service._endpoint_ticket = "ticket-1"
-
-        envelope = self.service._envelope("request-1", "inventory", records=[])
-        self.assertEqual(envelope["roomId"], "room-1")
-        self.assertEqual(envelope["requestId"], "request-1")
-        self.assertEqual(envelope["kind"], "inventory")
-        self.assertEqual(envelope["records"], [])
-
-        internal = self.service._error(
-            {"requestId": "request-2"}, "internal", "🙂" * 2_000
-        )
-        self.assertLessEqual(len(internal["message"].encode("utf-8")), 1024)
-        self.assertTrue(internal["retryable"])
-        rejected = self.service._error(
-            {"requestId": "request-3"}, "invalid_request", "bad request"
-        )
-        self.assertFalse(rejected["retryable"])
-
-        platforms = {"darwin": "macos", "linux": "linux", "linux2": "linux", "win32": "windows"}
-        for platform, expected in platforms.items():
-            with self.subTest(platform=platform), patch(
-                "pomodorough.iroh_network.sys.platform", platform
-            ):
-                self.assertEqual(IrohService._platform_name(), expected)
-        with (
-            patch("pomodorough.iroh_network.sys.platform", "plan9"),
-            self.assertRaisesRegex(IrohProtocolError, "unavailable"),
-        ):
-            IrohService._platform_name()
 
     def test_serialized_operations_require_and_use_the_session_lock(self) -> None:
         async def value() -> str:

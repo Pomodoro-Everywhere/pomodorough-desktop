@@ -505,52 +505,6 @@ class IrohHandshakeSilenceTests(unittest.TestCase):
         asyncio.run(scenario())
 
 
-class IrohServeRequestsSilenceTests(unittest.TestCase):
-    def test_peer_disconnect_stays_silent_and_closes(self) -> None:
-        async def scenario() -> None:
-            with TemporaryDirectory() as directory:
-                service = _iroh_service(directory)
-                try:
-                    service._generation = 9
-                    connection = MagicMock()
-                    connection.close_reason.return_value = None
-                    connection.accept_bi = AsyncMock(
-                        side_effect=RuntimeError("peer gone")
-                    )
-                    with patch(
-                        "pomodorough.iroh_network.capture_exception"
-                    ) as capture:
-                        await service._serve_requests(connection, 9)
-                    capture.assert_not_called()
-                    connection.close.assert_called_once_with(0, b"connection ended")
-                finally:
-                    service._loop = None
-                    service._thread = None
-
-        asyncio.run(scenario())
-
-    def test_idle_timeout_returns_without_capture_or_close(self) -> None:
-        async def scenario() -> None:
-            with TemporaryDirectory() as directory:
-                service = _iroh_service(directory)
-                try:
-                    service._generation = 9
-                    connection = MagicMock()
-                    connection.close_reason.return_value = None
-                    connection.accept_bi = AsyncMock(side_effect=TimeoutError())
-                    with patch(
-                        "pomodorough.iroh_network.capture_exception"
-                    ) as capture:
-                        await service._serve_requests(connection, 9)
-                    capture.assert_not_called()
-                    connection.close.assert_not_called()
-                finally:
-                    service._loop = None
-                    service._thread = None
-
-        asyncio.run(scenario())
-
-
 class LowTriageSilenceTests(unittest.TestCase):
     def test_d26_mirror_write_failure_stays_silent(self) -> None:
         with TemporaryDirectory() as directory:
@@ -596,28 +550,6 @@ class LowTriageSilenceTests(unittest.TestCase):
 
 
 class D28SilenceTests(unittest.TestCase):
-    def test_serve_requests_disconnect_stays_silent_and_closes(self) -> None:
-        async def scenario() -> None:
-            with TemporaryDirectory() as directory:
-                service = _iroh_service(directory)
-                try:
-                    service._generation = 11
-                    connection = MagicMock()
-                    connection.close_reason.return_value = None
-                    connection.accept_bi = AsyncMock(
-                        side_effect=RuntimeError("peer gone")
-                    )
-                    with patch(
-                        "pomodorough.iroh_network.capture_exception"
-                    ) as capture:
-                        await service._serve_requests(connection, 11)
-                    capture.assert_not_called()
-                    connection.close.assert_called_once_with(0, b"connection ended")
-                finally:
-                    service._loop = None
-                    service._thread = None
-
-        asyncio.run(scenario())
 
     def test_storage_chmod_failure_stays_silent_d28(self) -> None:
         with TemporaryDirectory() as directory:
@@ -663,25 +595,23 @@ class D32SampledCaptureDecisionTests(unittest.TestCase):
     def test_iroh_silences_carry_sampled_capture_reasoning(self) -> None:
         source = (Path(__file__).parents[1] / "src" / "pomodorough"
                   / "iroh_network.py").read_text(encoding="utf-8")
-        # Four hot peer-driven boundaries (accept_next, handshake,
-        # serve_requests, per-peer sync) stay silent by intent. Each must
+        # Three hot peer-driven boundaries (accept_next, handshake,
+        # per-peer sync) stay silent by intent. Each must
         # carry an explicit D30 sampled-capture decision so a future edit
         # cannot silently drop the reasoning.
         self.assertGreaterEqual(
-            source.count("D30 sampled-capture decision"), 4,
+            source.count("D30 sampled-capture decision"), 3,
             "each iroh silence needs a D30 sampled-capture decision comment",
         )
         self.assertIn("no sampled", source.lower())
 
     def test_d30_silences_report_through_existing_boundaries(self) -> None:
         # Behavior proof lives in the targeted silence tests above; this
-        # pins the contract: the four D30 sites must not capture.
+        # pins the contract: the three D30 sites must not capture.
         self.assertTrue(hasattr(IrohAcceptNextTransientSilenceTests,
                                 "test_accept_next_failure_stays_silent_and_continues"))
         self.assertTrue(hasattr(IrohHandshakeSilenceTests,
                                 "test_handshake_failure_with_clean_refusal_stays_silent"))
-        self.assertTrue(hasattr(IrohServeRequestsSilenceTests,
-                                "test_peer_disconnect_stays_silent_and_closes"))
         self.assertTrue(hasattr(ExpectedSilenceTests, "test_sync_per_peer_failure_stays_silent"))
 
 

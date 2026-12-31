@@ -69,9 +69,6 @@ ALLOWED_EXCEPTION_TEXT = {
     ("ui_controller", "_read_resolution_corruption"): (
         2, "resolution_corruption is internal state; the window never renders it",
     ),
-    ("iroh_network", "_handle_request"): (
-        1, "protocol reply to the peer device, not shown in this window",
-    ),
     ("iroh_network", "availability"): (
         1, "text of the IrohProtocolError; ui_views.py still renders it (reported)",
     ),
