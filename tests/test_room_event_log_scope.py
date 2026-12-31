@@ -16,11 +16,14 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from test_ui import MemorySecretStore
+from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import QApplication, QSystemTrayIcon
+from test_ui import FakeCloud, MemorySecretStore
 
 from pomodorough.core import task_from_title
 from pomodorough.shared_core import SharedCore
 from pomodorough.storage import Store
+from pomodorough.ui import MainWindow
 
 NOW_MS = 1_786_000_000_000
 SECRET = bytes(range(32))
@@ -121,3 +124,41 @@ def test_sign_out_in_a_room_removes_the_account_log(store: Store) -> None:
     _activate_account_event_log(store, "second")
     assert store.v2_sync_payload()["push"] == []
     assert _task_titles(store) == set()
+
+
+@pytest.fixture
+def window(store: Store) -> Iterator[MainWindow]:
+    app = QApplication.instance() or QApplication([])
+    with patch.object(QSystemTrayIcon, "isSystemTrayAvailable", return_value=False):
+        opened = MainWindow(store, FakeCloud(), QIcon(), locale="en")
+    opened.tick_timer.stop()
+    opened.sync_timer.stop()
+    try:
+        yield opened
+    finally:
+        opened.quitting = True
+        opened.shutdown()
+        opened.close()
+        opened.deleteLater()
+        app.processEvents()
+
+
+def _switch(window: MainWindow, mode: str) -> None:
+    window.store.set_replication_mode(mode)
+    window.replication_mode = mode
+    window._load_state()
+    window._render()
+
+
+def test_room_completion_survives_a_switch_to_the_account(window: MainWindow) -> None:
+    room_task, account_task = ROOM_TASK["id"], ACCOUNT_TASK["id"]
+    window._toggle_task_completion(account_task)
+    window.store.create_iroh_room(SECRET, now_ms=NOW_MS + 2)
+    _switch(window, "iroh")
+    window._toggle_task_completion(room_task)
+
+    _switch(window, "centralized")
+    assert window.completions.done == {account_task}
+
+    _switch(window, "iroh")
+    assert window.completions.done == {room_task}
