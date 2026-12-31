@@ -14,8 +14,8 @@ from typing import Any, Final, Protocol, Self
 
 from wasmtime import Config, Engine, Func, Instance, Memory, Module, Store, WasmtimeError
 
-CORE_COMMIT: Final = "879ff87900035b6e02558aef86498d567af1f3ba"
-CORE_SHA256: Final = "51a1e2efa7857ffea0973d809378cceead674efe5f02b710cd3c0c69e2321d90"
+CORE_COMMIT: Final = "12c236abf8fc8bbbb4d7e9098da38b2b25b04d23"
+CORE_SHA256: Final = "05f354cbab18787b472182a4842002590a599df1ff7c354f09e867da4433d67a"
 WASM_RESOURCE: Final = "pomodorough_core.wasm"
 
 _MAX_OPERATION_BYTES: Final = 256
