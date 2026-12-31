@@ -23,6 +23,7 @@ from .day_plan import local_today_iso
 from .localization import Strings
 from .shared_core import StartParseResult
 from .storage import Store
+from .storage_completion import presented_timer
 from .storage_model import _default_shared_core
 from .sync_route import sync_route_active
 from .typed_start import (
@@ -62,6 +63,7 @@ class LocalTimer:
         self.strings = strings or Strings()
         self.settings: dict[str, Any] = {}
         self.timer: dict[str, Any] | None = None
+        self.board_timer_id: str | None = None
         self.history: list[dict[str, Any]] = []
         self.tasks: list[dict[str, Any]] = []
         self.known_tasks: dict[str, dict[str, Any]] = {}
@@ -79,6 +81,7 @@ class LocalTimer:
                 self.timer,
                 physical_ms=physical_now_ms,
             )
+        self.shown_at_ms = now_ms
         state = self.store.load(projection=True)
         projection = self.store.timer_action_projection(state, now_ms)
         self.settings = self.store.projected_settings(state, projection)
@@ -102,6 +105,11 @@ class LocalTimer:
         for task in self.tasks:
             self.known_tasks[task["id"]] = task
         self.timer = projection.canonical_timer
+        # A skip clears the ended timer even after history hides it here.
+        pending = state.get("projectionPending", state["pending"])
+        self.board_timer_id = (
+            presented_timer(projection, snapshot, pending) or {}
+        ).get("id")
         self.history = self.store.projected_history(projection, state)
 
     @property
@@ -588,8 +596,19 @@ class LocalTimer:
         destination = self.store.skip_destination(
             self.selected_phase, self.history, effective
         )
-        if destination in PHASES:
-            self.select_phase(destination)
+        if destination not in PHASES:
+            return
+        if self.current_timer().get("status") in ACTIVE_STATUSES:
+            raise InvalidAction(self.strings.text("error.phase_active"))
+        self._store_action(
+            lambda: self.store.skip_phase(
+                self.selected_phase,
+                self.board_timer_id,
+                now_ms,
+                shown_at_ms=self.shown_at_ms,
+            )
+        )
+        self.reload(now_ms=now_ms)
 
     def _prepare_typed_task(
         self,

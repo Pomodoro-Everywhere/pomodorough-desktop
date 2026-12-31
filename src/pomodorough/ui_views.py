@@ -996,9 +996,8 @@ class MainWindowViewMixin(
 
     def _skip_phase(self) -> None:
         self._skip_destination_memo = None
-        destination = self._skip_destination(self._render_timer_state())
-        if destination is not None:
-            self._select_phase(destination)
+        if self._skip_destination(self._render_timer_state()) is not None:
+            self._skip_to_next_phase()
 
     def _preview_completed_phase(
         self, source_timer: dict[str, Any], now_ms: int

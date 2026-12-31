@@ -68,6 +68,36 @@ class GeneratedBreakPlanner:
             # D68: only operation rejection is validation; load/ABI stay infra.
             raise ValueError(str(error)) from error
 
+    def phase_after_peer_clear(
+        self,
+        before: Any,
+        projection: dict[str, Any],
+        settings: dict[str, Any],
+        *,
+        explicit: bool,
+    ) -> str:
+        """Ask Core which phase stays selected once a peer cleared the timer."""
+        core = self._shared_core() or _default_shared_core()
+        try:
+            state = core.dispatch("timer.completionState.v1", {
+                "kind": "peerClear",
+                "selection": {
+                    "phase": settings["selectedPhase"],
+                    "generation": "0",
+                    "explicit": explicit,
+                },
+                "beforeTimer": before if isinstance(before, dict) else None,
+                "afterTimer": projection.get("canonicalTimer"),
+                "history": projection["history"],
+            })
+        except SharedCoreOperationError as error:
+            # D68: only operation rejection is validation; load/ABI stay infra.
+            raise ValueError(str(error)) from error
+        phase = state["selection"]["phase"]
+        if phase not in PHASES:
+            raise ValueError("Shared core returned an invalid selected phase.")
+        return phase
+
     @staticmethod
     def _day_bounds(timer: Any) -> tuple[str, str]:
         if not isinstance(timer, dict) or not isinstance(timer.get("anchorAt"), str):
@@ -105,7 +135,9 @@ class GeneratedBreakPlanner:
             return None
         source, day_start, day_end = located
         current = settings.get("selectedPhase", "focus")
-        derived = self._finish_selected_phase(
+        # With no timer left, the peer already skipped the session it finished, so
+        # the break is over too.
+        derived = "focus" if timer is None else self._finish_selected_phase(
             projection, source, device_id, day_start, day_end
         )
         if derived not in PHASES or derived == current:

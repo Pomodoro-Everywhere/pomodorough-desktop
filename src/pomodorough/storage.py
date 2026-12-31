@@ -54,7 +54,11 @@ from .storage_canonical import (
 )
 from .storage_iroh_records import IrohRecordPersistence
 from .storage_generation import GenerationReservation
-from .storage_completion import TimerCompletionPolicy
+from .storage_completion import (
+    TimerCompletionPolicy,
+    needs_finish,
+    presented_timer,
+)
 
 from .storage_model import (
     ACKNOWLEDGEMENT_OUTCOMES as ACKNOWLEDGEMENT_OUTCOMES,
@@ -2189,12 +2193,75 @@ class Store:
             raise ValueError("Unsupported timer phase.")
         with self._immediate_transaction():
             self._ensure_no_pending_resolution()
-            settings = self._normalize_settings(self.get_meta("settings", {}))
-            settings["selectedPhase"] = phase
-            self._set_meta("settings", settings)
-            version = int(self.get_meta("selectedPhaseVersion", 0)) + 1
-            self._set_meta("selectedPhaseVersion", version)
+            self._select_phase_locked(phase)
             self._after_local_mutation_locked()
+
+    def _select_phase_locked(self, phase: str) -> None:
+        settings = self._normalize_settings(self.get_meta("settings", {}))
+        settings["selectedPhase"] = phase
+        self._set_meta("settings", settings)
+        version = int(self.get_meta("selectedPhaseVersion", 0)) + 1
+        self._set_meta("selectedPhaseVersion", version)
+
+    def skip_phase(
+        self,
+        shown_phase: str,
+        shown_timer_id: str | None,
+        now_ms: int | None = None,
+        *,
+        shown_at_ms: int = 0,
+    ) -> bool:
+        """Move on from ``shown_phase``, and clear the ended timer on the board.
+
+        The caller names the phase its Skip label was drawn for. A finish saved
+        since then has already moved the stored phase, and a skip from there
+        would go the opposite way. ``shown_at_ms`` is the time of that view. The
+        system clock can move back behind it, and the timer would run again.
+
+        A timer that ran out may still lack its finish. The skip saves it in the
+        same transaction, so it can only finish the timer the caller showed.
+
+        Returns whether a clear was queued. Nothing changes when the board no
+        longer holds ``shown_timer_id``: a peer already moved on, and a second
+        skip would undo the first.
+        """
+        use_server_clock = now_ms is None
+        now_ms = max(shown_at_ms, int(time.time() * 1000) if use_server_clock else now_ms)
+        with self._immediate_transaction():
+            self._ensure_no_pending_resolution()
+            state, projection, timer = self._board_locked(now_ms)
+            if timer is not None and timer.get("status") in ACTIVE_STATUSES:
+                raise ValueError("Timer changed before skip could be saved.")
+            if (timer or {}).get("id") != shown_timer_id:
+                return False
+            durations = self.projected_settings(state, projection)["durationsMs"]
+            if needs_finish(timer):
+                self._queue_command_transaction(
+                    "finish", timer, shown_phase, durations, None, now_ms,
+                    use_server_clock=use_server_clock,
+                )
+                state, projection, timer = self._board_locked(now_ms)
+            decision = self._completion_policy.skip(
+                shown_phase, projection.history, utc_timestamp(now_ms), timer
+            )
+            self._select_phase_locked(decision.phase)
+            if decision.clear_timer_id is None:
+                self._after_local_mutation_locked()
+                return False
+            self._queue_command_transaction(
+                "clear", timer, shown_phase, durations, None, now_ms,
+                use_server_clock=use_server_clock,
+            )
+            return True
+
+    def _board_locked(
+        self, now_ms: int
+    ) -> tuple[dict[str, Any], ProjectionApplyV2, dict[str, Any] | None]:
+        state = self.load(projection=True)
+        projection = self.timer_action_projection(state, now_ms)
+        timer = presented_timer(
+            projection, state["snapshot"], state["projectionPending"])
+        return state, projection, timer
 
     def set_auto_start_breaks(
         self, enabled: bool, now_ms: int | None = None
@@ -2886,6 +2953,11 @@ class Store:
         if command["type"] == "finish":
             self._apply_finish_command(command, timer)
 
+    def _expiry_advanced_phase(self, timer_id: str) -> bool:
+        """Whether this timer already advanced the phase when it expired."""
+        advance = self.get_meta("automaticPhaseAdvance", None)
+        return isinstance(advance, dict) and advance.get("timer_id") == timer_id
+
     def _apply_finish_command(
         self, command: dict[str, Any], timer: dict[str, Any] | None
     ) -> None:
@@ -2904,17 +2976,17 @@ class Store:
         if phase_changed:
             settings["selectedPhase"] = advanced_phase
             self._set_meta("settings", settings)
-        self._set_meta(
-            "automaticPhaseAdvance",
-            {
-                "timer_id": command["timerId"],
-                "source_phase": command["phase"],
-                "advanced_phase": advanced_phase,
-                "selected_phase_version": int(self.get_meta("selectedPhaseVersion", 0)),
-            }
-            if phase_changed
-            else None,
-        )
+            self._set_meta(
+                "automaticPhaseAdvance",
+                {
+                    "timer_id": command["timerId"],
+                    "source_phase": command["phase"],
+                    "advanced_phase": advanced_phase,
+                    "selected_phase_version": int(self.get_meta("selectedPhaseVersion", 0)),
+                },
+            )
+        elif not self._expiry_advanced_phase(command["timerId"]):
+            self._set_meta("automaticPhaseAdvance", None)
         if phase_changed:
             self.connection.execute(
                 "INSERT INTO pending_phase_advances("

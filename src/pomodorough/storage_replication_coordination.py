@@ -360,8 +360,7 @@ class ReplicationTransactionCoordinator:
                 self._dependencies.device_id(),
             )
             if plan.selected_phase is not None:
-                settings["selectedPhase"] = plan.selected_phase
-                self._dependencies.write_meta("settings", settings)
+                self._advance_expired_phase(before, settings, plan.selected_phase)
             workspace = self._dependencies.projection.workspace_with_projection(
                 self._dependencies.workspace.capture(),
                 projection,
@@ -375,6 +374,25 @@ class ReplicationTransactionCoordinator:
                 self._queue_generated_break(plan.generated_break_phase, now_ms)
                 self.capture_local_records_locked(room_id)
             return plan.expired
+
+    def _advance_expired_phase(
+        self, timer: dict[str, Any], settings: dict[str, Any], phase: str
+    ) -> None:
+        source_phase = settings["selectedPhase"]
+        settings["selectedPhase"] = phase
+        self._dependencies.write_meta("settings", settings)
+        if phase == source_phase:
+            return
+        version = int(self._dependencies.read_meta("selectedPhaseVersion", 0))
+        self._dependencies.write_meta(
+            "automaticPhaseAdvance",
+            {
+                "timer_id": timer["id"],
+                "source_phase": source_phase,
+                "advanced_phase": phase,
+                "selected_phase_version": version,
+            },
+        )
 
     def _queue_generated_break(self, phase: str, now_ms: int) -> None:
         settings = self._dependencies.normalize_settings(
@@ -444,6 +462,7 @@ class ReplicationTransactionCoordinator:
         if room is None:
             raise ValueError("Iroh room workspace is missing.")
         previous = self._dependencies.workspace.deserialize(room["workspace"])
+        before = previous["metadata"].get("snapshot", {}).get("canonicalTimer")
         previous_history = list(
             previous["metadata"].get("snapshot", {}).get("history", ())
         )
@@ -451,11 +470,34 @@ class ReplicationTransactionCoordinator:
             previous,
             projection,
         )
+        self._return_to_focus_after_peer_clear(workspace, before, projection)
         self._advance_selected_phase_for_remote_finish(
             workspace, projection, previous_history
         )
         self._dependencies.workspace.save_room(room_id, workspace)
         return workspace
+
+    def _return_to_focus_after_peer_clear(
+        self, workspace: dict[str, Any], before: Any, projection: dict[str, Any]
+    ) -> None:
+        metadata = workspace["metadata"]
+        settings = metadata["settings"]
+        settings["selectedPhase"] = self._dependencies.break_planner.phase_after_peer_clear(
+            before,
+            projection,
+            settings,
+            explicit=not self._selection_is_automatic(metadata),
+        )
+
+    @staticmethod
+    def _selection_is_automatic(metadata: dict[str, Any]) -> bool:
+        """Whether the last phase change was an advance, not the user's choice."""
+        advance = metadata.get("automaticPhaseAdvance")
+        version = int(metadata.get("selectedPhaseVersion", 0))
+        return (
+            isinstance(advance, dict)
+            and advance.get("selected_phase_version") == version
+        )
 
     def _advance_selected_phase_for_remote_finish(
         self,
@@ -468,10 +510,7 @@ class ReplicationTransactionCoordinator:
         metadata = workspace["metadata"]
         version = int(metadata.get("selectedPhaseVersion", 0))
         prior_auto = metadata.get("automaticPhaseAdvance")
-        auto_advanced = (
-            isinstance(prior_auto, dict)
-            and prior_auto.get("selected_phase_version") == version
-        )
+        auto_advanced = self._selection_is_automatic(metadata)
         decision = self._dependencies.break_planner.plan_remote_finish(
             projection,
             previous_history,

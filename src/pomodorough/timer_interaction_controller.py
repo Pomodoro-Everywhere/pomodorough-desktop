@@ -5,6 +5,7 @@ import math
 import sqlite3
 import time
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Callable
 
 from PySide6.QtCore import QTimer
@@ -533,6 +534,32 @@ class TimerInteractionController:
             return done(Render(), EmitFailure(error))
         context.settings["selectedPhase"] = phase
         return done(Render())
+
+    def skip_phase(self) -> ControllerOutcome[None]:
+        context = self._context()
+        return self._skip_shown(
+            self._selected_phase_value(context), (context.timer or {}).get("id")
+        )
+
+    def _skip_shown(
+        self, shown_phase: str, shown_timer_id: str | None
+    ) -> ControllerOutcome[None]:
+        if self._ports.mutation_blocked():
+            return done(Render())
+        try:
+            context = self._context()
+            context.store.skip_phase(
+                shown_phase, shown_timer_id, shown_at_ms=context.projection_now_ms
+            )
+        except (OSError, sqlite3.Error, SharedCoreError) as error:
+            # D42: same OSError/sqlite3 vs ValueError split as D41.
+            capture_exception(error)
+            # A retry skips what the user saw, not what the board holds by then.
+            retry = partial(self._skip_shown, shown_phase, shown_timer_id)
+            return done(Render(), EmitFailure(error, retry))
+        except ValueError as error:
+            return done(Render(), EmitFailure(error))
+        return done(LoadState(), Render(), Synchronize())
 
     def task_selection_changed(self, index: Any) -> ControllerOutcome[None]:
         if self._ports.mutation_blocked():
