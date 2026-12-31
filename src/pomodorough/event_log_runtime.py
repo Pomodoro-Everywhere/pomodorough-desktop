@@ -617,6 +617,10 @@ class EventLogRuntime:
         )["snapshot"]
         self._clear_legacy_queues_locked()
         self._open_empty_room_log_locked(room_id).install_seed(snapshot)
+        # The conflict was between old records, which the log replaces.
+        self._store.connection.execute(
+            "UPDATE iroh_rooms SET conflict = NULL WHERE room_id = ?", (room_id,)
+        )
         self._install_room_state_locked()
 
     def join_room_log_locked(

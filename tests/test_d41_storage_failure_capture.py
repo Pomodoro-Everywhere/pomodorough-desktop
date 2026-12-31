@@ -66,6 +66,13 @@ class _Store:
             raise self.failure
         return "room-created"
 
+    def is_event_log_active(self) -> bool:
+        return False
+
+    def start_iroh_room_log(self, completions: list) -> None:
+        if self.failure is not None:
+            raise self.failure
+
     def prepare_iroh_join(self, *args: object) -> None:
         if self.failure is not None:
             raise self.failure

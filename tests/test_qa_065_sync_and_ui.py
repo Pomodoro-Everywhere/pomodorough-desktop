@@ -298,20 +298,23 @@ class S3PeerGossipAndConcurrencyTests(unittest.IsolatedAsyncioTestCase):
             if addr.ep == "ep-slow":
                 await fast_done.wait()
                 raise TimeoutError("offline peer")
-            return SimpleNamespace(remote_id=lambda: "ep-fast")
+            return SimpleNamespace(remote_id=lambda: "ep-fast", open_bi=AsyncMock(), close=Mock())
 
-        async def exchange(_conn: Any) -> None:
+        async def exchange(*_args: Any, **_kwargs: Any) -> None:
             fast_done.set()
 
         self.service._endpoint = SimpleNamespace(
             connect=connect,
             id=lambda: SimpleNamespace(fmt_short=lambda: "self"),
         )
-        self.service._exchange = exchange
+        self.service.set_v3_session(SimpleNamespace(membership={}))
         fake_iroh = SimpleNamespace(
             EndpointTicket=SimpleNamespace(from_string=make_ticket)
         )
-        with patch.dict(sys.modules, {"iroh": fake_iroh}):
+        with (
+            patch.dict(sys.modules, {"iroh": fake_iroh}),
+            patch("pomodorough.iroh_network.exchange_v3_initiator", exchange),
+        ):
             ok = await asyncio.wait_for(self.service._sync_known_peers(), timeout=2.0)
         self.assertTrue(ok)
         self.assertTrue(fast_done.is_set())
@@ -554,6 +557,9 @@ class S5S6U3U6U9UiTests(unittest.TestCase):
             )
             try:
                 store.create_iroh_room(secret, "Studio")
+                copy = {
+                    "type": "event_log_delta", "roomId": room_id, "keyEpoch": 1, "events": [],
+                }
                 service = IrohService(
                     Path(tmp) / "state.sqlite3",
                     "device-12345678",
@@ -562,7 +568,7 @@ class S5S6U3U6U9UiTests(unittest.TestCase):
                 service._store = store
                 service._room_id = room_id
                 service._room_secret = secret
-                service._endpoint_ticket = "ticket-1"
+                service._endpoint_ticket = "endpoint-ticket-1"
                 service._endpoint = SimpleNamespace(
                     addr=lambda: "addr-1", is_closed=lambda: False
                 )
@@ -570,7 +576,7 @@ class S5S6U3U6U9UiTests(unittest.TestCase):
                 service.invite_ready.connect(invites.append)
                 fake_iroh = SimpleNamespace(
                     EndpointTicket=SimpleNamespace(
-                        from_addr=lambda _addr: "ticket-live",
+                        from_addr=lambda _addr: "endpoint-ticket-live",
                         from_string=lambda _s: SimpleNamespace(
                             endpoint_addr=lambda: SimpleNamespace(id=lambda: "ep-live")
                         ),
@@ -579,10 +585,11 @@ class S5S6U3U6U9UiTests(unittest.TestCase):
                 with patch.dict(sys.modules, {"iroh": fake_iroh}):
                     asyncio.run(service._start_room(room_id, emit_invite=False))
                     service._complete_join(
-                        room_id, 0, None, (store.replication_mode, store.active_iroh_room_id)
+                        room_id, 0, None,
+                        (store.replication_mode, store.active_iroh_room_id), copy,
                     )
                 self.assertEqual(len(invites), 2)
-                self.assertTrue(all(inv.startswith("pomodorough1.") for inv in invites))
+                self.assertTrue(all(inv.startswith("pomodorough3.") for inv in invites))
             finally:
                 store.close()
 

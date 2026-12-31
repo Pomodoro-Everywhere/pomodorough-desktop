@@ -159,7 +159,7 @@ _DIAGNOSTIC_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*|[0-9]*")
 # base32 IDs, tokens). Invite prefixes and dotted quads are private as well.
 _OPAQUE_KEY_DIGIT_LIMIT = 6
 _OPAQUE_KEY_RUN_RE = re.compile(r"[A-Za-z0-9]{16,}")
-_PRIVATE_KEY_TEXT_RE = re.compile(r"(?i)pomodorough1|\d+\.\d+\.\d+\.\d+")
+_PRIVATE_KEY_TEXT_RE = re.compile(r"(?i)pomodorough(?:[13]|\d+\.)|\d+\.\d+\.\d+\.\d+")
 _FILTERED_KEY = "[Filtered key {}]"
 # R54-L03: Sentry's serializer trims these databags (`_is_databag`, and frame
 # vars serialized early with `is_vars=True`) at `MAX_DATABAG_DEPTH` levels and
@@ -242,7 +242,7 @@ _IPV6_RE = re.compile(
     r"(?i)(?<![0-9a-z:.])(?:[0-9a-f]{0,4}:){2,7}"
     r"(?:[0-9a-f]{0,4}|(?:\d{1,3}\.){3}\d{1,3})(?![0-9a-z:.])"
 )
-_INVITE_RE = re.compile(r"pomodorough1\.[A-Za-z0-9_-]+")
+_INVITE_RE = re.compile(r"pomodorough\d+\.[A-Za-z0-9_-]+")
 # D27: also match fragment `#code=` (implicit-flow callbacks put secrets
 # after `#`, never sent to servers but visible in Sentry breadcrumbs).
 # D65: `;` joins params like `&` in legacy URLs/matrix params

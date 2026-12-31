@@ -5,10 +5,14 @@ import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
 from pomodorough.iroh_network import IrohService
-from pomodorough.iroh_protocol import ALPN, ImmutableConflict, IrohProtocolError
+from pomodorough.iroh_protocol import ImmutableConflict, IrohProtocolError
+from pomodorough.iroh_v3_sync import ALPN_V3
+
+ROOM_COPY = {"roomId": "room-identifier", "keyEpoch": 1, "events": []}
 
 
 class Address:
@@ -114,7 +118,7 @@ class AsyncServiceTests(unittest.IsolatedAsyncioTestCase):
         await self.service._accept_incoming(incoming, self.service._generation)
         connection.close.assert_called_with(1, b"wrong protocol")
 
-        connection.alpn = lambda: ALPN
+        connection.alpn = lambda: ALPN_V3
         connection.close.reset_mock()
         self.service._authenticated_connections = self.service.MAX_AUTHENTICATED_CONNECTIONS
         await self.service._accept_incoming(incoming, self.service._generation)
@@ -244,13 +248,21 @@ class AsyncServiceTests(unittest.IsolatedAsyncioTestCase):
         self.service._activate_room_endpoint.assert_called_once()
         self.service._emit_invite.assert_awaited_once()
 
+    @staticmethod
+    def _received_copy() -> Any:
+        return patch(
+            "pomodorough.iroh_network.receive_room_copy", AsyncMock(return_value=ROOM_COPY)
+        )
+
     async def test_join_rejects_ticket_and_connection_identity_then_publishes_success(self) -> None:
         invite = SimpleNamespace(
             room_id="room-identifier", endpoint_ticket="ticket", endpoint_id="expected"
         )
         self.service._start_room = AsyncMock()
         self.service._emit_details = Mock()
-        connection = SimpleNamespace(remote_id=Mock(return_value="remote"), close=Mock())
+        connection = SimpleNamespace(
+            remote_id=Mock(return_value="remote"), close=Mock(), open_bi=AsyncMock()
+        )
         endpoint = SimpleNamespace(connect=AsyncMock(return_value=connection))
         self.service._endpoint = endpoint
         self.service._stop_endpoint = AsyncMock()
@@ -274,11 +286,11 @@ class AsyncServiceTests(unittest.IsolatedAsyncioTestCase):
         connection.close.assert_called_with(1, b"ticket identity mismatch")
 
         connection.remote_id = Mock(return_value="expected")
-        self.service._exchange = AsyncMock()
-        self.store.activate_joined_iroh_room.reset_mock()
-        with patch.dict(sys.modules, {"iroh": fake_iroh}):
+        self.store.join_iroh_room_log.assert_not_called()
+        with patch.dict(sys.modules, {"iroh": fake_iroh}), self._received_copy() as receive:
             await self.service._join_room(invite)
-        self.store.activate_joined_iroh_room.assert_called_once_with("room-identifier")
+        self.assertEqual(receive.await_args.args[1:3], (invite, "expected"))
+        self.store.join_iroh_room_log.assert_called_once_with("room-identifier", ROOM_COPY, ())
 
     async def test_resume_rejects_missing_routes_and_tries_peers_until_success(self) -> None:
         self.service._start_room = AsyncMock()
@@ -299,14 +311,17 @@ class AsyncServiceTests(unittest.IsolatedAsyncioTestCase):
         self.service._stop_endpoint.assert_awaited_once()
 
         ticket = Mock()
-        connection = SimpleNamespace(remote_id=Mock(return_value="expected"))
+        connection = SimpleNamespace(
+            remote_id=Mock(return_value="expected"), close=Mock(), open_bi=AsyncMock()
+        )
         ticket.endpoint_addr.return_value = Mock()
         fake_iroh.EndpointTicket.from_string = Mock(return_value=ticket)
         self.service._endpoint = SimpleNamespace(connect=AsyncMock(return_value=connection))
-        self.service._exchange = AsyncMock()
-        with patch.dict(sys.modules, {"iroh": fake_iroh}):
+        with patch.dict(sys.modules, {"iroh": fake_iroh}), self._received_copy() as receive:
             await self.service._resume_join("room-identifier")
-        self.store.activate_joined_iroh_room.assert_called_with("room-identifier")
+        saved = receive.await_args.args[1]
+        self.assertEqual((saved.room_id, saved.endpoint_ticket), ("room-identifier", "ticket"))
+        self.store.join_iroh_room_log.assert_called_once_with("room-identifier", ROOM_COPY, ())
 
     async def test_serve_requests_exits_on_idle_and_closes_on_handler_failure(self) -> None:
         connection = SimpleNamespace(

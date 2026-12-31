@@ -19,6 +19,7 @@ from .iroh_protocol import (
     _ticket_endpoint_id,
     room_id_for_secret,
 )
+from .iroh_v3_routes import PeerRoutes
 
 ALPN_V3 = b"me.egigoka.pomodorough/sync/3"
 PROTOCOL_VERSION_V3 = 3
@@ -131,7 +132,9 @@ class IrohV3RoomSession:
         key_epoch: int = 1,
         active_peer_ids: list[str] | None = None,
         revoked_peer_ids: list[str] | None = None,
+        peer_routes: PeerRoutes | None = None,
     ) -> None:
+        self._peer_routes = peer_routes
         self._log = log_store
         self._core = core_call
         self.room_secret = room_secret
@@ -159,6 +162,8 @@ class IrohV3RoomSession:
 
     def build_hello_frame(self) -> bytes:
         hello = self._log.build_iroh_hello(self.room_id, key_epoch=self.key_epoch)
+        if self._peer_routes is not None:
+            hello = {**self._peer_routes.local(), **hello}
         return encode_epoch_frame(self.room_secret, self.key_epoch, hello)
 
     def handle_hello_frame(self, peer_id: str, frame: bytes) -> bytes:
@@ -168,6 +173,8 @@ class IrohV3RoomSession:
         peer_epoch = _strict_epoch(hello.get("keyEpoch"))
         if not self.authorize_peer(peer_id, peer_epoch):
             raise IrohProtocolError("Peer is revoked or on a stale key epoch.")
+        if self._peer_routes is not None:
+            self._peer_routes.save(peer_id, hello)
         delta = self._log.build_iroh_delta(self.room_id, hello, key_epoch=self.key_epoch)
         return encode_epoch_frame(self.room_secret, self.key_epoch, delta)
 

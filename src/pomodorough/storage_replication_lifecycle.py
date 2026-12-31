@@ -430,7 +430,8 @@ class RoomWorkspaceLifecycle:
             "(SELECT 1 FROM iroh_records AS records WHERE records.room_id = "
             "iroh_rooms.room_id AND records.domain = 'genesis' AND "
             "records.operation_id = 'genesis') OR room_id = "
-            "json_extract(workspace, '$.metadata.eventLogCutover.roomId') "
+            "CASE WHEN json_valid(workspace) THEN "
+            "json_extract(workspace, '$.metadata.eventLogCutover.roomId') END "
             "ORDER BY created_at_ms DESC LIMIT 1"
         ).fetchone()
         if room is None:

@@ -7,13 +7,12 @@ from typing import Any
 
 from .event_log_sync import CoreCall, EventLogSyncStore
 from .iroh_protocol import (
+    INVITE_PREFIX,
     IrohProtocolError,
-    RoomInvite,
     UnsupportedInviteVersionError,
-    parse_invite,
 )
+from .iroh_v3_routes import PeerRoutes
 from .iroh_v3_sync import (
-    INVITE_V3_PREFIX,
     IrohV3RoomSession,
     RoomInviteV3,
     parse_invite_v3,
@@ -23,9 +22,12 @@ from .iroh_v3_transport import exchange_v3_initiator
 ROOM_KEY_EPOCH = 1
 
 
-def parse_room_invite(text: str) -> RoomInvite | RoomInviteV3:
-    if not isinstance(text, str) or not text.startswith(INVITE_V3_PREFIX):
-        return parse_invite(text)
+def parse_room_invite(text: str) -> RoomInviteV3:
+    if isinstance(text, str) and text.startswith(INVITE_PREFIX):
+        raise UnsupportedInviteVersionError(
+            "This invite came from an older version of Pomodorough. "
+            "Update the other device and create a new invite."
+        )
     invite = parse_invite_v3(text)
     # Rooms do not save a key epoch yet, so a later epoch could join but never sync.
     if invite.key_epoch != ROOM_KEY_EPOCH:
@@ -55,6 +57,7 @@ async def receive_room_copy(
     *,
     now_ms: int | None = None,
     lock: Any = None,
+    peer_routes: PeerRoutes | None = None,
 ) -> dict[str, Any]:
     """The peer sees a device with an empty log and answers with all it has."""
     connection = sqlite3.connect(":memory:", isolation_level=None)
@@ -62,7 +65,7 @@ async def receive_room_copy(
         copy = _ReceivedCopy(connection, device_id, core_call)
         session = IrohV3RoomSession(
             copy, core_call, invite.room_secret, room_id=invite.room_id,
-            key_epoch=invite.key_epoch, active_peer_ids=[peer_id],
+            key_epoch=invite.key_epoch, active_peer_ids=[peer_id], peer_routes=peer_routes,
         )
         await exchange_v3_initiator(stream, session, peer_id, now_ms=now_ms, lock=lock)
     finally:

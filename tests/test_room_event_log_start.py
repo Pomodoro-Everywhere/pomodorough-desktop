@@ -181,6 +181,22 @@ def test_second_start_changes_nothing(store: Store, room: str) -> None:
     assert (_shown(store), _open_log(store)) == (shown, log)
 
 
+def test_log_ends_a_conflict_between_old_records(store: Store, room: str) -> None:
+    with store._immediate_transaction():
+        store.connection.execute(
+            "UPDATE iroh_rooms SET conflict = ? WHERE room_id = ?", ('{"id":"x"}', room)
+        )
+    shown = _shown(store)
+
+    store.start_iroh_room_log()
+
+    assert _shown(store) == shown
+    assert store.iroh_room(room)["conflict"] is None
+    store.set_replication_mode("offline")
+    store.set_replication_mode("iroh")
+    assert store.active_iroh_room_id == room
+
+
 def test_start_needs_an_open_room(store: Store) -> None:
     account_log = _account_log(store)
 
