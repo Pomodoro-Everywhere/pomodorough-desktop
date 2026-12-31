@@ -340,7 +340,12 @@ class ApplicationController:
                 bootstrap_ready=lambda response: self._bootstrap_ready(response),
                 signed_in=lambda user: self._signed_in(user),
                 clear_sync_request=lambda: self.synchronization.clear_request(),
-                local_preview=lambda: dict(self.settings, tasks=self.tasks, history=self.history),
+                local_preview=lambda: dict(
+                    self.settings,
+                    tasks=self.tasks,
+                    history=self.history,
+                    canonicalTimer=self._current_timer(),
+                ),
                 use_account_board=lambda: self._clear_board_completions(),
                 completion_count=lambda: (
                     (len(self.completions.pending) if hasattr(self, "completions") else 0)

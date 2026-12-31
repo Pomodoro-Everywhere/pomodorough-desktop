@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from pomodorough.core import task_from_title
+from pomodorough.core import elapsed_ms, parse_timestamp_ms, task_from_title
 from pomodorough.storage import Store
 from pomodorough.terminal import InvalidAction, LocalTimer
 from pomodorough.tui import build_lines, handle_key
@@ -14,12 +15,13 @@ from pomodorough.tui import build_lines, handle_key
 class LocalTimerTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory()
+        # Runs after the other cleanups. Windows cannot delete an open database.
+        self.addCleanup(self.temporary.cleanup)
         self.store = Store(Path(self.temporary.name) / "state.sqlite3")
         self.timer = LocalTimer(self.store)
 
     def tearDown(self) -> None:
         self.store.close()
-        self.temporary.cleanup()
 
     def test_terminal_lifecycle_uses_shared_command_queue(self) -> None:
         self.timer.issue("start", phase="short-break", minutes=1, now_ms=1_000)
@@ -181,6 +183,164 @@ class LocalTimerTests(unittest.TestCase):
         ):
             state = self.timer.state(auto_finish=True)
         self.assertEqual(state["status"], "completed")
+
+    def _automatic_finish_after_start_ms(
+        self, noticed_ms: int, reopen: bool, *, offset: int = 90_000, edited: bool = False
+    ) -> int:
+        """Milliseconds between Start and its automatic finish, as sent."""
+        physical_ms = 1_800_000_000_000
+        store = Store(Path(self.temporary.name) / f"{noticed_ms}-{reopen}-{offset}-{edited}.sqlite3")
+        self.addCleanup(lambda: store.close())
+        store.set_meta(
+            "serverClockSample",
+            {
+                "offsetMs": offset,
+                "uncertaintyMs": 20,
+                "acquiredPhysicalMs": physical_ms,
+                "acquiredMonotonicMs": 10_000,
+                "acquiredTrustedMs": physical_ms + offset,
+            },
+        )
+
+        def at(elapsed_ms: int):
+            return patch.multiple(
+                "pomodorough.storage.time",
+                time=lambda: (physical_ms + elapsed_ms) / 1_000,
+                monotonic_ns=lambda: (10_000 + elapsed_ms) * 1_000_000,
+            )
+
+        timer = LocalTimer(store)
+        with at(0):
+            timer.issue("start", minutes=1)
+        with at(noticed_ms):
+            if edited:
+                store.set_meta("hlc", {"wallMs": physical_ms + offset + noticed_ms, "counter": 0})
+            if reopen:
+                store.close()
+                store = Store(store.path)
+                timer = LocalTimer(store)
+            state = timer.state(auto_finish=True)
+        self.assertEqual(state["status"], "completed")
+        start, finish = store.load()["pending"]
+        self.assertEqual(finish["type"], "finish")
+        return parse_timestamp_ms(finish["occurredAt"]) - parse_timestamp_ms(
+            start["occurredAt"]
+        )
+
+    def test_automatic_finish_uses_the_same_clock_as_start(self) -> None:
+        # A process that did not watch the timer ends it when it notices.
+        for noticed_ms, reopen, expected_ms in (
+            (61_000, False, 60_000),
+            (3_600_000, False, 60_000),
+            (3_600_000, True, 3_600_000),
+        ):
+            with self.subTest(noticed_ms=noticed_ms, reopen=reopen):
+                self.assertEqual(
+                    self._automatic_finish_after_start_ms(noticed_ms, reopen),
+                    expected_ms,
+                )
+
+    def test_late_automatic_finish_after_an_intervening_edit(self) -> None:
+        for offset in (90_000, -90_000):
+            with self.subTest(offset=offset):
+                self.assertEqual(
+                    self._automatic_finish_after_start_ms(
+                        3_600_000, False, offset=offset, edited=True
+                    ),
+                    3_600_000,
+                )
+
+    def test_automatic_finish_after_a_clock_step_with_an_unsent_start(self) -> None:
+        physical_ms = 1_800_000_000_000
+        for step_ms in (-3_600_000, -30_000, 30_000, 120_000, 3_600_000):
+            with self.subTest(step_ms=step_ms):
+                store = Store(Path(self.temporary.name) / f"step{step_ms}.sqlite3")
+                self.addCleanup(store.close)
+                store.set_auto_start_breaks(True)
+                timer = LocalTimer(store)
+
+                def at(elapsed_ms: int, stepped_ms: int = 0):
+                    return patch.multiple(
+                        "pomodorough.storage.time",
+                        time=lambda: (physical_ms + elapsed_ms + stepped_ms) / 1_000,
+                        monotonic_ns=lambda: (10_000 + elapsed_ms) * 1_000_000,
+                    )
+
+                def sample(elapsed_ms: int, stepped_ms: int) -> dict[str, int]:
+                    return {
+                        "offsetMs": 250 - stepped_ms,
+                        "uncertaintyMs": 20,
+                        "acquiredPhysicalMs": physical_ms + elapsed_ms + stepped_ms,
+                        "acquiredMonotonicMs": 10_000 + elapsed_ms,
+                        "acquiredTrustedMs": physical_ms + elapsed_ms + 250,
+                    }
+
+                store.set_meta("serverClockSample", sample(0, 0))
+                with at(0):
+                    timer.issue("start", minutes=1)
+                    timer.state()
+                with at(30_000, step_ms):
+                    store.set_meta("serverClockSample", sample(30_000, step_ms))
+                    timer.state(auto_finish=True)
+                with at(61_000, step_ms):
+                    timer.state(auto_finish=True)
+                start, finish, generated = store.load()["pending"]
+                self.assertEqual((finish["type"], generated["type"]), ("finish", "start"))
+                self.assertEqual(finish["observedElapsedMs"], 60_000)
+                started_ms = parse_timestamp_ms(start["occurredAt"])
+                for command in (finish, generated):
+                    self.assertEqual(
+                        parse_timestamp_ms(command["occurredAt"]) - started_ms, 60_000
+                    )
+                with at(65_000, step_ms), closing(Store(store.path)) as reopened:
+                    now_ms = physical_ms + 65_000 + step_ms
+                    running = reopened.projected_state(now_ms=now_ms).canonical_timer
+                    self.assertEqual(
+                        (running["phase"], running["status"], elapsed_ms(running, now_ms)),
+                        ("short_break", "running", 5_000),
+                    )
+
+    def test_automatic_finish_when_the_first_clock_sample_follows_start(self) -> None:
+        physical_ms = 1_800_000_000_000
+        for offset_ms in (-30_000, 120_000, 3_600_000):
+            with self.subTest(offset_ms=offset_ms):
+                store = Store(Path(self.temporary.name) / f"first{offset_ms}.sqlite3")
+                self.addCleanup(store.close)
+                store.set_auto_start_breaks(True)
+                timer = LocalTimer(store)
+
+                def at(elapsed_ms: int):
+                    return patch.multiple(
+                        "pomodorough.storage.time",
+                        time=lambda: (physical_ms + elapsed_ms) / 1_000,
+                        monotonic_ns=lambda: (10_000 + elapsed_ms) * 1_000_000,
+                    )
+
+                with at(0):
+                    timer.issue("start", minutes=1)
+                    timer.state()
+                with at(30_000):
+                    store.set_meta("serverClockSample", {
+                        "offsetMs": offset_ms,
+                        "uncertaintyMs": 20,
+                        "acquiredPhysicalMs": physical_ms + 30_000,
+                        "acquiredMonotonicMs": 40_000,
+                        "acquiredTrustedMs": physical_ms + 30_000 + offset_ms,
+                    })
+                    timer.state(auto_finish=True)
+                with at(61_000):
+                    timer.state(auto_finish=True)
+                self.assertEqual(
+                    [command["type"] for command in store.load()["pending"]],
+                    ["start", "finish", "start"],
+                )
+                with at(65_000), closing(Store(store.path)) as reopened:
+                    now_ms = physical_ms + 65_000
+                    running = reopened.projected_state(now_ms=now_ms).canonical_timer
+                    self.assertEqual(
+                        (running["phase"], running["status"], elapsed_ms(running, now_ms)),
+                        ("short_break", "running", 5_000),
+                    )
 
     def test_completion_advances_through_repeating_pomodoro_cycle(self) -> None:
         expected_breaks = [

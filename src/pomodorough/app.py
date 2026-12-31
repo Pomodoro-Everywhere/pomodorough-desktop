@@ -14,6 +14,7 @@ from .iroh_network import IrohService
 from .network import CloudService
 from .sentry_monitoring import capture_exception, init_sentry_from_environment
 from .shared_core import SharedCoreError
+from .single_instance import ask_running_instance_to_show, listen_for_launches
 from .storage import Store, default_data_path
 from .ui import MainWindow, resource_path
 
@@ -85,6 +86,8 @@ def main() -> int:
     try:
         instance_lock = _instance_lock()
         if _legacy_instance_lock_busy(instance_lock) or not instance_lock.tryLock(0):
+            if ask_running_instance_to_show(instance_lock.fileName()):
+                return 0
             return _report_second_instance()
         store = Store()
         cloud = CloudService(store.device_id)
@@ -103,6 +106,9 @@ def main() -> int:
     app.aboutToQuit.connect(window.shutdown)
     app.aboutToQuit.connect(cloud.shutdown)
     app.aboutToQuit.connect(iroh.shutdown)
+    launches = listen_for_launches(instance_lock.fileName(), window._show_window)
+    if launches is not None:
+        app.aboutToQuit.connect(launches.close)
     app.aboutToQuit.connect(lambda: _close_store(store))
     window.show()
 
