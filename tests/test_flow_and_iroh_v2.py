@@ -16,15 +16,7 @@ from pomodorough.core import (
     in_flow_overtime,
 )
 from pomodorough.iroh_protocol import (
-    ALPN,
-    INVITE_PREFIX,
-    PROTOCOL_VERSION,
     IrohProtocolError,
-    UnsupportedInviteVersionError,
-    b64url_encode,
-    create_invite,
-    parse_invite,
-    room_id_for_secret,
     validate_record,
 )
 from pomodorough.localization import Strings
@@ -38,19 +30,6 @@ from test_real_breaks import _window
 
 def ensure_application() -> QApplication:
     return QApplication.instance() or QApplication([])
-
-
-def _v1_invite(secret: bytes) -> str:
-    payload = json.dumps(
-        {
-            "v": 1,
-            "roomId": room_id_for_secret(secret),
-            "endpointTicket": "endpoint-ticket",
-            "roomSecret": b64url_encode(secret),
-        },
-        separators=(",", ":"),
-    ).encode("utf-8")
-    return INVITE_PREFIX + b64url_encode(payload)
 
 
 class FlowModeAndBreakLengthTests(unittest.TestCase):
@@ -181,24 +160,7 @@ class FlowModeAndBreakLengthTests(unittest.TestCase):
         self.assertEqual(dial_spec.DUSK.ring, "#f5d05b")
 
 
-class IrohProtocolV2Tests(unittest.TestCase):
-    def test_v2_constants_and_invite_round_trip(self) -> None:
-        self.assertEqual(PROTOCOL_VERSION, 2)
-        self.assertEqual(ALPN, b"me.egigoka.pomodorough/sync/2")
-        secret = bytes(range(32))
-        encoded = create_invite(
-            secret, "endpoint-ticket", "Studio", ticket_parser=lambda _t: "ep-1"
-        )
-        self.assertTrue(encoded.startswith(INVITE_PREFIX))
-        parsed = parse_invite(encoded, ticket_parser=lambda _t: "ep-1")
-        self.assertEqual(parsed.room_id, room_id_for_secret(secret))
-        self.assertEqual(parsed.room_name, "Studio")
-
-    def test_v1_invite_says_other_device_needs_update(self) -> None:
-        secret = bytes(range(32))
-        with self.assertRaises(UnsupportedInviteVersionError) as ctx:
-            parse_invite(_v1_invite(secret), ticket_parser=lambda _t: "ep-1")
-        self.assertIn("Update", str(ctx.exception))
+class IrohV2RecordTests(unittest.TestCase):
 
     def test_v2_timer_and_genesis_accept_open_ended_and_started_at(self) -> None:
         ts = "2026-12-23T09:00:00Z"

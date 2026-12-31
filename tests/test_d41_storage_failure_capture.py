@@ -12,7 +12,8 @@ from pomodorough.controller_outcomes import (
     EmitFailure,
     EmitTaskFailure,
 )
-from pomodorough.iroh_protocol import IrohProtocolError, RoomInvite
+from pomodorough.iroh_protocol import IrohProtocolError
+from pomodorough.iroh_v3_sync import RoomInviteV3
 from notice_effects import notice_texts
 from pomodorough.replication_controller import (
     ReplicationContext,
@@ -133,11 +134,11 @@ class ReplicationHarness:
         )
 
 
-def _invite() -> RoomInvite:
-    return RoomInvite(
+def _invite() -> RoomInviteV3:
+    return RoomInviteV3(
         room_id="room-1",
+        key_epoch=1,
         endpoint_ticket="ticket",
-        endpoint_id="endpoint",
         room_secret=bytes(range(32)),
         room_name="Room",
     )
@@ -220,6 +221,9 @@ class ReplicationD41Tests(unittest.TestCase):
             with patch(
                 "pomodorough.replication_controller.parse_room_invite",
                 return_value=_invite(),
+            ), patch(
+                "pomodorough.iroh_v3_sync._ticket_endpoint_id",
+                return_value="endpoint",
             ):
                 return harness.controller.join_iroh_room("inv"), []
 

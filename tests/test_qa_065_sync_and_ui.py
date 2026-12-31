@@ -24,12 +24,7 @@ from pomodorough.core import task_from_title
 from pomodorough.iroh_network import EndpointKeyStore, IrohService
 from pomodorough.iroh_protocol import (
     MAX_PEERS,
-    PEER_CAPABILITIES,
-    PROTOCOL_VERSION,
     ImmutableConflict,
-    IrohProtocolError,
-    decode_message,
-    encode_message,
     room_id_for_secret,
 )
 from pomodorough.localization import Strings
@@ -91,57 +86,7 @@ class S3PeerGossipAndConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         self.store.close()
         self.tmp.cleanup()
 
-    def test_s3_peers_protocol_roundtrip_and_validation(self) -> None:
-        self.assertIn("peer-gossip-v1", PEER_CAPABILITIES)
-        req_id = "01950000-0000-7000-8000-000000000011"
-        req = {
-            "protocolVersion": PROTOCOL_VERSION,
-            "roomId": self.room_id,
-            "requestId": req_id,
-            "kind": "peers",
-        }
-        self.assertEqual(decode_message(encode_message(req)), req)
-        res = {
-            "protocolVersion": PROTOCOL_VERSION,
-            "roomId": self.room_id,
-            "requestId": req_id,
-            "kind": "peersResult",
-            "peers": [
-                {
-                    "endpointId": "ep-peer-1",
-                    "endpointTicket": "ticket-peer-1",
-                    "deviceId": "device-peer-001",
-                    "displayName": "Workstation",
-                },
-                {
-                    "endpointId": "ep-peer-2",
-                    "endpointTicket": "ticket-peer-2",
-                    "deviceId": "device-peer-002",
-                    "displayName": None,
-                },
-            ],
-        }
-        self.assertEqual(decode_message(encode_message(res)), res)
-        with self.assertRaises(IrohProtocolError):
-            encode_message({**req, "extra": 1})
-        with self.assertRaises(IrohProtocolError):
-            encode_message({**res, "peers": [res["peers"][0], res["peers"][0]]})
-        with self.assertRaises(IrohProtocolError):
-            encode_message(
-                {
-                    **res,
-                    "peers": [
-                        {
-                            "endpointId": f"ep-{i}",
-                            "endpointTicket": f"t-{i}",
-                            "deviceId": f"device-peer-{i:04d}",
-                        }
-                        for i in range(MAX_PEERS + 1)
-                    ],
-                }
-            )
-
-    def test_s3_dispatch_peers_request_filters_invalid_and_excludes_requester(self) -> None:
+    def test_s3_gossip_leaves_out_invalid_peers_and_the_requester(self) -> None:
         self.store.upsert_iroh_peer(
             self.room_id, "ep-requester", "t-req", "device-req-0001", "Req", 1000
         )
@@ -151,18 +96,8 @@ class S3PeerGossipAndConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         self.store.upsert_iroh_peer(
             self.room_id, "ep-pending", "t-pending", None, None, None
         )
-        req = {
-            "protocolVersion": PROTOCOL_VERSION,
-            "roomId": self.room_id,
-            "requestId": "01950000-0000-7000-8000-000000000012",
-            "kind": "peers",
-        }
-        response = self.service._dispatch_request(
-            self.room_id, req, ["peer-gossip-v1"], remote_id="ep-requester"
-        )
-        self.assertEqual(response["kind"], "peersResult")
         self.assertEqual(
-            response["peers"],
+            self.service._gossip_peers(self.room_id, exclude_endpoint_id="ep-requester"),
             [
                 {
                     "endpointId": "ep-friend",
@@ -173,19 +108,7 @@ class S3PeerGossipAndConcurrencyTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
-    async def test_s3_gossip_is_capability_gated_and_preserves_existing_peers(self) -> None:
-        self.service._serve_requests = AsyncMock()
-        self.service._pull_until_converged = AsyncMock()
-        self.service._pull_peers = AsyncMock()
-        await self.service._exchange_after_hello(
-            Mock(), self.service._generation, ["retarget-v1", "task-plans-v1"]
-        )
-        self.service._pull_peers.assert_not_awaited()
-        await self.service._exchange_after_hello(
-            Mock(), self.service._generation, list(PEER_CAPABILITIES)
-        )
-        self.service._pull_peers.assert_awaited_once()
-
+    def test_s3_gossip_preserves_existing_peers(self) -> None:
         self.store.upsert_iroh_peer(
             self.room_id,
             "ep-existing",
@@ -420,33 +343,6 @@ class S4RemoteIrohPhaseAdvanceTests(unittest.TestCase):
         self._finish_phase_on_linux("focus", base + 35_000)
         exchange(self.linux, self.windows, self.room_id)
         self.assertEqual(self.windows.load()["settings"]["selectedPhase"], "short_break")
-
-    def test_s3_peers_timeout_does_not_abort_record_exchange(self) -> None:
-        service = IrohService(
-            Path(self.tmp.name) / "linux.sqlite3",
-            "device-12345678",
-            key_store=EndpointKeyStore(MemorySecretStore()),
-        )
-        pulled: list[str] = []
-
-        async def fake_serve(*_args: Any, **_kwargs: Any) -> None:
-            await asyncio.sleep(0)
-
-        async def fake_pull(_connection: Any) -> None:
-            pulled.append("records")
-
-        async def failing_peers(_connection: Any) -> bool:
-            raise TimeoutError("peers rpc timed out")
-
-        service._serve_requests = fake_serve  # type: ignore[method-assign]
-        service._pull_until_converged = fake_pull  # type: ignore[method-assign]
-        service._pull_peers = failing_peers  # type: ignore[method-assign]
-        asyncio.run(
-            service._exchange_after_hello(
-                SimpleNamespace(), 1, ["retarget-v1", "task-plans-v1", "peer-gossip-v1"]
-            )
-        )
-        self.assertEqual(pulled, ["records"])
 
     def test_s3_immutable_conflict_cancels_stalled_sibling_immediately(self) -> None:
         service = IrohService(

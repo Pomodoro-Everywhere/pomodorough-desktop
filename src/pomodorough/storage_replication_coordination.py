@@ -397,21 +397,6 @@ class ReplicationTransactionCoordinator:
         self._dependencies.workspace.save_room(room_id, workspace)
         return workspace
 
-    def missing_references(
-        self,
-        room_id: str,
-        remote_entries: list[dict[str, str]],
-    ) -> list[dict[str, str]]:
-        conflict: Exception | None = None
-        with self._dependencies.immediate_transaction():
-            missing, conflict = self._dependencies.records.missing_references_locked(
-                room_id,
-                remote_entries,
-            )
-        if conflict is not None:
-            raise conflict
-        return missing
-
     def upsert_peer_locked(
         self,
         room_id: str,

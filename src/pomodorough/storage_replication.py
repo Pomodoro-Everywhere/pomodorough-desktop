@@ -146,7 +146,6 @@ def _bind_component_interfaces(facade: ReplicationStorage) -> None:
         facade._transactions.capture_local_records_locked
     )
     facade.insert_remote_iroh_records = facade._transactions.insert_remote_records
-    facade.missing_iroh_references = facade._transactions.missing_references
     facade.upsert_iroh_peer = facade._transactions.upsert_peer
     facade.iroh_peers = facade._transactions.peers
     facade.iroh_peers_support = facade._transactions.peers_support
@@ -165,7 +164,6 @@ class ReplicationStorage:
     iroh_room_secret: Callable[[str], bytes]
     capture_local_iroh_records: Callable[[], bool]
     insert_remote_iroh_records: Callable[..., bool]
-    missing_iroh_references: Callable[..., list[dict[str, str]]]
     upsert_iroh_peer: Callable[..., None]
     iroh_peers: Callable[[str], list[dict[str, Any]]]
     iroh_peers_support: Callable[[str, str], bool]

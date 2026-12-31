@@ -815,30 +815,6 @@ class Store:
             room_id, records, advertised_digests
         )
 
-    def iroh_inventory(
-        self,
-        room_id: str,
-        after: str | None,
-        limit: int,
-        *,
-        exclude_domains: frozenset[str] = frozenset(),
-    ) -> tuple[list[dict[str, str]], str | None]:
-        return self._iroh_record_storage.inventory(
-            room_id, after, limit, exclude_domains=exclude_domains
-        )
-
-    def iroh_operations(
-        self, room_id: str, references: list[dict[str, str]]
-    ) -> list[dict[str, Any]]:
-        return self._iroh_record_storage.operations(room_id, references)
-
-    def missing_iroh_references(
-        self, room_id: str, remote_entries: list[dict[str, str]]
-    ) -> list[dict[str, str]]:
-        return self._replication_storage.missing_iroh_references(
-            room_id, remote_entries
-        )
-
     def upsert_iroh_peer(
         self,
         room_id: str,

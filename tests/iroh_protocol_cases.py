@@ -6,25 +6,13 @@ from typing import Any
 from pomodorough.core import task_from_title
 from pomodorough.iroh_protocol import room_id_for_secret
 from pomodorough.storage import utc_timestamp
-from pomodorough.uuid7 import uuid7_from_parts
 
 SECRET = bytes(range(32))
 ROOM_ID = room_id_for_secret(SECRET)
-REQUEST_ID = uuid7_from_parts(1_786_000_000_000, 1)
 DEVICE_ID = "device-matrix-0001"
 OPERATION_ID = "operation-matrix-0001"
 TIMESTAMP_MS = 1_786_000_000_000
 TIMESTAMP = utc_timestamp(TIMESTAMP_MS)
-
-
-def envelope(kind: str, **fields: Any) -> dict[str, Any]:
-    return {
-        "protocolVersion": 2,
-        "roomId": ROOM_ID,
-        "requestId": REQUEST_ID,
-        "kind": kind,
-        **fields,
-    }
 
 
 def auto_start_record() -> dict[str, Any]:

@@ -11,6 +11,7 @@ from pomodorough.core import task_from_title
 from pomodorough.iroh_protocol import ImmutableConflict, room_id_for_secret
 from pomodorough.shared_core import SharedCoreLoadError
 from pomodorough.storage import Store, utc_timestamp
+from room_records import room_operations
 
 
 class MemorySecretStore:
@@ -126,8 +127,7 @@ class IrohStorageTests(unittest.TestCase):
         self.assertEqual(self.store.replication_mode, "iroh")
         self.assertEqual(self.store.load()["pending"], [])
         self.assertEqual(
-            self.store.iroh_operations(
-                room_id, [{"domain": "timer", "id": command["id"]}]
+            room_operations(self.store, room_id, [{"domain": "timer", "id": command["id"]}]
             )[0]["operation"],
             command,
         )
@@ -169,8 +169,7 @@ class IrohStorageTests(unittest.TestCase):
         self.assertEqual(
             self.store.load()["snapshot"]["history"][0]["id"], "history-custom1"
         )
-        genesis = self.store.iroh_operations(
-            room_id, [{"domain": "genesis", "id": "genesis"}]
+        genesis = room_operations(self.store, room_id, [{"domain": "genesis", "id": "genesis"}]
         )[0]["operation"]
         self.assertEqual(genesis["history"][0]["id"], "history-custom1")
 
@@ -240,8 +239,7 @@ class IrohStorageTests(unittest.TestCase):
         self.assertEqual(loaded["settings"]["selectedTaskId"], task["id"])
         self.assertEqual(loaded["pendingSelectedTasks"], [])
         self.assertEqual(self.store.iroh_room(room_id)["operationCount"], 2)
-        record = self.store.iroh_operations(
-            room_id, [{"domain": "selectedTask", "id": selected["id"]}]
+        record = room_operations(self.store, room_id, [{"domain": "selectedTask", "id": selected["id"]}]
         )[0]
         self.assertEqual(record["deviceId"], self.store.device_id)
         self.assertEqual(
@@ -258,8 +256,7 @@ class IrohStorageTests(unittest.TestCase):
 
         cleared = self.store.set_selected_task_id(None, now_ms=2_000)
         self.assertIsNone(
-            self.store.iroh_operations(
-                room_id, [{"domain": "selectedTask", "id": cleared["id"]}]
+            room_operations(self.store, room_id, [{"domain": "selectedTask", "id": cleared["id"]}]
             )[0]["operation"]["taskId"]
         )
         self.assertIsNone(self.store.load()["settings"]["selectedTaskId"])
@@ -492,8 +489,7 @@ class IrohStorageTests(unittest.TestCase):
         room_id = self.store.create_iroh_room(bytes(range(32)))
         operation = self.store.set_auto_start_breaks(True, now_ms=1_786_000_000_000)
 
-        record = self.store.iroh_operations(
-            room_id, [{"domain": "autoStart", "id": operation["id"]}]
+        record = room_operations(self.store, room_id, [{"domain": "autoStart", "id": operation["id"]}]
         )[0]
 
         self.assertEqual(record["deviceId"], self.store.device_id)

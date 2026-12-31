@@ -128,42 +128,6 @@ class AsyncServiceTests(unittest.IsolatedAsyncioTestCase):
         await self.service._accept_incoming(incoming, self.service._generation)
         incoming.ignore.assert_awaited_once()
 
-    async def test_handle_request_covers_rejection_and_every_response_family(self) -> None:
-        stream = SimpleNamespace(
-            recv=Mock(return_value=SimpleNamespace(stop=AsyncMock())),
-            send=Mock(return_value=SimpleNamespace(reset=AsyncMock())),
-        )
-        self.service._read_message = AsyncMock(side_effect=IrohProtocolError("bad frame"))
-        await self.service._handle_request(stream)
-        stream.recv().stop.assert_awaited_once_with(1)
-        stream.send().reset.assert_awaited_once_with(1)
-
-        self.service._write_message = AsyncMock()
-        cases = [
-            ({"roomId": "other", "requestId": "r", "kind": "inventory"}, "wrong_room"),
-            ({"roomId": "room-identifier", "requestId": "r", "kind": "other"}, "invalid_request"),
-        ]
-        for request, code in cases:
-            self.service._read_message = AsyncMock(return_value=request)
-            await self.service._handle_request(stream)
-            self.assertEqual(self.service._write_message.await_args.args[0]["code"], code)
-
-    async def test_handle_request_maps_storage_success_not_found_conflict_and_value_error(self) -> None:
-        stream = SimpleNamespace(recv=Mock(), send=Mock())
-        self.service._write_message = AsyncMock()
-        inventory = {"roomId": "room-identifier", "requestId": "r", "kind": "inventory", "after": None, "limit": 2}
-        self.service._read_message = AsyncMock(return_value=inventory)
-        self.store.iroh_inventory.return_value = ([{"id": "x"}], "next")
-        await self.service._handle_request(stream)
-        self.assertEqual(self.service._write_message.await_args.args[0]["kind"], "inventoryResult")
-
-        operations = {"roomId": "room-identifier", "requestId": "r", "kind": "operations", "refs": []}
-        self.service._read_message.return_value = operations
-        for failure, code in ((KeyError("missing"), "not_found"), (ImmutableConflict("conflict"), "immutable_conflict"), (ValueError("invalid"), "invalid_request")):
-            self.store.iroh_operations.side_effect = failure
-            await self.service._handle_request(stream)
-            self.assertEqual(self.service._write_message.await_args.args[0]["code"], code)
-
     async def test_sync_known_peers_handles_absence_conflict_empty_and_failed_peer(self) -> None:
         self.service._endpoint = None
         self.assertFalse(await self.service._sync_known_peers())
@@ -181,36 +145,6 @@ class AsyncServiceTests(unittest.IsolatedAsyncioTestCase):
         fake_iroh = SimpleNamespace(EndpointTicket=SimpleNamespace(from_string=Mock(side_effect=ValueError("bad"))))
         with patch.dict(sys.modules, {"iroh": fake_iroh}):
             self.assertFalse(await self.service._sync_known_peers())
-
-    async def test_fetch_records_rejects_wrong_partial_and_accepts_exact_sets(self) -> None:
-        references = [{"domain": "genesis", "id": "genesis"}]
-        self.service._request = AsyncMock(return_value={"kind": "inventoryResult"})
-        with self.assertRaisesRegex(IrohProtocolError, "wrong operations"):
-            await self.service._fetch_records(Mock(), self.store, "room", references, {})
-        self.service._request.return_value = {"kind": "operationsResult", "records": []}
-        with self.assertRaisesRegex(IrohProtocolError, "partial"):
-            await self.service._fetch_records(Mock(), self.store, "room", references, {})
-        record = {"domain": "genesis", "operation": {}}
-        self.service._request.return_value = {"kind": "operationsResult", "records": [record]}
-        self.store.insert_remote_iroh_records.return_value = True
-        self.assertTrue(await self.service._fetch_records(Mock(), self.store, "room", references, {}))
-
-    async def test_request_rejects_identity_room_and_peer_errors(self) -> None:
-        message = {"kind": "inventory", "requestId": "request", "roomId": "room-identifier"}
-        self.service._write_message = AsyncMock()
-        self.service._read_message = AsyncMock()
-        connection = SimpleNamespace(open_bi=AsyncMock(return_value=SimpleNamespace(send=Mock(), recv=Mock())))
-        for response, error in (
-            ({"requestId": "other", "roomId": "room-identifier", "kind": "inventoryResult"}, "request ID"),
-            ({"requestId": "request", "roomId": "other", "kind": "inventoryResult"}, "different room"),
-            ({"requestId": "request", "roomId": "room-identifier", "kind": "error", "code": "invalid_request", "message": "peer rejected"}, "peer rejected"),
-        ):
-            self.service._read_message.return_value = response
-            with self.assertRaisesRegex(IrohProtocolError, error):
-                await self.service._request(connection, message)
-        self.service._read_message.return_value = {"requestId": "request", "roomId": "room-identifier", "kind": "error", "code": "immutable_conflict", "message": "repair"}
-        with self.assertRaises(ImmutableConflict):
-            await self.service._request(connection, message)
 
     async def test_refresh_route_covers_ready_timeout_stale_and_invite_paths(self) -> None:
         endpoint = SimpleNamespace(online=AsyncMock(side_effect=TimeoutError))
@@ -322,67 +256,6 @@ class AsyncServiceTests(unittest.IsolatedAsyncioTestCase):
         saved = receive.await_args.args[1]
         self.assertEqual((saved.room_id, saved.endpoint_ticket), ("room-identifier", "ticket"))
         self.store.join_iroh_room_log.assert_called_once_with("room-identifier", ROOM_COPY, ())
-
-    async def test_serve_requests_exits_on_idle_and_closes_on_handler_failure(self) -> None:
-        connection = SimpleNamespace(
-            close_reason=Mock(return_value=None),
-            accept_bi=AsyncMock(side_effect=TimeoutError),
-            close=Mock(),
-        )
-        await self.service._serve_requests(connection, self.service._generation)
-        connection.accept_bi.side_effect = None
-        connection.accept_bi.return_value = Mock()
-        self.service._handle_request = AsyncMock(side_effect=ValueError("bad request"))
-        await self.service._serve_requests(connection, self.service._generation)
-        connection.close.assert_called_with(0, b"connection ended")
-
-    async def test_perform_hello_rejects_mismatch_and_saves_matching_peer(self) -> None:
-        connection = SimpleNamespace(remote_id=Mock(return_value="peer"))
-        self.service._request_id = Mock(return_value="request")
-        self.service._local_hello = Mock(return_value={"kind": "hello"})
-        self.service._request = AsyncMock(return_value={"kind": "inventoryResult", "requestId": "request"})
-        with self.assertRaisesRegex(IrohProtocolError, "matching hello"):
-            await self.service._perform_hello(connection)
-        self.service._request.return_value = {"kind": "hello", "requestId": "request"}
-        self.service._validate_hello = Mock()
-        self.service._save_peer = Mock()
-        await self.service._perform_hello(connection)
-        self.service._save_peer.assert_called_once()
-
-    async def test_pull_rejects_wrong_inventory_and_nonadvancing_cursor(self) -> None:
-        self.service._request = AsyncMock(return_value={"kind": "hello"})
-        with self.assertRaisesRegex(IrohProtocolError, "wrong inventory"):
-            await self.service._pull_until_converged(Mock())
-        self.service._request.return_value = {
-            "kind": "inventoryResult",
-            "entries": [{"domain": "task", "id": "operation-a", "digest": "digest"}],
-            "next": "wrong",
-        }
-        self.store.missing_iroh_references.return_value = []
-        with self.assertRaisesRegex(IrohProtocolError, "cursor"):
-            await self.service._pull_until_converged(Mock())
-        self.service._request.return_value = {
-            "kind": "inventoryResult", "entries": [], "next": None
-        }
-        await self.service._pull_until_converged(Mock())
-
-    async def test_handle_incoming_requires_hello_before_exchange(self) -> None:
-        stream = SimpleNamespace(recv=Mock(), send=Mock())
-        connection = SimpleNamespace(
-            accept_bi=AsyncMock(return_value=stream), remote_id=Mock(return_value="peer"), close=Mock()
-        )
-        self.service._read_message = AsyncMock(return_value={"kind": "inventory"})
-        await self.service._handle_incoming(connection, self.service._generation)
-        connection.close.assert_called_with(1, b"hello required")
-        self.service._read_message.return_value = {"kind": "hello", "requestId": "r"}
-        self.service._validate_hello = Mock()
-        self.service._save_peer = Mock()
-        self.service._write_message = AsyncMock()
-        self.service._local_hello = Mock(return_value={"kind": "hello"})
-        self.service._exchange_after_hello = AsyncMock()
-        await self.service._handle_incoming(connection, self.service._generation)
-        self.service._exchange_after_hello.assert_awaited_once()
-
 
 if __name__ == "__main__":
     unittest.main()

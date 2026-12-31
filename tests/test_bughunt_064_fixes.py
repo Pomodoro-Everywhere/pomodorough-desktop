@@ -19,9 +19,6 @@ from pomodorough.core import task_from_title
 from pomodorough.iroh_network import IrohService
 from pomodorough.iroh_protocol import (
     DOMAINS,
-    PEER_CAPABILITIES,
-    decode_message,
-    encode_message,
     record_digest,
     validate_record,
 )
@@ -39,6 +36,7 @@ from pomodorough.ui import MainWindow
 from test_immutable_reconcile_v2 import MemorySecretStore
 from test_real_breaks import _window
 from test_ui import FakeCloud
+from room_records import room_inventory, room_operations
 
 
 def _app() -> QApplication:
@@ -64,24 +62,9 @@ class IrohInteropAndTaskPlansTests(unittest.TestCase):
         self.store.close()
         self.tmp.cleanup()
 
-    def test_hello_capabilities_accepts_unknown_and_both_retarget_names(self) -> None:
-        self.assertEqual(
-            PEER_CAPABILITIES, ("retarget-v1", "task-plans-v1", "peer-gossip-v1")
-        )
+    def test_peer_capabilities_accept_both_retarget_names(self) -> None:
         self.assertIn("taskPlan", DOMAINS)
         room_id = self.store.create_iroh_room(bytes(range(32)))
-        hello = {
-            "protocolVersion": 2,
-            "roomId": room_id,
-            "requestId": "01950000-0000-7000-8000-000000000001",
-            "kind": "hello",
-            "deviceId": "peer-device-1",
-            "endpointTicket": "ticket-1",
-            "platform": "android",
-            "capabilities": ["timer-retarget-v1", "future-cap-v99"],
-        }
-        decoded = decode_message(encode_message(hello))
-        self.assertEqual(decoded["capabilities"], ["timer-retarget-v1", "future-cap-v99"])
         self.store.upsert_iroh_peer(
             room_id,
             "peer-android",
@@ -93,7 +76,7 @@ class IrohInteropAndTaskPlansTests(unittest.TestCase):
         self.assertTrue(self.store.iroh_peers_support(room_id, "retarget-v1"))
         self.assertTrue(self.store.iroh_peers_support(room_id, "timer-retarget-v1"))
 
-    def test_iroh_task_plan_capture_projection_and_wire_compat_gate(self) -> None:
+    def test_iroh_task_plan_capture_and_projection(self) -> None:
         room_id = self.store.create_iroh_room(bytes(range(32)))
         task = task_from_title("Plan in Iroh")
         now_ms = int(time.time() * 1000)
@@ -103,15 +86,10 @@ class IrohInteropAndTaskPlansTests(unittest.TestCase):
             today="2026-12-26",
             now_ms=now_ms + 10,
         )
-        entries, _ = self.store.iroh_inventory(room_id, None, 256)
+        entries = room_inventory(self.store, room_id)
         plan_entries = [e for e in entries if e["domain"] == "taskPlan"]
         self.assertEqual(len(plan_entries), 1)
-        filtered, _ = self.store.iroh_inventory(
-            room_id, None, 256, exclude_domains=frozenset({"taskPlan"})
-        )
-        self.assertEqual([e for e in filtered if e["domain"] == "taskPlan"], [])
-        records = self.store.iroh_operations(
-            room_id, [{"domain": "taskPlan", "id": plan_entries[0]["id"]}]
+        records = room_operations(self.store, room_id, [{"domain": "taskPlan", "id": plan_entries[0]["id"]}]
         )
         validate_record(records[0])
         # Apply the same taskPlan record onto a second peer store.
@@ -125,7 +103,7 @@ class IrohInteropAndTaskPlansTests(unittest.TestCase):
                 room_id, bytes(range(32)), None, "origin-ep", "ticket-origin"
             )
             all_refs = [{"domain": e["domain"], "id": e["id"]} for e in entries]
-            all_records = self.store.iroh_operations(room_id, all_refs)
+            all_records = room_operations(self.store, room_id, all_refs)
             digests = {(e["domain"], e["id"]): e["digest"] for e in entries}
             peer_store.insert_remote_iroh_records(room_id, all_records, digests)
             peer_store.activate_joined_iroh_room(room_id)

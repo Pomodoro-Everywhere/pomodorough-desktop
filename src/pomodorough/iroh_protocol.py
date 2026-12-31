@@ -2,26 +2,18 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import hmac
 import json
 import re
-import struct
-import uuid
-from dataclasses import dataclass
 from datetime import date
-from typing import Any, Callable
+from typing import Any
 
 from .core import task_from_title
 from .storage import MAX_SAFE_INTEGER, Store
-from .uuid7 import uuid7_parts
 
-PROTOCOL_VERSION = 2
-ALPN = b"me.egigoka.pomodorough/sync/2"
 INVITE_PREFIX = "pomodorough1."
 MAX_FRAME_BODY = 16 * 1024 * 1024
 MAX_OPERATION_BODY = 64 * 1024
 MAX_ENDPOINT_TICKET = 16 * 1024
-MAX_INVENTORY = 1024
 MAX_OPERATION_REFS = 255
 MAX_PEERS = 64
 LEGACY_EPOCH = "1970-01-01T00:00:00.000Z"
@@ -34,19 +26,7 @@ DOMAINS = {
     "selectedTask",
     "taskPlan",
 }
-ERROR_CODES = {
-    "bad_frame",
-    "unauthorized",
-    "wrong_room",
-    "unsupported_version",
-    "invalid_request",
-    "not_found",
-    "immutable_conflict",
-    "limit",
-    "internal",
-}
 _ROOM_PREFIX = b"pomodorough-room-v1\0"
-_FRAME_PREFIX = b"pomodorough-iroh-frame-v1\0"
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$")
 _ISO_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -103,16 +83,6 @@ def valid_room_id(value: Any) -> bool:
         return False
 
 
-def valid_request_id(value: Any) -> bool:
-    if not isinstance(value, str):
-        return False
-    try:
-        uuid7_parts(str(uuid.UUID(value)))
-    except (ValueError, AttributeError):
-        return False
-    return True
-
-
 def _ticket_endpoint_id(ticket: str) -> str:
     try:
         import iroh
@@ -124,142 +94,6 @@ def _ticket_endpoint_id(ticket: str) -> str:
         return str(iroh.EndpointTicket.from_string(ticket).endpoint_addr().id())
     except Exception as error:
         raise IrohProtocolError("Endpoint ticket is malformed.") from error
-
-
-@dataclass(frozen=True)
-class RoomInvite:
-    room_id: str
-    endpoint_ticket: str
-    endpoint_id: str
-    room_secret: bytes
-    room_name: str | None = None
-
-    def encode(self) -> str:
-        if _ticket_endpoint_id(self.endpoint_ticket) != self.endpoint_id:
-            raise IrohProtocolError("Endpoint ticket identity changed.")
-        return create_invite(
-            self.room_secret,
-            self.endpoint_ticket,
-            self.room_name,
-        )
-
-
-def _strict_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    value: dict[str, Any] = {}
-    for key, item in pairs:
-        if key in value:
-            raise IrohProtocolError("JSON object contains duplicate fields.")
-        value[key] = item
-    return value
-
-
-def _valid_room_name(value: Any) -> bool:
-    return (
-        isinstance(value, str)
-        and 1 <= len(value) <= 64
-        and all(not 0xD800 <= ord(character) <= 0xDFFF for character in value)
-    )
-
-
-def _utf8_length(value: Any) -> int | None:
-    if not isinstance(value, str):
-        return None
-    try:
-        return len(value.encode("utf-8"))
-    except UnicodeEncodeError:
-        return None
-
-
-def create_invite(
-    room_secret: bytes,
-    endpoint_ticket: str,
-    room_name: str | None = None,
-    *,
-    ticket_parser: Callable[[str], str] = _ticket_endpoint_id,
-) -> str:
-    ticket_size = _utf8_length(endpoint_ticket)
-    if ticket_size is None or not endpoint_ticket or ticket_size > MAX_ENDPOINT_TICKET:
-        raise IrohProtocolError("Endpoint ticket must contain at most 16 KiB.")
-    if room_name is not None and not _valid_room_name(room_name):
-        raise IrohProtocolError("Room name must contain 1 through 64 Unicode scalar values.")
-    endpoint_id = ticket_parser(endpoint_ticket)
-    if not endpoint_id:
-        raise IrohProtocolError("Endpoint ticket has no endpoint identity.")
-    document: dict[str, Any] = {
-        "v": PROTOCOL_VERSION,
-        "roomId": room_id_for_secret(room_secret),
-        "endpointTicket": endpoint_ticket,
-        "roomSecret": b64url_encode(room_secret),
-    }
-    if room_name is not None:
-        document["roomName"] = room_name
-    body = json.dumps(document, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
-    return INVITE_PREFIX + b64url_encode(body)
-
-
-def parse_invite(
-    text: str,
-    *,
-    ticket_parser: Callable[[str], str] = _ticket_endpoint_id,
-) -> RoomInvite:
-    if not isinstance(text, str) or not text.startswith(INVITE_PREFIX):
-        raise IrohProtocolError(f"Invite must start with {INVITE_PREFIX}")
-    try:
-        document = json.loads(
-            b64url_decode(text[len(INVITE_PREFIX) :], label="invite payload").decode("utf-8"),
-            object_pairs_hook=_strict_object,
-        )
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise IrohProtocolError("Invite payload must be a UTF-8 JSON object.") from error
-    required = {"v", "roomId", "endpointTicket", "roomSecret"}
-    if not isinstance(document, dict) or not required <= set(document) or not set(document) <= required | {"roomName"}:
-        raise IrohProtocolError("Invite has missing or unknown fields.")
-    if isinstance(document["v"], bool) or document["v"] != PROTOCOL_VERSION:
-        if not isinstance(document["v"], bool) and document["v"] == 1:
-            raise UnsupportedInviteVersionError(
-                "This invite came from an older version of Pomodorough. "
-                "Update the other device and create a new invite."
-            )
-        raise IrohProtocolError("Invite protocol version is unsupported.")
-    room_id = document["roomId"]
-    ticket = document["endpointTicket"]
-    room_name = document.get("roomName")
-    if not valid_room_id(room_id):
-        raise IrohProtocolError("Invite room ID is malformed.")
-    ticket_size = _utf8_length(ticket)
-    if ticket_size is None or not ticket or ticket_size > MAX_ENDPOINT_TICKET:
-        raise IrohProtocolError("Invite endpoint ticket must contain at most 16 KiB.")
-    if "roomName" in document and not _valid_room_name(room_name):
-        raise IrohProtocolError("Invite room name must contain 1 through 64 Unicode scalar values.")
-    secret = b64url_decode(document["roomSecret"], label="room secret")
-    if len(secret) != 32:
-        raise IrohProtocolError("Invite room secret must be exactly 32 bytes.")
-    if room_id_for_secret(secret) != room_id:
-        raise IrohProtocolError("Invite room ID does not match its room secret.")
-    endpoint_id = ticket_parser(ticket)
-    if not endpoint_id:
-        raise IrohProtocolError("Invite endpoint ticket has no endpoint identity.")
-    return RoomInvite(room_id, ticket, endpoint_id, secret, room_name)
-
-
-def encode_frame(body: bytes, room_secret: bytes) -> bytes:
-    if not isinstance(body, bytes) or len(body) > MAX_FRAME_BODY or len(room_secret) != 32:
-        raise IrohProtocolError("Frame is invalid or exceeds 16 MiB.")
-    mac = hmac.digest(room_secret, _FRAME_PREFIX + body, "sha256")
-    return struct.pack(">I", len(body)) + mac + body
-
-
-def decode_frame(frame: bytes, room_secret: bytes) -> bytes:
-    if not isinstance(frame, bytes) or len(frame) < 36 or len(room_secret) != 32:
-        raise IrohProtocolError("Frame is malformed.")
-    length = struct.unpack(">I", frame[:4])[0]
-    if length > MAX_FRAME_BODY or len(frame) != length + 36:
-        raise IrohProtocolError("Frame length is invalid.")
-    body = frame[36:]
-    expected = hmac.digest(room_secret, _FRAME_PREFIX + body, "sha256")
-    if not hmac.compare_digest(frame[4:36], expected):
-        raise IrohProtocolError("Frame authentication failed.")
-    return body
 
 
 def _canonical_string(value: Any) -> str:
@@ -301,13 +135,6 @@ def _exact_keys(value: dict[str, Any], required: set[str], optional: set[str] | 
     optional = optional or set()
     if not required <= set(value) or not set(value) <= required | optional:
         raise IrohProtocolError("Object has missing or unknown fields.")
-
-
-def _valid_clock(operation: dict[str, Any], *, allow_zero: bool = False) -> None:
-    try:
-        Store._operation_clock(operation, allow_legacy_zero=allow_zero)
-    except ValueError as error:
-        raise IrohProtocolError("Operation occurrence and logical clock are invalid.") from error
 
 
 def _valid_peer_clock(operation: dict[str, Any], *, allow_zero: bool = False) -> None:
@@ -657,244 +484,3 @@ def operation_order(record: dict[str, Any]) -> tuple[int, int, bytes, bytes]:
         record["deviceId"].encode(),
         record_id(record).encode(),
     )
-
-
-def encode_message(message: dict[str, Any]) -> bytes:
-    validate_message(message)
-    return json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode()
-
-
-def decode_message(body: bytes) -> dict[str, Any]:
-    if len(body) > MAX_FRAME_BODY:
-        raise IrohProtocolError("Message exceeds 16 MiB.")
-    try:
-        value = json.loads(body.decode("utf-8"), object_pairs_hook=_strict_object)
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise IrohProtocolError("Message body must be UTF-8 JSON.") from error
-    return validate_message(value)
-
-
-def _valid_reference(reference: Any) -> bool:
-    return (
-        isinstance(reference, dict)
-        and set(reference) == {"domain", "id"}
-        and reference["domain"] in DOMAINS
-        and (reference["id"] == "genesis" if reference["domain"] == "genesis" else valid_identifier(reference["id"]))
-    )
-
-
-def _valid_cursor(cursor: Any) -> bool:
-    if cursor is None:
-        return True
-    if not isinstance(cursor, str) or cursor.count("\0") != 1:
-        return False
-    domain, identifier = cursor.split("\0")
-    return _valid_reference({"domain": domain, "id": identifier})
-
-
-PEER_CAPABILITIES = ("retarget-v1", "task-plans-v1", "peer-gossip-v1")
-
-
-def _validate_hello_message(message: dict[str, Any], base: set[str]) -> None:
-    required = base | {"deviceId", "endpointTicket", "platform"}
-    _exact_keys(message, required, {"displayName", "capabilities"})
-    display_name = message.get("displayName")
-    capabilities = message.get("capabilities")
-    if capabilities is not None and (
-        not isinstance(capabilities, list)
-        or len(capabilities) > 16
-        or any(not isinstance(item, str) or not 1 <= len(item) <= 64
-               for item in capabilities)
-        or len(set(capabilities)) != len(capabilities)
-    ):
-        raise IrohProtocolError("Hello fields are invalid.")
-    if (
-        not valid_identifier(message["deviceId"])
-        or not isinstance(message["endpointTicket"], str)
-        or not message["endpointTicket"]
-        or (_utf8_length(message["endpointTicket"]) or MAX_ENDPOINT_TICKET + 1)
-        > MAX_ENDPOINT_TICKET
-        or message["platform"]
-        not in {"ios", "macos", "android", "linux", "windows"}
-        or display_name is not None
-        and not _valid_room_name(display_name)
-    ):
-        raise IrohProtocolError("Hello fields are invalid.")
-
-
-def _validate_inventory_message(message: dict[str, Any], base: set[str]) -> None:
-    _exact_keys(message, base | {"after", "limit"})
-    if (
-        isinstance(message["limit"], bool)
-        or not isinstance(message["limit"], int)
-        or not 1 <= message["limit"] <= MAX_INVENTORY
-        or not _valid_cursor(message["after"])
-    ):
-        raise IrohProtocolError("Inventory request is invalid.")
-
-
-def _inventory_entry_key(
-    entry: Any,
-    previous: tuple[bytes, bytes] | None,
-    seen: set[tuple[bytes, bytes]],
-) -> tuple[bytes, bytes]:
-    if (
-        not isinstance(entry, dict)
-        or set(entry) != {"domain", "id", "digest"}
-        or not _valid_reference(
-            {"domain": entry.get("domain"), "id": entry.get("id")}
-        )
-    ):
-        raise IrohProtocolError("Inventory entry is invalid.")
-    try:
-        digest = b64url_decode(entry["digest"], label="record digest")
-    except (IrohProtocolError, TypeError) as error:
-        raise IrohProtocolError("Inventory digest is invalid.") from error
-    key = (entry["domain"].encode(), entry["id"].encode())
-    if len(digest) != 32 or key in seen or previous is not None and key <= previous:
-        raise IrohProtocolError("Inventory entries are duplicate or out of order.")
-    return key
-
-
-def _validate_inventory_result(
-    message: dict[str, Any], base: set[str]
-) -> None:
-    _exact_keys(message, base | {"entries", "next"})
-    entries = message["entries"]
-    if (
-        not isinstance(entries, list)
-        or len(entries) > MAX_INVENTORY
-        or not _valid_cursor(message["next"])
-    ):
-        raise IrohProtocolError("Inventory result is invalid.")
-    previous: tuple[bytes, bytes] | None = None
-    seen: set[tuple[bytes, bytes]] = set()
-    for entry in entries:
-        previous = _inventory_entry_key(entry, previous, seen)
-        seen.add(previous)
-
-
-def _validate_operations_message(
-    message: dict[str, Any], base: set[str]
-) -> None:
-    _exact_keys(message, base | {"refs"})
-    refs = message["refs"]
-    keys = (
-        []
-        if not isinstance(refs, list)
-        else [
-            (item.get("domain"), item.get("id"))
-            for item in refs
-            if isinstance(item, dict)
-        ]
-    )
-    if (
-        not isinstance(refs, list)
-        or not 1 <= len(refs) <= MAX_OPERATION_REFS
-        or any(not _valid_reference(item) for item in refs)
-        or len(set(keys)) != len(refs)
-    ):
-        raise IrohProtocolError("Operation references are invalid.")
-
-
-def _validate_operations_result(
-    message: dict[str, Any], base: set[str]
-) -> None:
-    _exact_keys(message, base | {"records"})
-    records = message["records"]
-    if not isinstance(records, list) or len(records) > MAX_OPERATION_REFS:
-        raise IrohProtocolError("Operation result is invalid.")
-    keys = []
-    for record in records:
-        validate_record(record)
-        keys.append((record["domain"], record_id(record)))
-    if len(keys) != len(set(keys)):
-        raise IrohProtocolError("Operation result contains duplicate records.")
-
-
-def _validate_peers_message(message: dict[str, Any], base: set[str]) -> None:
-    _exact_keys(message, base)
-
-
-def _validate_peer_entry(entry: Any) -> str:
-    if not isinstance(entry, dict):
-        raise IrohProtocolError("Peer entry is invalid.")
-    _exact_keys(
-        entry,
-        {"endpointId", "endpointTicket", "deviceId"},
-        {"displayName"},
-    )
-    endpoint_id = entry["endpointId"]
-    ticket = entry["endpointTicket"]
-    display_name = entry.get("displayName")
-    endpoint_size = _utf8_length(endpoint_id)
-    ticket_size = _utf8_length(ticket)
-    if (
-        endpoint_size is None
-        or not 1 <= endpoint_size <= 256
-        or ticket_size is None
-        or not 1 <= ticket_size <= MAX_ENDPOINT_TICKET
-        or not valid_identifier(entry["deviceId"])
-        or display_name is not None
-        and not _valid_room_name(display_name)
-    ):
-        raise IrohProtocolError("Peer entry fields are invalid.")
-    return endpoint_id
-
-
-def _validate_peers_result(message: dict[str, Any], base: set[str]) -> None:
-    _exact_keys(message, base | {"peers"})
-    peers = message["peers"]
-    if not isinstance(peers, list) or len(peers) > MAX_PEERS:
-        raise IrohProtocolError("Peers result is invalid.")
-    seen: set[str] = set()
-    for entry in peers:
-        endpoint_id = _validate_peer_entry(entry)
-        if endpoint_id in seen:
-            raise IrohProtocolError("Peers result contains duplicate endpoints.")
-        seen.add(endpoint_id)
-
-
-def _validate_error_message(message: dict[str, Any], base: set[str]) -> None:
-    _exact_keys(message, base | {"code", "message", "retryable"})
-    message_size = _utf8_length(message["message"])
-    if (
-        message["code"] not in ERROR_CODES
-        or message_size is None
-        or message_size > 1024
-        or not isinstance(message["retryable"], bool)
-    ):
-        raise IrohProtocolError("Error response is invalid.")
-
-
-def validate_message(message: Any) -> dict[str, Any]:
-    if not isinstance(message, dict):
-        raise IrohProtocolError("Message must be an object.")
-    base = {"protocolVersion", "roomId", "requestId", "kind"}
-    if not base <= set(message):
-        raise IrohProtocolError("Message envelope is incomplete.")
-    if (
-        isinstance(message["protocolVersion"], bool)
-        or message["protocolVersion"] != PROTOCOL_VERSION
-    ):
-        raise IrohProtocolError("Protocol version is unsupported.")
-    if not valid_room_id(message["roomId"]) or not valid_request_id(
-        message["requestId"]
-    ):
-        raise IrohProtocolError("Message room or request ID is invalid.")
-    kind = message["kind"]
-    validators = {
-        "hello": _validate_hello_message,
-        "inventory": _validate_inventory_message,
-        "inventoryResult": _validate_inventory_result,
-        "operations": _validate_operations_message,
-        "operationsResult": _validate_operations_result,
-        "peers": _validate_peers_message,
-        "peersResult": _validate_peers_result,
-        "error": _validate_error_message,
-    }
-    validator = validators.get(kind) if isinstance(kind, str) else None
-    if validator is None:
-        raise IrohProtocolError("Message kind is unknown.")
-    validator(message, base)
-    return message

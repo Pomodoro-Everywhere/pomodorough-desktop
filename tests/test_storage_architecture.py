@@ -54,8 +54,8 @@ class StorageArchitectureTests(unittest.TestCase):
             self.assertNotIn("__getattr__", responsibility.__dict__)
         self.assertIn("restore", WorkspacePersistence.__dict__)
         self.assertIn("apply_sync", CanonicalResponseStorage.__dict__)
-        self.assertIn("inventory", IrohRecordPersistence.__dict__)
-        self.assertNotIn("iroh_inventory", ReplicationStorage.__dict__)
+        self.assertIn("insert_locked", IrohRecordPersistence.__dict__)
+        self.assertNotIn("insert_locked", ReplicationStorage.__dict__)
 
     def test_generation_reservation_delegates_each_hlc_tick_to_shared_core(self) -> None:
         calls: list[tuple[str, object]] = []

@@ -11,6 +11,7 @@ from pomodorough.core import task_from_title
 from pomodorough.iroh_protocol import record_digest
 from pomodorough.storage import Store, utc_timestamp
 from test_immutable_reconcile_v2 import MemorySecretStore
+from room_records import room_inventory, room_operations
 
 
 def queue_held_retargets(store, targets):
@@ -72,7 +73,7 @@ def assert_held_state(store, room_id, before):
     assert workspace["metadata"]["commandPhysicalTimes"] == before["physical"]
     assert workspace["metadata"]["deliveryProof"] == before["proof"]
     assert workspace["metadata"]["hlc"] == after["hlc"]
-    ids = {entry["id"] for entry in store.iroh_inventory(room_id, None, 256)[0]}
+    ids = {entry["id"] for entry in room_inventory(store, room_id)}
     assert ids.isdisjoint(row["id"] for row in before["rows"])
 
 
@@ -100,13 +101,13 @@ def assert_publish_once(store, room_id, before):
     assert store.capture_local_iroh_records()
     assert not store.capture_local_iroh_records()
     assert pending_rows(store) == []
-    inventory = {entry["id"]: entry for entry in store.iroh_inventory(room_id, None, 256)[0]}
+    inventory = {entry["id"]: entry for entry in room_inventory(store, room_id)}
     for row in before["rows"]:
         expected = {
             "domain": "timer", "deviceId": store.device_id,
             "operation": json.loads(row["payload"]),
         }
-        records = store.iroh_operations(room_id, [{"domain": "timer", "id": row["id"]}])
+        records = room_operations(store, room_id, [{"domain": "timer", "id": row["id"]}])
         assert records == [expected]
         assert inventory[row["id"]]["digest"] == record_digest(expected)
         assert store.connection.execute(
@@ -147,7 +148,7 @@ def test_workspace_restore_failure_rolls_back_held_retargets(tmp_path, transitio
         room_before = tuple(store.connection.execute(
             "SELECT * FROM iroh_rooms WHERE room_id = ?", (room_id,),
         ).fetchone())
-        inventory_before = store.iroh_inventory(room_id, None, 256)
+        inventory_before = room_inventory(store, room_id)
         with store.connection:
             store.connection.execute(
                 "CREATE TEMP TRIGGER fail_restore BEFORE INSERT ON pending_commands "
@@ -159,6 +160,6 @@ def test_workspace_restore_failure_rolls_back_held_retargets(tmp_path, transitio
         assert tuple(store.connection.execute(
             "SELECT * FROM iroh_rooms WHERE room_id = ?", (room_id,),
         ).fetchone()) == room_before
-        assert store.iroh_inventory(room_id, None, 256) == inventory_before
+        assert room_inventory(store, room_id) == inventory_before
     finally:
         store.close()

@@ -5,8 +5,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from pomodorough.iroh_protocol import ImmutableConflict
+from pomodorough.iroh_protocol import ImmutableConflict, record_digest
 from pomodorough.storage import Store
+from room_records import room_operations
 
 
 class MemorySecretStore:
@@ -41,45 +42,8 @@ class IrohRecordPersistenceContractTests(unittest.TestCase):
         self.store.close()
         self.temporary.cleanup()
 
-    def test_inventory_cursor_pages_in_canonical_order_without_skips(self) -> None:
-        first, cursor = self.store.iroh_inventory(self.room_id, None, 1)
-        second, final_cursor = self.store.iroh_inventory(self.room_id, cursor, 1)
-
-        self.assertEqual(first[0]["domain"], "genesis")
-        self.assertEqual(second[0]["id"], self.command["id"])
-        self.assertIsNotNone(cursor)
-        self.assertIsNone(final_cursor)
-        self.assertEqual(
-            self.store.iroh_operations(self.room_id, first + second),
-            self.store.iroh_operations(self.room_id, [*first, *second]),
-        )
-
-    def test_inventory_rejects_non_integer_limits_and_malformed_cursors(self) -> None:
-        for limit in (True, 0, 1025):
-            with self.subTest(limit=limit), self.assertRaisesRegex(
-                ValueError, "inventory limit"
-            ):
-                self.store.iroh_inventory(self.room_id, None, limit)
-        for cursor in ("missing-separator", "too\0many\0parts", 4):
-            with self.subTest(cursor=cursor), self.assertRaisesRegex(
-                ValueError, "cursor is invalid"
-            ):
-                self.store.iroh_inventory(self.room_id, cursor, 1)  # type: ignore[arg-type]
-
-    def test_operation_lookup_rejects_empty_duplicate_and_unknown_references(self) -> None:
-        reference = {"domain": "timer", "id": self.command["id"]}
-        invalid = (
-            ([], ValueError, "1 through 256"),
-            ([reference, reference], ValueError, "duplicate references"),
-            ([{"domain": "timer", "id": "missing"}], KeyError, "not found"),
-        )
-        for references, error, message in invalid:
-            with self.subTest(references=references), self.assertRaisesRegex(error, message):
-                self.store.iroh_operations(self.room_id, references)
-
     def test_advertised_digest_mismatch_is_rejected_before_insertion(self) -> None:
-        record = self.store.iroh_operations(
-            self.room_id, [{"domain": "timer", "id": self.command["id"]}]
+        record = room_operations(self.store, self.room_id, [{"domain": "timer", "id": self.command["id"]}]
         )[0]
         before = self.store.iroh_room(self.room_id)["operationCount"]
 
@@ -92,29 +56,28 @@ class IrohRecordPersistenceContractTests(unittest.TestCase):
 
         self.assertEqual(self.store.iroh_room(self.room_id)["operationCount"], before)
 
-    def test_inventory_conflict_persists_evidence_and_blocks_replication(self) -> None:
-        timer_entry = self.store.iroh_inventory(self.room_id, None, 10)[0][1]
-        remote = [
-            {"domain": "task", "id": "missing", "digest": "1" * 64},
-            {**timer_entry, "digest": "2" * 64},
-        ]
+    def test_changed_record_persists_evidence_and_blocks_replication(self) -> None:
+        reference = {"domain": "timer", "id": self.command["id"]}
+        original = room_operations(self.store, self.room_id, [reference])[0]
+        changed = copy.deepcopy(original)
+        changed["operation"]["plannedDurationMs"] += 60_000
 
-        with self.assertRaisesRegex(ImmutableConflict, "immutable-ID conflict"):
-            self.store.missing_iroh_references(self.room_id, remote)
+        with self.assertRaisesRegex(ImmutableConflict, "different immutable payloads"):
+            self.store.insert_remote_iroh_records(self.room_id, [changed])
 
         conflict = self.store.iroh_room(self.room_id)["conflict"]
-        self.assertEqual(conflict["id"], timer_entry["id"])
-        self.assertEqual(conflict["receivedDigest"], "2" * 64)
+        self.assertEqual(conflict["id"], self.command["id"])
+        self.assertEqual(conflict["receivedDigest"], record_digest(changed))
+        self.assertEqual(
+            room_operations(self.store, self.room_id, [reference]), [original]
+        )
         with self.assertRaisesRegex(ImmutableConflict, "requires repair"):
-            self.store.insert_remote_iroh_records(
-                self.room_id,
-                [self.store.iroh_operations(self.room_id, [timer_entry])[0]],
-            )
+            self.store.insert_remote_iroh_records(self.room_id, [original])
 
     def test_timer_device_sequence_cannot_be_reused_by_another_operation(self) -> None:
         reference = {"domain": "timer", "id": self.command["id"]}
         conflicting = copy.deepcopy(
-            self.store.iroh_operations(self.room_id, [reference])[0]
+            room_operations(self.store, self.room_id, [reference])[0]
         )
         conflicting["operation"]["id"] = "command-conflicting-sequence"
         conflicting["operation"]["timerId"] = "timer-conflicting-sequence"
@@ -126,8 +89,7 @@ class IrohRecordPersistenceContractTests(unittest.TestCase):
         self.assertEqual(self.store.iroh_room(self.room_id)["operationCount"], before)
 
     def test_duplicate_batch_and_unknown_room_are_atomic_rejections(self) -> None:
-        record = self.store.iroh_operations(
-            self.room_id, [{"domain": "timer", "id": self.command["id"]}]
+        record = room_operations(self.store, self.room_id, [{"domain": "timer", "id": self.command["id"]}]
         )[0]
         before = self.store.iroh_room(self.room_id)["operationCount"]
 

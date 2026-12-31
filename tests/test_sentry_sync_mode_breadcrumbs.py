@@ -21,7 +21,7 @@ from pomodorough.account_resolution_controller import (
     AccountResolutionPorts,
 )
 from pomodorough.core import task_from_title
-from pomodorough.iroh_protocol import RoomInvite
+from pomodorough.iroh_v3_sync import RoomInviteV3
 from pomodorough.pending_task_deletion import record_pending_task_deletion
 from pomodorough.projection_checkpoint_record import ProjectionCheckpointRow
 from pomodorough.replication_controller import (
@@ -364,11 +364,11 @@ class DomainBoundaryWiringTests(unittest.TestCase):
 
     def test_replication_mode_and_iroh_room_boundaries(self) -> None:
         controller, store, _cloud, _iroh = self._replication_controller()
-        invite = RoomInvite(
+        invite = RoomInviteV3(
             room_id="room-secret-999",
             room_secret=b"s" * 32,
             room_name="Private Room Name",
-            endpoint_id="endpoint-secret-123",
+            key_epoch=1,
             endpoint_ticket="ticket-secret-456",
         )
         with _active_sentry_session() as transport:
