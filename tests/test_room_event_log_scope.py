@@ -22,6 +22,7 @@ from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 from test_ui import FakeCloud, MemorySecretStore
 
 from pomodorough.core import task_from_title
+from pomodorough.event_log_runtime import validate_v2_page
 from pomodorough.shared_core import SharedCore
 from pomodorough.storage import Store
 from pomodorough.ui import MainWindow
@@ -214,21 +215,23 @@ def test_activating_the_open_room_again_returns_to_the_account(store: Store) -> 
 
 def test_a_late_account_response_does_not_land_in_the_room_log(store: Store) -> None:
     request = store.v2_sync_payload()
-    acks = [{"id": event["id"], "seq": 1, "outcome": "applied"} for event in request["push"]]
+    events = [{**event, "seq": seq} for seq, event in enumerate(request["push"], 1)]
+    acks = [{"id": event["id"], "status": "accepted", "seq": event["seq"]} for event in events]
     response = {
-        "logEpoch": 1, "baseSeq": 0, "headSeq": 1, "hasMore": False,
-        "serverTimeMs": NOW_MS + 5, "reset": False, "acks": acks, "events": [],
+        "logEpoch": 1, "baseSeq": 0, "headSeq": len(events), "hasMore": False,
+        "serverTimeMs": NOW_MS + 5, "reset": False, "acks": acks, "events": events,
     }
+    validate_v2_page(response, request)
     room_id = store.create_iroh_room(SECRET, now_ms=NOW_MS + 2)
     _give_the_room_an_event_log(store, room_id)
     store.queue_task_operation("upsert", ROOM_TASK, now_ms=NOW_MS + 3)
     room_log, cursor = _open_log(store), store.event_log_cursor()
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Event log cutover not started"):
         store.apply_v2_sync(response, request)
 
     assert (_open_log(store), store.event_log_cursor()) == (room_log, cursor)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Event log cutover not started"):
         store.v2_sync_payload()
 
 
