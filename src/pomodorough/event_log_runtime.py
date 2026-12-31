@@ -266,7 +266,12 @@ class EventLogRuntime:
 
     def cutover(self) -> dict[str, Any] | None:
         value = self._store.get_meta("eventLogCutover", None)
-        return value if isinstance(value, dict) else None
+        if not isinstance(value, dict):
+            return None
+        # A room starts as a copy of the account's workspace, with its marker.
+        if value.get("roomId") != self._store.active_iroh_room_id:
+            return None
+        return value
 
     def is_active(self) -> bool:
         marker = self.cutover()
