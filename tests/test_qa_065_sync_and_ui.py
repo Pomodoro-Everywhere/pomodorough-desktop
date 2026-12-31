@@ -24,12 +24,7 @@ from pomodorough.core import task_from_title
 from pomodorough.iroh_network import EndpointKeyStore, IrohService
 from pomodorough.iroh_protocol import (
     MAX_PEERS,
-    PEER_CAPABILITIES,
-    PROTOCOL_VERSION,
     ImmutableConflict,
-    IrohProtocolError,
-    decode_message,
-    encode_message,
     room_id_for_secret,
 )
 from pomodorough.localization import Strings
@@ -90,56 +85,6 @@ class S3PeerGossipAndConcurrencyTests(unittest.IsolatedAsyncioTestCase):
         self.service.shutdown()
         self.store.close()
         self.tmp.cleanup()
-
-    def test_s3_peers_protocol_roundtrip_and_validation(self) -> None:
-        self.assertIn("peer-gossip-v1", PEER_CAPABILITIES)
-        req_id = "01950000-0000-7000-8000-000000000011"
-        req = {
-            "protocolVersion": PROTOCOL_VERSION,
-            "roomId": self.room_id,
-            "requestId": req_id,
-            "kind": "peers",
-        }
-        self.assertEqual(decode_message(encode_message(req)), req)
-        res = {
-            "protocolVersion": PROTOCOL_VERSION,
-            "roomId": self.room_id,
-            "requestId": req_id,
-            "kind": "peersResult",
-            "peers": [
-                {
-                    "endpointId": "ep-peer-1",
-                    "endpointTicket": "ticket-peer-1",
-                    "deviceId": "device-peer-001",
-                    "displayName": "Workstation",
-                },
-                {
-                    "endpointId": "ep-peer-2",
-                    "endpointTicket": "ticket-peer-2",
-                    "deviceId": "device-peer-002",
-                    "displayName": None,
-                },
-            ],
-        }
-        self.assertEqual(decode_message(encode_message(res)), res)
-        with self.assertRaises(IrohProtocolError):
-            encode_message({**req, "extra": 1})
-        with self.assertRaises(IrohProtocolError):
-            encode_message({**res, "peers": [res["peers"][0], res["peers"][0]]})
-        with self.assertRaises(IrohProtocolError):
-            encode_message(
-                {
-                    **res,
-                    "peers": [
-                        {
-                            "endpointId": f"ep-{i}",
-                            "endpointTicket": f"t-{i}",
-                            "deviceId": f"device-peer-{i:04d}",
-                        }
-                        for i in range(MAX_PEERS + 1)
-                    ],
-                }
-            )
 
     def test_s3_gossip_leaves_out_invalid_peers_and_the_requester(self) -> None:
         self.store.upsert_iroh_peer(

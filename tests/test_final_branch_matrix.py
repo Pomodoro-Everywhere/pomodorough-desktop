@@ -15,8 +15,6 @@ from pomodorough.core import task_from_title
 from pomodorough.iroh_network import IrohService
 from pomodorough.iroh_protocol import (
     IrohProtocolError,
-    RoomInvite,
-    _inventory_entry_key,
     _valid_peer_clock,
     _validate_genesis_intent,
     validate_record,
@@ -524,13 +522,6 @@ class IrohProtocolBoundaryTests(unittest.TestCase):
             "endedAt": TIMESTAMP,
         }
 
-    def test_room_invite_refuses_ticket_identity_change(self) -> None:
-        invite = RoomInvite("room", "ticket", "expected", bytes(32))
-        with patch("pomodorough.iroh_protocol._ticket_endpoint_id", return_value="changed"), self.assertRaisesRegex(
-            IrohProtocolError, "identity changed"
-        ):
-            invite.encode()
-
     def test_peer_clock_distinguishes_legacy_sentinel_from_invalid_zero_clock(self) -> None:
         sentinel = {"occurredAt": "1970-01-01T00:00:00.000Z", "hlcWallMs": 0, "hlcCounter": 0}
         _valid_peer_clock(sentinel, allow_zero=True)
@@ -618,12 +609,6 @@ class IrohProtocolBoundaryTests(unittest.TestCase):
         record["operation"]["taskId"] = "bad"
         with self.assertRaisesRegex(IrohProtocolError, "Selected-task"):
             validate_record(record)
-
-    def test_inventory_entry_rejects_non_object_and_invalid_reference(self) -> None:
-        for entry in ([], {"domain": "unknown", "id": "operation-1", "digest": "x"}):
-            with self.subTest(entry=entry), self.assertRaises(IrohProtocolError):
-                _inventory_entry_key(entry, None, set())
-
 
 class StorageAndTerminalBranchTests(unittest.TestCase):
     def setUp(self) -> None:

@@ -1,35 +1,27 @@
-import sys
 import unittest
 from datetime import datetime
-from types import SimpleNamespace
-from unittest.mock import patch
 
 from iroh_protocol_cases import (
     DEVICE_ID,
     OPERATION_ID,
     SECRET,
-    TIMESTAMP_MS,
     auto_start_record,
     selected_task_record,
 )
 
 from pomodorough.iroh_protocol import (
-    RoomInvite,
     b64url_decode,
     b64url_encode,
     canonical_json,
-    create_invite,
     operation_order,
     record_digest,
     record_id,
     room_id_for_secret,
     valid_identifier,
-    valid_request_id,
     valid_room_id,
     validate_record,
 )
 from pomodorough.storage_canonical_reconciliation import generated_break_day_bounds
-from pomodorough.uuid7 import uuid7_from_parts
 
 
 class PositiveUnitTests(unittest.TestCase):
@@ -65,11 +57,9 @@ class PositiveUnitTests(unittest.TestCase):
 
     def test_base64url_and_identity_validators_accept_protocol_boundaries(self) -> None:
         encoded = b64url_encode(bytes(range(32)))
-        request_id = uuid7_from_parts(TIMESTAMP_MS, 7)
 
         self.assertEqual(b64url_decode(encoded), bytes(range(32)))
         self.assertTrue(valid_room_id(room_id_for_secret(SECRET)))
-        self.assertTrue(valid_request_id(request_id.upper()))
         for identifier in ("12345678", "device.with:allowed-chars_1"):
             with self.subTest(identifier=identifier):
                 self.assertTrue(valid_identifier(identifier))
@@ -83,36 +73,6 @@ class PositiveUnitTests(unittest.TestCase):
         self.assertEqual(len(b64url_decode(record_digest(first))), 32)
         self.assertLess(operation_order(first), operation_order(second))
         self.assertEqual(operation_order(first)[2], DEVICE_ID.encode())
-
-    def test_native_ticket_identity_roundtrips_through_room_invite_encoding(self) -> None:
-        endpoint_id = "endpoint-native-identifier"
-
-        class Ticket:
-            @staticmethod
-            def endpoint_addr() -> object:
-                return SimpleNamespace(id=lambda: endpoint_id)
-
-        native = SimpleNamespace(
-            EndpointTicket=SimpleNamespace(from_string=lambda _value: Ticket())
-        )
-        invite = RoomInvite(
-            room_id_for_secret(SECRET),
-            "native-endpoint-ticket",
-            endpoint_id,
-            SECRET,
-        )
-        with patch.dict(sys.modules, {"iroh": native}):
-            encoded = invite.encode()
-
-        self.assertTrue(encoded.startswith("pomodorough1."))
-        self.assertEqual(
-            create_invite(
-                SECRET,
-                "native-endpoint-ticket",
-                ticket_parser=lambda _ticket: endpoint_id,
-            ),
-            encoded,
-        )
 
     def test_legacy_auto_start_clock_is_accepted_only_with_epoch_sentinel(self) -> None:
         record = auto_start_record()

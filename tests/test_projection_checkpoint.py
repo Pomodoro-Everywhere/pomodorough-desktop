@@ -27,6 +27,7 @@ import pomodorough.storage as storage_module
 from pomodorough.core import task_from_title
 from pomodorough.shared_core import SharedCore, SharedCoreOperationError, apply_projection_v2
 from pomodorough.storage import Store
+from room_records import room_operations
 
 BASE_MS = 1_795_000_000_000
 PENDING_TABLES = (
@@ -251,7 +252,7 @@ def test_iroh_room_sees_every_row_like_no_checkpoint(store: Store, tmp_path: Pat
         room = store.create_iroh_room(secret, "Desk", now_ms=_now(46))
         assert twin.create_iroh_room(secret, "Desk", now_ms=_now(46)) == room
         genesis = [{"domain": "genesis", "id": "genesis"}]
-        assert store.iroh_operations(room, genesis) == twin.iroh_operations(room, genesis)
+        assert room_operations(store, room, genesis) == room_operations(twin, room, genesis)
     finally:
         twin.close()
     store.leave_iroh_room()

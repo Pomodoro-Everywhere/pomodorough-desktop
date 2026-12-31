@@ -12,6 +12,7 @@ from typing import Any
 
 from .event_log_sync import CoreCall, EventLogSyncStore
 from .iroh_protocol import (
+    MAX_ENDPOINT_TICKET,
     MAX_FRAME_BODY,
     IrohProtocolError,
     b64url_decode,
@@ -40,6 +41,41 @@ class RoomInviteV3:
         return _ticket_endpoint_id(self.endpoint_ticket)
 
 
+def _distinct_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise IrohProtocolError("JSON object contains duplicate fields.")
+    return fields
+
+
+def _json_object(raw: bytes, label: str) -> dict[str, Any]:
+    try:
+        decoded = json.loads(raw.decode("utf-8"), object_pairs_hook=_distinct_fields)
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as error:
+        raise IrohProtocolError(f"{label} must be a UTF-8 JSON object.") from error
+    if not isinstance(decoded, dict):
+        raise IrohProtocolError(f"{label} must be a UTF-8 JSON object.")
+    return decoded
+
+
+def _require_invite_ticket(ticket: Any) -> str:
+    if not isinstance(ticket, str) or not ticket.startswith("endpoint"):
+        raise IrohProtocolError("Invalid v3 invite endpoint ticket.")
+    if not ticket.isascii() or len(ticket) > MAX_ENDPOINT_TICKET:
+        raise IrohProtocolError("Invite endpoint ticket must contain at most 16 KiB of ASCII.")
+    return ticket
+
+
+def _require_invite_room_name(name: Any) -> str:
+    if (
+        not isinstance(name, str)
+        or not 1 <= len(name) <= 64
+        or any(0xD800 <= ord(character) <= 0xDFFF for character in name)
+    ):
+        raise IrohProtocolError("Room name must contain 1 through 64 Unicode scalar values.")
+    return name
+
+
 def encode_epoch_frame(secret: bytes, key_epoch: int, payload: dict[str, Any]) -> bytes:
     if len(secret) != 32 or key_epoch < 1:
         raise IrohProtocolError("Epoch frame requires 32-byte secret and positive keyEpoch.")
@@ -61,10 +97,7 @@ def decode_epoch_frame(frame: bytes, secret: bytes, key_epoch: int) -> dict[str,
     mac, body = frame[4:36], frame[36:]
     if not hmac.compare_digest(mac, _epoch_mac(secret, key_epoch, body)):
         raise IrohProtocolError("Epoch frame authentication failed.")
-    decoded = json.loads(body.decode("utf-8"))
-    if not isinstance(decoded, dict):
-        raise IrohProtocolError("Epoch frame payload must be a JSON object.")
-    return decoded
+    return _json_object(body, "Epoch frame payload")
 
 
 def create_invite_v3(
@@ -74,17 +107,17 @@ def create_invite_v3(
     endpoint_ticket: str,
     room_name: str | None = None,
 ) -> str:
-    if not room_id or key_epoch < 1 or len(room_secret) != 32 or not endpoint_ticket.startswith("endpoint"):
+    if not room_id or key_epoch < 1 or len(room_secret) != 32:
         raise IrohProtocolError("Invalid v3 room invite parameters.")
     obj: dict[str, Any] = {
         "v": PROTOCOL_VERSION_V3,
         "roomId": room_id,
         "keyEpoch": key_epoch,
-        "endpointTicket": endpoint_ticket,
+        "endpointTicket": _require_invite_ticket(endpoint_ticket),
         "roomSecret": b64url_encode(room_secret),
     }
     if room_name:
-        obj["roomName"] = room_name
+        obj["roomName"] = _require_invite_room_name(room_name)
     encoded = json.dumps(obj, separators=(",", ":"), sort_keys=True).encode("utf-8")
     return INVITE_V3_PREFIX + b64url_encode(encoded)
 
@@ -99,23 +132,22 @@ def parse_invite_v3(value: str) -> RoomInviteV3:
     if not isinstance(value, str) or not value.startswith(INVITE_V3_PREFIX):
         raise IrohProtocolError("Invalid v3 invite prefix.")
     raw = b64url_decode(value[len(INVITE_V3_PREFIX) :], label="v3 invite")
-    data = json.loads(raw.decode("utf-8"))
-    if not isinstance(data, dict) or data.get("v") != PROTOCOL_VERSION_V3 or isinstance(data.get("v"), bool):
+    data = _json_object(raw, "Invite payload")
+    if data.get("v") != PROTOCOL_VERSION_V3 or isinstance(data.get("v"), bool):
         raise IrohProtocolError("Unsupported v3 invite version.")
-    secret = b64url_decode(str(data.get("roomSecret") or ""), label="room secret")
+    secret = b64url_decode(data.get("roomSecret"), label="room secret")
     key_epoch = _strict_epoch(data.get("keyEpoch"))
     room_id = data.get("roomId")
-    ticket = data.get("endpointTicket")
     if len(secret) != 32:
         raise IrohProtocolError("Invalid v3 invite secret.")
-    if not isinstance(room_id, str) or not room_id or not isinstance(ticket, str) or not ticket.startswith("endpoint"):
-        raise IrohProtocolError("Invalid v3 invite room or ticket.")
+    if not isinstance(room_id, str) or not room_id:
+        raise IrohProtocolError("Invalid v3 invite room.")
     return RoomInviteV3(
         room_id=room_id,
         key_epoch=key_epoch,
-        endpoint_ticket=ticket,
+        endpoint_ticket=_require_invite_ticket(data.get("endpointTicket")),
         room_secret=secret,
-        room_name=data.get("roomName") if isinstance(data.get("roomName"), str) else None,
+        room_name=_require_invite_room_name(data["roomName"]) if "roomName" in data else None,
     )
 
 

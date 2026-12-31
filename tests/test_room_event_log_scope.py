@@ -26,6 +26,7 @@ from pomodorough.event_log_runtime import validate_v2_page
 from pomodorough.shared_core import SharedCore
 from pomodorough.storage import Store
 from pomodorough.ui import MainWindow
+from room_records import room_inventory
 
 NOW_MS = 1_786_000_000_000
 SECRET = bytes(range(32))
@@ -92,7 +93,7 @@ def _give_the_room_an_event_log(store: Store, room_id: str) -> None:
 
 
 def _room_task_records(store: Store, room_id: str) -> int:
-    entries = store.iroh_inventory(room_id, None, 256)[0]
+    entries = room_inventory(store, room_id)
     return sum(entry["domain"] == "task" for entry in entries)
 
 

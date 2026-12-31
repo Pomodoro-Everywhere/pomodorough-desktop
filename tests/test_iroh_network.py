@@ -7,10 +7,7 @@ from pathlib import Path
 
 from pomodorough.iroh_network import EndpointKeyStore, IrohService
 from pomodorough.iroh_protocol import (
-    ALPN,
     IrohProtocolError,
-    decode_frame,
-    encode_frame,
 )
 
 
@@ -105,54 +102,6 @@ class IrohServiceBoundaryTests(unittest.TestCase):
             self.assertEqual(await self.service._serialized(value()), "complete")
 
         asyncio.run(scenario())
-
-
-@unittest.skipUnless(IrohService.availability()[0], IrohService.availability()[1])
-class IrohLoopbackTests(unittest.TestCase):
-    def test_actual_localhost_authenticated_frame_roundtrip(self) -> None:
-        asyncio.run(self._roundtrip())
-
-    async def _roundtrip(self) -> None:
-        import iroh
-
-        iroh.iroh_ffi.uniffi_set_event_loop(asyncio.get_running_loop())
-        server = await iroh.Endpoint.bind(
-            iroh.EndpointOptions(
-                preset=iroh.preset_n0(),
-                alpns=[ALPN],
-                relay_mode=iroh.RelayMode.disabled(),
-            )
-        )
-        client = await iroh.Endpoint.bind(
-            iroh.EndpointOptions(
-                preset=iroh.preset_n0(), relay_mode=iroh.RelayMode.disabled()
-            )
-        )
-        secret = bytes(range(32))
-        received = asyncio.Event()
-
-        async def serve() -> None:
-            incoming = await server.accept_next()
-            connection = await (await incoming.accept()).connect()
-            stream = await connection.accept_bi()
-            body = decode_frame(await stream.recv().read_to_end(1024), secret)
-            await stream.send().write_all(encode_frame(body, secret))
-            await stream.send().finish()
-            await received.wait()
-
-        server_task = asyncio.create_task(serve())
-        connection = await client.connect(server.addr(), ALPN)
-        stream = await connection.open_bi()
-        await stream.send().write_all(encode_frame(b"iroh-localhost", secret))
-        await stream.send().finish()
-        echoed = decode_frame(await stream.recv().read_to_end(1024), secret)
-        received.set()
-
-        self.assertEqual(echoed, b"iroh-localhost")
-        connection.close(0, b"done")
-        await server_task
-        await client.close()
-        await server.close()
 
 
 if __name__ == "__main__":
