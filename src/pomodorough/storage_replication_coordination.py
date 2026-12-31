@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import sqlite3
-import time
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from copy import deepcopy
@@ -10,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .secure_store import SecretMutationJournal
+from .selected_phase import advance_after_peer_finish, return_to_focus_after_peer_clear
 from .storage_iroh_records import IrohRecordPersistence
 from .storage_replication_projection import (
     GeneratedBreakPlanner,
@@ -29,9 +29,6 @@ class ReplicationTransactionDependencies:
     immediate_transaction: Callable[[], AbstractContextManager[None]]
     normalize_settings: Callable[[Any], dict[str, Any]]
     preflight_pending_queues: Callable[[], dict[str, Any]]
-    queue_command: Callable[..., dict[str, Any]]
-    reserve_generation: Callable[..., tuple[int, list[int], list[tuple[int, int]]]]
-    reserve_uuid7_ids: Callable[[int, int], list[str]]
     peer_ticket_key: Callable[[str, str], str]
     workspace: WorkspacePersistence
     records: IrohRecordPersistence
@@ -338,86 +335,6 @@ class ReplicationTransactionCoordinator:
         if remaining != physical:
             self._dependencies.write_meta("commandPhysicalTimes", remaining)
 
-    def project_expiry(self, now_ms: int | None = None) -> bool:
-        room_id = self._active_room_id()
-        if self._replication_mode() != "iroh" or room_id is None:
-            return False
-        now_ms = int(time.time() * 1000) if now_ms is None else now_ms
-        with self._dependencies.immediate_transaction():
-            self.capture_local_records_locked(room_id)
-            before = self._dependencies.read_meta("snapshot", {}).get("canonicalTimer")
-            projection = self._dependencies.projection.project_room(
-                room_id,
-                now_ms=now_ms,
-            )
-            settings = self._dependencies.normalize_settings(
-                self._dependencies.read_meta("settings", {})
-            )
-            plan = self._dependencies.break_planner.plan(
-                before,
-                projection,
-                settings,
-                self._dependencies.device_id(),
-            )
-            if plan.selected_phase is not None:
-                self._advance_expired_phase(before, settings, plan.selected_phase)
-            workspace = self._dependencies.projection.workspace_with_projection(
-                self._dependencies.workspace.capture(),
-                projection,
-            )
-            self._dependencies.connection.execute(
-                "UPDATE iroh_rooms SET workspace = ? WHERE room_id = ?",
-                (self._dependencies.workspace.serialize(workspace), room_id),
-            )
-            self._dependencies.workspace.restore(workspace)
-            if plan.generated_break_phase is not None:
-                self._queue_generated_break(plan.generated_break_phase, now_ms)
-                self.capture_local_records_locked(room_id)
-            return plan.expired
-
-    def _advance_expired_phase(
-        self, timer: dict[str, Any], settings: dict[str, Any], phase: str
-    ) -> None:
-        source_phase = settings["selectedPhase"]
-        settings["selectedPhase"] = phase
-        self._dependencies.write_meta("settings", settings)
-        if phase == source_phase:
-            return
-        version = int(self._dependencies.read_meta("selectedPhaseVersion", 0))
-        self._dependencies.write_meta(
-            "automaticPhaseAdvance",
-            {
-                "timer_id": timer["id"],
-                "source_phase": source_phase,
-                "advanced_phase": phase,
-                "selected_phase_version": version,
-            },
-        )
-
-    def _queue_generated_break(self, phase: str, now_ms: int) -> None:
-        settings = self._dependencies.normalize_settings(
-            self._dependencies.read_meta("settings", {})
-        )
-        trusted_ms, sequences, clocks = self._dependencies.reserve_generation(
-            now_ms,
-            sequence_count=1,
-            clock_count=1,
-            use_server_clock=False,
-        )
-        self._dependencies.queue_command(
-            "start",
-            None,
-            phase,
-            settings["durationsMs"],
-            None,
-            now_ms,
-            timer_now_ms=now_ms,
-            trusted_ms=trusted_ms,
-            sequence=sequences[0],
-            clock=clocks[0],
-            command_id=self._dependencies.reserve_uuid7_ids(clocks[0][0], 1)[0],
-        )
-
     def insert_remote_records(
         self,
         room_id: str,
@@ -470,94 +387,15 @@ class ReplicationTransactionCoordinator:
             previous,
             projection,
         )
-        self._return_to_focus_after_peer_clear(workspace, before, projection)
-        self._advance_selected_phase_for_remote_finish(
-            workspace, projection, previous_history
-        )
+        planner = self._dependencies.break_planner
+        metadata = workspace["metadata"]
+        return_to_focus_after_peer_clear(planner, metadata, before, projection)
+        if not workspace["tables"].get("pending_commands"):
+            advance_after_peer_finish(
+                planner, metadata, projection, previous_history, self._dependencies.device_id()
+            )
         self._dependencies.workspace.save_room(room_id, workspace)
         return workspace
-
-    def _return_to_focus_after_peer_clear(
-        self, workspace: dict[str, Any], before: Any, projection: dict[str, Any]
-    ) -> None:
-        metadata = workspace["metadata"]
-        settings = metadata["settings"]
-        settings["selectedPhase"] = self._dependencies.break_planner.phase_after_peer_clear(
-            before,
-            projection,
-            settings,
-            explicit=not self._selection_is_automatic(metadata),
-        )
-
-    @staticmethod
-    def _selection_is_automatic(metadata: dict[str, Any]) -> bool:
-        """Whether the last phase change was an advance, not the user's choice."""
-        advance = metadata.get("automaticPhaseAdvance")
-        version = int(metadata.get("selectedPhaseVersion", 0))
-        return (
-            isinstance(advance, dict)
-            and advance.get("selected_phase_version") == version
-        )
-
-    def _advance_selected_phase_for_remote_finish(
-        self,
-        workspace: dict[str, Any],
-        projection: dict[str, Any],
-        previous_history: list[dict[str, Any]],
-    ) -> None:
-        if workspace["tables"].get("pending_commands"):
-            return
-        metadata = workspace["metadata"]
-        version = int(metadata.get("selectedPhaseVersion", 0))
-        prior_auto = metadata.get("automaticPhaseAdvance")
-        auto_advanced = self._selection_is_automatic(metadata)
-        decision = self._dependencies.break_planner.plan_remote_finish(
-            projection,
-            previous_history,
-            metadata["settings"],
-            self._dependencies.device_id(),
-            auto_advanced=auto_advanced,
-        )
-        if decision is None:
-            self._rollback_cancelled_auto_advance(metadata, projection, prior_auto, auto_advanced)
-            return
-        timer_id, source_phase, derived = decision
-        metadata["settings"]["selectedPhase"] = derived
-        metadata["automaticPhaseAdvance"] = {
-            "timer_id": timer_id,
-            "source_phase": source_phase,
-            "advanced_phase": derived,
-            "selected_phase_version": version,
-        }
-
-    @staticmethod
-    def _rollback_cancelled_auto_advance(
-        metadata: dict[str, Any],
-        projection: dict[str, Any],
-        prior_auto: Any,
-        auto_advanced: bool,
-    ) -> None:
-        if not auto_advanced or not isinstance(prior_auto, dict):
-            return
-        timer_id = prior_auto.get("timer_id")
-        source_phase = prior_auto.get("source_phase")
-        advanced_phase = prior_auto.get("advanced_phase")
-        if (
-            not isinstance(timer_id, str)
-            or not isinstance(source_phase, str)
-            or metadata["settings"].get("selectedPhase") != advanced_phase
-        ):
-            return
-        cancelled = any(
-            isinstance(item, dict)
-            and item.get("timerId") == timer_id
-            and item.get("status") == "cancelled"
-            for item in projection.get("history", ())
-        )
-        if not cancelled:
-            return
-        metadata["settings"]["selectedPhase"] = source_phase
-        metadata["automaticPhaseAdvance"] = None
 
     def missing_references(
         self,

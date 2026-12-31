@@ -11,7 +11,6 @@ from typing import Any
 from .core import ACTIVE_STATUSES, PHASES, parse_timestamp_ms, task_from_title
 from .shared_core import (
     SharedCoreOperationError,
-    TimerCompletionPlanV1,
     apply_projection_v2,
     plan_timer_completion_v1,
     task_plans_v1,
@@ -39,34 +38,6 @@ class ProjectionDependencies:
 class GeneratedBreakPlanner:
     def __init__(self, shared_core: Callable[[], Any]) -> None:
         self._shared_core = shared_core
-
-    def plan(
-        self,
-        before: Any,
-        projection: dict[str, Any],
-        settings: dict[str, Any],
-        device_id: str,
-    ) -> TimerCompletionPlanV1:
-        timer = projection.get("canonicalTimer")
-        day_start, day_end = self._day_bounds(timer)
-        input_value = {
-            "kind": "expiry",
-            "beforeTimer": before if isinstance(before, dict) else None,
-            "projectedTimer": timer if isinstance(timer, dict) else None,
-            "history": projection["history"],
-            "selectedPhase": settings["selectedPhase"],
-            "autoStartBreaks": projection["autoStartBreaks"],
-            "localDeviceId": device_id,
-            "ownership": self._ownership(timer),
-            "dayStart": day_start,
-            "dayEnd": day_end,
-        }
-        core = self._shared_core() or _default_shared_core()
-        try:
-            return plan_timer_completion_v1(core, input_value)
-        except SharedCoreOperationError as error:
-            # D68: only operation rejection is validation; load/ABI stay infra.
-            raise ValueError(str(error)) from error
 
     def phase_after_peer_clear(
         self,
@@ -97,22 +68,6 @@ class GeneratedBreakPlanner:
         if phase not in PHASES:
             raise ValueError("Shared core returned an invalid selected phase.")
         return phase
-
-    @staticmethod
-    def _day_bounds(timer: Any) -> tuple[str, str]:
-        if not isinstance(timer, dict) or not isinstance(timer.get("anchorAt"), str):
-            return "", ""
-        return generated_break_day_bounds(parse_timestamp_ms(timer["anchorAt"]))
-
-    @staticmethod
-    def _ownership(timer: Any) -> dict[str, str] | None:
-        if not isinstance(timer, dict):
-            return None
-        timer_id = timer.get("id")
-        owner = timer.get("startedByDeviceId")
-        if not isinstance(timer_id, str) or not isinstance(owner, str):
-            return None
-        return {"timerId": timer_id, "ownerDeviceId": owner}
 
     def plan_remote_finish(
         self,

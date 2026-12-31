@@ -274,7 +274,6 @@ class ReplicationStorageBranchMatrixTests(unittest.TestCase):
         self.store._set_meta("replicationMode", "offline")
         self.store.connection.commit()
         self.assertFalse(self.transactions.capture_local_records())
-        self.assertFalse(self.transactions.project_expiry(100))
         with self.assertRaisesRegex(ValueError, "must not be empty"):
             self.transactions.insert_remote_records("room", [])
         with patch.object(

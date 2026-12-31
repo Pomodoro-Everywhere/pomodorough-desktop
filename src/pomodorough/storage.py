@@ -805,9 +805,6 @@ class Store:
     def _capture_local_iroh_records_locked(self, room_id: str) -> bool:
         return self._replication_storage._capture_local_iroh_records_locked(room_id)
 
-    def project_iroh_expiry(self, now_ms: int | None = None) -> bool:
-        return self._replication_storage.project_iroh_expiry(now_ms)
-
     def insert_remote_iroh_records(
         self,
         room_id: str,

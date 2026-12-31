@@ -11,8 +11,6 @@ from unittest.mock import Mock, patch
 from pomodorough.controller_outcomes import (
     EmitFailure,
     EmitTaskFailure,
-    LoadState,
-    Synchronize,
 )
 from pomodorough.iroh_protocol import IrohProtocolError, RoomInvite
 from notice_effects import notice_texts
@@ -365,48 +363,6 @@ class TimerD41Tests(unittest.TestCase):
             [error],
         )
         self.assertEqual(_notice_messages(outcome), [])
-
-    def test_expired_iroh_projection_splits_and_unmasks(self) -> None:
-        for error in INFRA_ERRORS:
-            harness = TimerHarness("completed")
-            harness.replication_mode = "iroh"
-            harness.store.project_iroh_expiry.side_effect = error
-            with patch(
-                "pomodorough.timer_interaction_controller.capture_exception",
-            ) as capture:
-                outcome = harness.controller.tick()
-            capture.assert_called_once()
-            self.assertIs(capture.call_args[0][0], error)
-            self._assert_infra(outcome, error)
-            self.assertFalse(
-                any(isinstance(e, Synchronize) for e in outcome.effects),
-                "failure must not claim Synchronize success",
-            )
-            self.assertFalse(harness.controller.auto_finish_in_progress)
-        harness = TimerHarness("completed")
-        harness.replication_mode = "iroh"
-        harness.store.project_iroh_expiry.side_effect = ValueError("bad expiry")
-        with patch(
-            "pomodorough.timer_interaction_controller.capture_exception",
-        ) as capture:
-            outcome = harness.controller.tick()
-        capture.assert_not_called()
-        self.assertIn("bad expiry", _notice_messages(outcome))
-        self.assertFalse(
-            any(isinstance(e, Synchronize) for e in outcome.effects),
-        )
-
-    def test_expired_iroh_success_still_synchronizes(self) -> None:
-        harness = TimerHarness("completed")
-        harness.replication_mode = "iroh"
-        harness.store.project_iroh_expiry.side_effect = None
-        outcome = harness.controller.tick()
-        self.assertTrue(
-            any(isinstance(e, Synchronize) for e in outcome.effects),
-        )
-        self.assertTrue(
-            any(isinstance(e, LoadState) for e in outcome.effects),
-        )
 
     def test_primary_action_restart_splits(self) -> None:
         for error in INFRA_ERRORS:

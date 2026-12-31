@@ -40,6 +40,7 @@ from pomodorough.storage import Store, utc_timestamp
 from pomodorough.timer_state import build_timer_render_state
 from pomodorough.today_screen import TodayScreen
 from pomodorough.ui_views import MainWindowViewMixin
+from room_logs import exchange, join_room
 from test_immutable_reconcile_v2 import MemorySecretStore
 from test_real_breaks import _window
 
@@ -61,21 +62,6 @@ def _wheel_up(widget: object) -> QWheelEvent:
     )
     QApplication.sendEvent(widget, event)  # type: ignore[arg-type]
     return event
-
-
-def _sync_records_between(source: Store, target: Store, room_id: str) -> None:
-    entries, _ = source.iroh_inventory(room_id, None, 1024)
-    missing = target.missing_iroh_references(room_id, entries)
-    if not missing:
-        return
-    records = source.iroh_operations(room_id, missing)
-    missing_keys = {(m["domain"], m["id"]) for m in missing}
-    digests = {
-        (e["domain"], e["id"]): e["digest"]
-        for e in entries
-        if (e["domain"], e["id"]) in missing_keys
-    }
-    target.insert_remote_iroh_records(room_id, records, digests)
 
 
 class S3PeerGossipAndConcurrencyTests(unittest.IsolatedAsyncioTestCase):
@@ -338,11 +324,8 @@ class S4RemoteIrohPhaseAdvanceTests(unittest.TestCase):
         t0 = int(time.time() * 1000) - 60_000
         self.base_ms = t0 + 1_000
         self.linux.create_iroh_room(self.secret, "Shared", now_ms=t0)
-        self.windows.prepare_iroh_join(
-            self.room_id, self.secret, "Shared", "ep-linux", "ticket-linux", now_ms=t0
-        )
-        _sync_records_between(self.linux, self.windows, self.room_id)
-        self.windows.activate_joined_iroh_room(self.room_id)
+        self.linux.start_iroh_room_log()
+        join_room(self.linux, self.windows, self.room_id, self.secret)
 
     def tearDown(self) -> None:
         self.linux.close()
@@ -366,24 +349,24 @@ class S4RemoteIrohPhaseAdvanceTests(unittest.TestCase):
         base = self.base_ms
         for cycle in range(1, 4):
             self._finish_phase_on_linux("focus", base + cycle * 5_000)
-            _sync_records_between(self.linux, self.windows, self.room_id)
+            exchange(self.linux, self.windows, self.room_id)
             self.assertEqual(self.windows.load()["settings"]["selectedPhase"], "short_break")
             self._finish_phase_on_linux("short_break", base + cycle * 5_000 + 2_000)
-            _sync_records_between(self.linux, self.windows, self.room_id)
+            exchange(self.linux, self.windows, self.room_id)
             self.assertEqual(self.windows.load()["settings"]["selectedPhase"], "focus")
 
         self._finish_phase_on_linux("focus", base + 25_000)
-        _sync_records_between(self.linux, self.windows, self.room_id)
+        exchange(self.linux, self.windows, self.room_id)
         self.assertEqual(self.windows.load()["settings"]["selectedPhase"], "long_break")
 
         self._finish_phase_on_linux("long_break", base + 30_000)
-        _sync_records_between(self.linux, self.windows, self.room_id)
+        exchange(self.linux, self.windows, self.room_id)
         self.assertEqual(self.windows.load()["settings"]["selectedPhase"], "focus")
 
     def test_s4_remote_finish_preserves_manual_phase_selection(self) -> None:
         self.windows.set_selected_phase("long_break")
         self._finish_phase_on_linux("focus", self.base_ms + 5_000)
-        _sync_records_between(self.linux, self.windows, self.room_id)
+        exchange(self.linux, self.windows, self.room_id)
         self.assertEqual(self.windows.load()["settings"]["selectedPhase"], "long_break")
 
     def test_s4_batched_long_break_and_fifth_focus_advances_to_short_break(self) -> None:
@@ -392,26 +375,26 @@ class S4RemoteIrohPhaseAdvanceTests(unittest.TestCase):
             self._finish_phase_on_linux("focus", base + cycle * 5_000)
             self._finish_phase_on_linux("short_break", base + cycle * 5_000 + 2_000)
         self._finish_phase_on_linux("focus", base + 25_000)
-        _sync_records_between(self.linux, self.windows, self.room_id)
+        exchange(self.linux, self.windows, self.room_id)
         self.assertEqual(self.windows.load()["settings"]["selectedPhase"], "long_break")
 
         # Batched sync delivers long_break completion + 5th focus completion together.
         self._finish_phase_on_linux("long_break", base + 30_000)
         self._finish_phase_on_linux("focus", base + 35_000)
-        _sync_records_between(self.linux, self.windows, self.room_id)
+        exchange(self.linux, self.windows, self.room_id)
         self.assertEqual(self.windows.load()["settings"]["selectedPhase"], "short_break")
 
     def test_s4_out_of_order_focus_delivery_upgrades_short_break_to_long_break(self) -> None:
         base = self.base_ms
         # First peer delivers only the 4th (newest) focus session -> short_break.
         self._finish_phase_on_linux("focus", base + 25_000)
-        _sync_records_between(self.linux, self.windows, self.room_id)
+        exchange(self.linux, self.windows, self.room_id)
         self.assertEqual(self.windows.load()["settings"]["selectedPhase"], "short_break")
 
         # Second peer delivers earlier 3 focus sessions from the same day -> upgrades to long_break.
         for idx, offset in enumerate((5_000, 10_000, 15_000), start=1):
             self._finish_phase_on_linux("focus", base + offset + idx)
-        _sync_records_between(self.linux, self.windows, self.room_id)
+        exchange(self.linux, self.windows, self.room_id)
         self.assertEqual(self.windows.load()["settings"]["selectedPhase"], "long_break")
 
     def test_s4_local_fourth_focus_in_iroh_allows_batched_remote_advance(self) -> None:
@@ -420,7 +403,7 @@ class S4RemoteIrohPhaseAdvanceTests(unittest.TestCase):
         for cycle in range(1, 4):
             self._finish_phase_on_linux("focus", base + cycle * 5_000)
             self._finish_phase_on_linux("short_break", base + cycle * 5_000 + 2_000)
-        _sync_records_between(self.linux, self.windows, self.room_id)
+        exchange(self.linux, self.windows, self.room_id)
         # Complete 4th focus locally on Windows -> sets long_break + automaticPhaseAdvance.
         with patch("time.time", return_value=(base + 25_000) / 1000):
             self.windows.queue_command("start", None, "focus", durations, now_ms=base + 25_000)
@@ -430,12 +413,12 @@ class S4RemoteIrohPhaseAdvanceTests(unittest.TestCase):
             ).canonical_timer
             self.windows.queue_command("finish", timer, "focus", durations, now_ms=base + 26_000)
         self.assertEqual(self.windows.load()["settings"]["selectedPhase"], "long_break")
-        _sync_records_between(self.windows, self.linux, self.room_id)
+        exchange(self.windows, self.linux, self.room_id)
 
         # Remote peer finishes long_break + 5th focus in one batch -> Windows advances to short_break.
         self._finish_phase_on_linux("long_break", base + 30_000)
         self._finish_phase_on_linux("focus", base + 35_000)
-        _sync_records_between(self.linux, self.windows, self.room_id)
+        exchange(self.linux, self.windows, self.room_id)
         self.assertEqual(self.windows.load()["settings"]["selectedPhase"], "short_break")
 
     def test_s3_peers_timeout_does_not_abort_record_exchange(self) -> None:

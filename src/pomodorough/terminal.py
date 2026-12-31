@@ -239,11 +239,6 @@ class LocalTimer:
         )
         if not should_finish:
             return None
-        if self.store.replication_mode == "iroh" and not self.store.is_event_log_active():
-            self._store_action(
-                lambda: self.store.project_iroh_expiry(projection_now_ms)
-            )
-            return self.state(now_ms=projection_now_ms)
         self.issue(
             "finish",
             now_ms=projection_now_ms,

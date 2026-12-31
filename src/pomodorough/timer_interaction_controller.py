@@ -256,7 +256,7 @@ class TimerInteractionController:
             and timer.get("lastIntent", {}).get("type") != "finish"
         )
         if deadline_completed:
-            outcome = self._complete_expired_timer(context, timer)
+            outcome = self._complete_expired_timer()
             if pending_notice is None:
                 return outcome
             return done(*outcome.effects, pending_notice)
@@ -289,28 +289,10 @@ class TimerInteractionController:
             timer = self._current_timer_value(context)
         return context, timer
 
-    def _complete_expired_timer(
-        self,
-        context: TimerInteractionContext,
-        timer: dict[str, Any],
-    ) -> ControllerOutcome[None]:
+    def _complete_expired_timer(self) -> ControllerOutcome[None]:
         if self.auto_finish_in_progress:
             return done()
         self.auto_finish_in_progress = True
-        if context.replication_mode == "iroh" and not context.store.is_event_log_active():
-            try:
-                context.store.project_iroh_expiry(context.projection_now_ms)
-            except (OSError, sqlite3.Error, SharedCoreError) as error:
-                # D41: infra failure reports to Sentry; failure omits
-                # Synchronize so it is not masked as success.
-                capture_exception(error)
-                self.auto_finish_in_progress = False
-                return done(LoadState(), Render(), EmitFailure(error))
-            except ValueError as error:
-                self.auto_finish_in_progress = False
-                return done(LoadState(), Render(), EmitFailure(error))
-            self.auto_finish_in_progress = False
-            return done(LoadState(), Render(), Synchronize())
         self._ports.issue_command("finish", True)
         return done()
 

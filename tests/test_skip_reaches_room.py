@@ -17,6 +17,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
+from room_logs import exchange, join_room, recorded_event_ids
 from test_ui import FakeCloud, MemorySecretStore
 
 from pomodorough.shared_core import SharedCore, SharedCoreError
@@ -63,15 +64,6 @@ def stores(tmp_path: Path, core: SharedCore) -> Iterator[list[Store]]:
             store.close()
 
 
-def _exchange(source: Store, target: Store, room_id: str) -> None:
-    entries = source.iroh_inventory(room_id, None, 256)[0]
-    references = [{"domain": entry["domain"], "id": entry["id"]} for entry in entries]
-    digests = {(entry["domain"], entry["id"]): entry["digest"] for entry in entries}
-    target.insert_remote_iroh_records(
-        room_id, source.iroh_operations(room_id, references), digests
-    )
-
-
 def _start(store: Store, phase: str = "focus", now_ms: int = START_MS) -> None:
     store.set_selected_phase(phase)
     store.queue_command(
@@ -96,16 +88,22 @@ def _finish(store: Store) -> None:
     _advance_to(DONE_MS)
 
 
+def _create_room(store: Store) -> str:
+    room_id = store.create_iroh_room(SECRET, now_ms=START_MS)
+    store.start_iroh_room_log()
+    return room_id
+
+
 def _room_with_finished_focus(stores: list[Store]) -> str:
     skipping, receiving = stores
-    room_id = skipping.create_iroh_room(SECRET, now_ms=START_MS)
-    receiving.prepare_iroh_join(room_id, SECRET, None, "endpoint-a", "ticket-a")
+    room_id = _create_room(skipping)
     _start(skipping)
-    _exchange(skipping, receiving, room_id)
-    receiving.activate_joined_iroh_room(room_id)
+    join_room(skipping, receiving, room_id, SECRET)
     _advance_to(DONE_MS)
+    _queue_finish(skipping, DONE_MS)
+    # The other device can show the end before the finish reaches it.
+    receiving._event_log_runtime.install_current_projection()
     for store in stores:
-        assert store.project_iroh_expiry(DONE_MS)
         assert _phase(store) == "short_break"
         assert _timer(store)["status"] == "completed"
     return room_id
@@ -139,7 +137,7 @@ def test_skip_after_a_finished_focus_reaches_the_other_device(stores) -> None:
     assert _phase(skipping) == "focus"
     assert _timer(skipping) is None
 
-    _exchange(skipping, receiving, room_id)
+    exchange(skipping, receiving, room_id)
     assert _timer(receiving) is None
     assert _phase(receiving) == "focus"
     assert len(receiving.load()["snapshot"]["history"]) == 1
@@ -151,7 +149,7 @@ def test_a_received_skip_keeps_the_phase_the_user_chose(stores) -> None:
     receiving.set_selected_phase("long_break")
 
     _skip(skipping)
-    _exchange(skipping, receiving, room_id)
+    exchange(skipping, receiving, room_id)
 
     assert _timer(receiving) is None
     assert _phase(receiving) == "long_break"
@@ -159,18 +157,16 @@ def test_a_received_skip_keeps_the_phase_the_user_chose(stores) -> None:
 
 def test_a_received_skip_restores_the_phase_after_a_local_finish(stores) -> None:
     skipping, receiving = stores
-    room_id = skipping.create_iroh_room(SECRET, now_ms=START_MS)
-    receiving.prepare_iroh_join(room_id, SECRET, None, "endpoint-a", "ticket-a")
-    _exchange(skipping, receiving, room_id)
-    receiving.activate_joined_iroh_room(room_id)
+    room_id = _create_room(skipping)
+    join_room(skipping, receiving, room_id, SECRET)
     _start(receiving)
     _finish(receiving)
     assert _phase(receiving) == "short_break"
-    _exchange(receiving, skipping, room_id)
+    exchange(receiving, skipping, room_id)
     skipping.set_selected_phase("short_break")
 
     assert _skip(skipping) is True
-    _exchange(skipping, receiving, room_id)
+    exchange(skipping, receiving, room_id)
 
     assert _timer(receiving) is None
     assert _phase(receiving) == "focus"
@@ -217,7 +213,8 @@ def test_skip_of_a_timer_no_longer_on_the_board_changes_nothing(stores) -> None:
 
 
 def test_a_failed_clear_rolls_back_the_finish_and_the_phase(stores) -> None:
-    store = stores[0]
+    # This device shows the end of a session whose finish has not reached it.
+    store = stores[1]
     _room_with_finished_focus(stores)
     version = store.get_meta("selectedPhaseVersion", 0)
     pending = store.load()["pending"]
@@ -288,7 +285,7 @@ def _replace_timer(peer: Store, other: Store, room_id: str) -> str:
     _skip(peer)
     _start(peer, now_ms=DONE_MS + 1_000)
     _advance_to(DONE_MS + 2_000)
-    _exchange(peer, other, room_id)
+    exchange(peer, other, room_id)
     return _timer(peer, DONE_MS + 2_000)["id"]
 
 
@@ -344,11 +341,9 @@ def test_skip_button_clears_the_finished_timer_and_syncs(stores, window) -> None
 
 def _join_with_running_focus(stores: list[Store]) -> str:
     skipping, peer = stores
-    room_id = peer.create_iroh_room(SECRET, now_ms=START_MS)
-    skipping.prepare_iroh_join(room_id, SECRET, None, "endpoint-a", "ticket-a")
+    room_id = _create_room(peer)
     _start(peer)
-    _exchange(peer, skipping, room_id)
-    skipping.activate_joined_iroh_room(room_id)
+    join_room(peer, skipping, room_id, SECRET)
     return room_id
 
 
@@ -358,14 +353,14 @@ def test_skip_button_into_the_break_leaves_the_peer_on_its_break(
     skipping, peer = stores
     room_id = _join_with_running_focus(stores)
     _finish(peer)
-    _exchange(peer, skipping, room_id)
+    exchange(peer, skipping, room_id)
     skipping.set_selected_phase("focus")
     window._load_state()
     window._render()
     assert (window._selected_phase(), _phase(peer)) == ("focus", "short_break")
 
     window.today_screen.skip_requested.emit()
-    _exchange(skipping, peer, room_id)
+    exchange(skipping, peer, room_id)
 
     assert _phase(skipping) == _phase(peer) == "short_break"
     assert _timer(peer)["status"] == "completed"
@@ -380,7 +375,7 @@ def test_skip_button_goes_where_its_label_says_after_natural_expiry(
     window._select_phase("focus")
 
     window.today_screen.skip_requested.emit()
-    _exchange(skipping, peer, room_id)
+    exchange(skipping, peer, room_id)
 
     assert window._selected_phase() == _phase(skipping) == "short_break"
     assert _phase(peer) == "short_break"
@@ -404,7 +399,7 @@ def test_skip_button_follows_the_window_clock_after_the_system_clock_moves_back(
         with patch.object(window, "_show_failure") as failure:
             window.today_screen.skip_requested.emit()
         failure.assert_not_called()
-        _exchange(skipping, peer, room_id)
+        exchange(skipping, peer, room_id)
 
     assert window._selected_phase() == _phase(skipping) == "short_break"
     assert _timer(peer)["status"] == "completed"
@@ -425,7 +420,7 @@ def test_terminal_skip_follows_its_clock_after_the_system_clock_moves_back(
         assert controller.timer["status"] == "completed"
 
         controller._skip_typed_phase(None)
-        _exchange(skipping, peer, room_id)
+        exchange(skipping, peer, room_id)
 
     assert controller.selected_phase == _phase(skipping) == "short_break"
     assert _timer(peer)["status"] == "completed"
@@ -435,33 +430,32 @@ def test_terminal_skip_into_the_break_leaves_the_peer_on_its_break(stores) -> No
     skipping, peer = stores
     room_id = _join_with_running_focus(stores)
     _finish(peer)
-    _exchange(peer, skipping, room_id)
+    exchange(peer, skipping, room_id)
     skipping.set_selected_phase("focus")
     controller = LocalTimer(skipping)
     controller.reload(now_ms=DONE_MS)
     assert controller.selected_phase == "focus"
 
     controller._skip_typed_phase(DONE_MS)
-    _exchange(skipping, peer, room_id)
+    exchange(skipping, peer, room_id)
 
     assert controller.selected_phase == _phase(peer) == "short_break"
 
 
-@pytest.mark.parametrize("finished_early", [True, False])
+@pytest.mark.parametrize("peer_has_the_finish", [True, False])
 def test_skip_button_ignores_a_timer_the_peer_already_skipped(
-    stores, window, finished_early
+    stores, window, peer_has_the_finish
 ) -> None:
     pressing, peer = stores
     room_id = _room_with_finished_focus(stores)
-    if finished_early:
-        _queue_finish(pressing, DONE_MS)
-        _exchange(pressing, peer, room_id)
+    if peer_has_the_finish:
+        exchange(pressing, peer, room_id)
     window._load_state()
     window._render()
     _skip(peer)
-    _exchange(peer, pressing, room_id)
+    exchange(peer, pressing, room_id)
     assert window._selected_phase() == "short_break"
-    records = pressing.iroh_inventory(room_id, None, 256)[0]
+    records = recorded_event_ids(pressing)
 
     with patch.object(window, "_show_failure") as failure:
         window.today_screen.skip_requested.emit()
@@ -470,7 +464,7 @@ def test_skip_button_ignores_a_timer_the_peer_already_skipped(
     assert _phase(pressing) == _phase(peer) == "focus"
     assert window._selected_phase() == "focus"
     assert window.timer is None
-    assert pressing.iroh_inventory(room_id, None, 256)[0] == records
+    assert recorded_event_ids(pressing) == records
 
 
 def test_skip_button_with_a_stale_view_does_not_bring_the_timer_back(
@@ -481,13 +475,13 @@ def test_skip_button_with_a_stale_view_does_not_bring_the_timer_back(
     window._load_state()
     window._render()
     _skip(peer)
-    _exchange(peer, pressing, room_id)
-    records = pressing.iroh_inventory(room_id, None, 256)[0]
+    exchange(peer, pressing, room_id)
+    records = recorded_event_ids(pressing)
 
     with patch.object(window, "_load_state"):
         window.today_screen.skip_requested.emit()
 
-    assert pressing.iroh_inventory(room_id, None, 256)[0] == records
+    assert recorded_event_ids(pressing) == records
 
 
 def test_retrying_a_failed_skip_leaves_a_newer_timer_alone(stores, window) -> None:
@@ -503,7 +497,7 @@ def test_retrying_a_failed_skip_leaves_a_newer_timer_alone(stores, window) -> No
         window.today_screen.skip_requested.emit()
     newer_id = _replace_timer(peer, pressing, room_id)
     _queue_finish(peer, DONE_MS + 2_000)
-    _exchange(peer, pressing, room_id)
+    exchange(peer, pressing, room_id)
     window._load_state()
 
     window._apply_outcome(failure.call_args.args[0].retry())
@@ -522,10 +516,10 @@ def test_a_failed_skip_still_follows_the_peer(stores, window) -> None:
         patch("pomodorough.timer_interaction_controller.capture_exception"),
     ):
         window.today_screen.skip_requested.emit()
-    _exchange(pressing, peer, room_id)
+    exchange(pressing, peer, room_id)
 
     _skip(peer)
-    _exchange(peer, pressing, room_id)
+    exchange(peer, pressing, room_id)
 
     assert _timer(pressing) is None
     assert _phase(pressing) == _phase(peer) == "focus"
@@ -537,12 +531,12 @@ def test_terminal_skip_ignores_a_timer_the_peer_already_skipped(stores) -> None:
     controller = LocalTimer(pressing)
     controller.reload(now_ms=DONE_MS)
     _skip(peer)
-    _exchange(peer, pressing, room_id)
-    records = pressing.iroh_inventory(room_id, None, 256)[0]
+    exchange(peer, pressing, room_id)
+    records = recorded_event_ids(pressing)
 
     controller._skip_typed_phase(DONE_MS)
 
-    assert pressing.iroh_inventory(room_id, None, 256)[0] == records
+    assert recorded_event_ids(pressing) == records
     assert controller.selected_phase == "focus"
     assert controller.current_timer()["status"] == "idle"
 
@@ -575,11 +569,11 @@ def _peer_finishes_focus(stores: list[Store]) -> str:
 def test_a_skip_undoes_the_advance_a_peer_finish_made(stores) -> None:
     receiving, peer = stores
     room_id = _peer_finishes_focus(stores)
-    _exchange(peer, receiving, room_id)
+    exchange(peer, receiving, room_id)
     assert _phase(receiving) == "short_break"
 
     _skip(peer)
-    _exchange(peer, receiving, room_id)
+    exchange(peer, receiving, room_id)
 
     assert _timer(receiving) is None
     assert _phase(receiving) == _phase(peer) == "focus"
@@ -590,7 +584,7 @@ def test_a_finish_and_its_skip_in_one_exchange_leave_focus_selected(stores) -> N
     room_id = _peer_finishes_focus(stores)
 
     _skip(peer)
-    _exchange(peer, receiving, room_id)
+    exchange(peer, receiving, room_id)
 
     assert _timer(receiving) is None
     assert _phase(receiving) == _phase(peer) == "focus"
