@@ -51,7 +51,9 @@ def _distinct_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 def _json_object(raw: bytes, label: str) -> dict[str, Any]:
     try:
         decoded = json.loads(raw.decode("utf-8"), object_pairs_hook=_distinct_fields)
-    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as error:
+    except IrohProtocolError:
+        raise
+    except (ValueError, RecursionError) as error:
         raise IrohProtocolError(f"{label} must be a UTF-8 JSON object.") from error
     if not isinstance(decoded, dict):
         raise IrohProtocolError(f"{label} must be a UTF-8 JSON object.")

@@ -43,6 +43,10 @@ def _invite_text(raw: bytes) -> str:
     return INVITE_V3_PREFIX + b64url_encode(raw)
 
 
+# One digit more than Python turns into an integer.
+OVERSIZED_NUMBER = b'{"later": ' + b"9" * 4301 + b"}"
+
+
 def _signed(body: bytes, key_epoch: int = 1) -> bytes:
     signed = b"pomodorough-iroh-frame-v3\0" + struct.pack(">Q", key_epoch) + body
     return struct.pack(">I", len(body)) + hmac.new(SECRET, signed, hashlib.sha256).digest() + body
@@ -69,8 +73,9 @@ def test_invite_ignores_fields_from_a_later_app() -> None:
         b"[]",
         b"null",
         json.dumps(FIELDS).encode()[:-1] + b',"roomId":"other"}',
+        OVERSIZED_NUMBER,
     ],
-    ids=["empty", "bad-utf8", "bad-json", "list", "null", "duplicate-field"],
+    ids=["empty", "bad-utf8", "bad-json", "list", "null", "duplicate-field", "huge-number"],
 )
 def test_invite_payload_must_be_one_json_object(raw: bytes) -> None:
     with pytest.raises(IrohProtocolError):
@@ -171,7 +176,11 @@ def test_frame_body_larger_than_the_limit_is_not_sent() -> None:
         encode_epoch_frame(SECRET, 1, {"text": "x" * MAX_FRAME_BODY})
 
 
-@pytest.mark.parametrize("body", [b"[]", b"{", b"\xff", b'{"kind":"a","kind":"b"}'])
+@pytest.mark.parametrize(
+    "body",
+    [b"[]", b"{", b"\xff", b'{"kind":"a","kind":"b"}', OVERSIZED_NUMBER],
+    ids=["list", "bad-json", "bad-utf8", "duplicate-field", "huge-number"],
+)
 def test_signed_frame_still_needs_one_json_object(body: bytes) -> None:
     with pytest.raises(IrohProtocolError):
         decode_epoch_frame(_signed(body), SECRET, 1)
