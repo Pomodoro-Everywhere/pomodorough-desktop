@@ -12,7 +12,7 @@ from typing import Any
 from .core import PHASES, parse_timestamp_ms, task_from_title
 from .event_log_scopes import EventLogScopes
 from .event_log_sync import EventLogSyncStore, _normalize_response
-from .sealed_history import HeldSegments, SealedRows, segment_refs
+from .sealed_history import DownloadedSegments, HeldSegments, SealedRows, segment_refs
 from .selected_phase import advance_after_peer_finish, return_to_focus_after_peer_clear
 from .storage_model import DELIVERY_QUEUE_DOMAINS, _default_shared_core
 from .storage_projection_checkpoint import delete_projection_checkpoint
@@ -383,7 +383,7 @@ class EventLogRuntime:
         self,
         response: dict[str, Any],
         request: dict[str, Any],
-        segments: dict[str, Any] | None = None,
+        segments: DownloadedSegments | None = None,
     ) -> dict[str, Any]:
         validate_v2_page(response, request)
         marker = self._account_cutover()
@@ -391,9 +391,11 @@ class EventLogRuntime:
         log_store = self._log_store()
         with self._store._immediate_transaction():
             now_ms = int(response["serverTimeMs"])
-            sample = self._calibrate_clock_locked(now_ms)
+            sample = self._calibrate_clock_locked(
+                now_ms, segments.page_received_monotonic_ms if segments else None
+            )
             log_store.sealed_history.store_for_page(
-                response, self._refs_before_page(log_store), segments or {}
+                response, self._refs_before_page(log_store), segments.bodies if segments else {}
             )
             outcome, healed = self._apply_page_locked(log_store, response)
             log_store.sealed_history.keep_only(
@@ -491,9 +493,13 @@ class EventLogRuntime:
         log_store._save_engine_state(preserved)
         return outcome, True
 
-    def _calibrate_clock_locked(self, server_time_ms: int) -> dict[str, int] | None:
+    def _calibrate_clock_locked(
+        self, server_time_ms: int, received_monotonic_ms: int | None = None
+    ) -> dict[str, int] | None:
         physical_ms = int(time.time() * 1000)
         monotonic_ms = time.monotonic_ns() // 1_000_000
+        if received_monotonic_ms is not None:
+            server_time_ms += max(0, monotonic_ms - received_monotonic_ms)
         offset_ms = int(server_time_ms) - physical_ms
         if physical_ms < 1 or abs(offset_ms) > _MAX_SAFE_INT or server_time_ms > _MAX_SAFE_INT:
             return None

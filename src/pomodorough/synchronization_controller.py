@@ -21,6 +21,7 @@ from .controller_outcomes import (
     done,
 )
 from .failure_notice import describe_failure
+from .sealed_history import DownloadedSegments
 from .sentry_monitoring import capture_exception
 from .shared_core import SharedCoreError
 
@@ -180,7 +181,7 @@ class SynchronizationController:
         return done(SetAccountState(False), Synchronize())
 
     def apply_sync_v2(
-        self, response: dict[str, Any], segments: dict[str, Any] | None = None
+        self, response: dict[str, Any], segments: DownloadedSegments | None = None
     ) -> ControllerOutcome[None]:
         context = self._context()
         request = self.sync_request

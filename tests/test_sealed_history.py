@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import io
 import json
+import time
 import urllib.parse
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -15,7 +16,7 @@ import pytest
 
 from pomodorough import network
 from pomodorough.cloud_request_errors import ApiError
-from pomodorough.sealed_history import HeldSegments
+from pomodorough.sealed_history import DownloadedSegments, HeldSegments
 from pomodorough.shared_core import SharedCore, SharedCoreError
 from pomodorough.storage import Store
 from pomodorough.synchronization_controller import SynchronizationController
@@ -104,7 +105,8 @@ def store(tmp_path: Path, core: _CountingCore, account: _Account) -> Iterator[St
 
 
 def _sync(store: Store, page: dict[str, Any], segments: dict[str, Any] | None = None) -> dict[str, Any]:
-    return store.apply_v2_sync(page, store.v2_sync_payload(), segments)
+    downloaded = DownloadedSegments(segments or {}, time.monotonic_ns() // 1_000_000)
+    return store.apply_v2_sync(page, store.v2_sync_payload(), downloaded)
 
 
 def _shown(store: Store) -> list[dict[str, Any]]:
@@ -195,6 +197,7 @@ def test_a_late_action_on_a_sealed_session_uses_the_stored_months(store: Store, 
     reduces = [call.args[2] for call in dispatch.call_args_list if call.args[1] == "eventLog.reduce.v1"]
     assert any(len(payload.get("segments") or ()) == 2 for payload in reduces)
     assert sorted(_timer_ids(store)) == TIMERS
+    assert [row["elapsedMs"] for row in _shown(store) if row["id"] == TIMERS[0]] == [1000]
 
 
 def _tampered(segments: dict[str, Any]) -> dict[str, Any]:
@@ -408,6 +411,29 @@ def test_a_sync_downloads_only_the_months_this_device_does_not_hold(store: Store
     _lose(store, second)
     cloud.sync_v2(store.v2_sync_payload(), store.v2_held_segments())
     assert server.calls == [("POST", "/api/v2/sync"), bodies[1]]
+
+
+def test_a_slow_month_download_does_not_hold_back_the_trusted_clock(store: Store, account: _Account) -> None:
+    _qt_app()
+    server = _SyncServer(account)
+    answer = server.request
+    elapsed_ms = 0
+
+    def slow_request(method: str, url: str, payload: Any = None, **kwargs: Any) -> dict[str, Any]:
+        nonlocal elapsed_ms
+        elapsed_ms += 60_000 if "/segments/" in url else 0
+        return answer(method, url, payload, **kwargs)
+
+    server.request = slow_request  # type: ignore[method-assign]
+    controller = _controller(store, server.cloud(), [])
+    started_ns = time.monotonic_ns()
+    with (
+        patch("time.time", side_effect=lambda: (account.now_ms + elapsed_ms) / 1000),
+        patch("time.monotonic_ns", side_effect=lambda: started_ns + elapsed_ms * 1_000_000),
+    ):
+        controller.sync()
+        assert elapsed_ms == 120_000
+        assert store._trusted_now_ms() == account.now_ms + elapsed_ms
 
 
 def test_a_failed_month_download_keeps_the_page_for_the_next_sync(store: Store, account: _Account) -> None:

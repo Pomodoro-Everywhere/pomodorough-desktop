@@ -66,7 +66,7 @@ from .network_session import (
 )
 from .day_plan import PlanBatch
 from .task_completions import CompletionBatch
-from .sealed_history import HeldSegments
+from .sealed_history import DownloadedSegments, HeldSegments
 from .secure_store import (
     PlatformSecretStore,
     SecretStore,
@@ -1943,12 +1943,14 @@ class CloudService(QObject):
             return
         self.status_changed.emit(self.strings.text("cloud.status.syncing"))
 
-        def synchronize() -> tuple[dict[str, Any], dict[str, Any]]:
+        def synchronize() -> tuple[dict[str, Any], DownloadedSegments]:
             page = self._authorized_request("POST", "/api/v2/sync", payload)
+            received_ms = time.monotonic_ns() // 1_000_000
             missing = held_segments.missing_for(page) if held_segments else ()
-            return page, {segment_id: self._history_segment(segment_id) for segment_id in missing}
+            bodies = {segment_id: self._history_segment(segment_id) for segment_id in missing}
+            return page, DownloadedSegments(bodies, received_ms)
 
-        def synchronized(result: tuple[dict[str, Any], dict[str, Any]]) -> None:
+        def synchronized(result: tuple[dict[str, Any], DownloadedSegments]) -> None:
             note_cloud_credential_recovery()
             self._event_log_stream = True
             self.sync_v2_ready.emit(*result)

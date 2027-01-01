@@ -40,6 +40,14 @@ class HeldSegments:
         return sorted(_refs_after_page(page, self.current_refs).keys() - self.segment_ids)
 
 
+@dataclass(frozen=True, slots=True)
+class DownloadedSegments:
+    """The bodies a page needs, and when the page itself arrived, before their download."""
+
+    bodies: dict[str, Any]
+    page_received_monotonic_ms: int
+
+
 @dataclass(slots=True)
 class SealedRows:
     """The last projected rows, kept in memory because sealed months rarely change."""

@@ -28,7 +28,7 @@ from .core import (
 from .day_plan import DayPlanStorage, PlanBatch
 from .event_log_runtime import EventLogRuntime
 from .pending_task_deletion import PENDING_TASK_DELETION_KEY
-from .sealed_history import HeldSegments
+from .sealed_history import DownloadedSegments, HeldSegments
 from .secure_store import PlatformSecretStore, SecretMutationJournal
 from .shared_core import (
     DayPlanResult,
@@ -565,7 +565,7 @@ class Store:
         self,
         response: dict[str, Any],
         request: dict[str, Any],
-        segments: dict[str, Any] | None = None,
+        segments: DownloadedSegments | None = None,
     ) -> dict[str, Any]:
         return self._event_log_runtime.apply_sync_response(response, request, segments)
 
