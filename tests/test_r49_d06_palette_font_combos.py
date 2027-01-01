@@ -14,6 +14,7 @@ from PySide6.QtGui import QColor, QFont, QIcon, QPalette
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 from unittest.mock import patch
 
+from pomodorough.core import task_from_title
 from pomodorough.shared_core import SharedCore
 from pomodorough.storage import Store
 from pomodorough.ui import MainWindow
@@ -56,11 +57,18 @@ def _main_window(app: QApplication, tmp_path):
         window = MainWindow(store, cloud, QIcon(), locale="en")
     window.tick_timer.stop()
     window.sync_timer.stop()
-    tasks = [{"id": f"task-{i}", "title": f"Task {i}"} for i in range(3)]
-    window.tasks = tasks
-    window.tasks_screen.render(tasks, [], mutations_enabled=True)
-    window.resize(640, 360)
+    for i in range(3):
+        task = task_from_title(f"Task {i}")
+        store.queue_task_operation("upsert", task)
+    window._load_state()
+    for task in window.tasks:
+        store.apply_day_plan_action(
+            {"type": "plan", "taskId": task["id"], "position": "last", "anchorTaskId": None},
+            tasks=window.tasks,
+        )
+    window.resize(900, 600)
     window.show()
+    window._render()
     _process(app, 6)
     try:
         yield window
@@ -117,7 +125,7 @@ def test_palette_then_font_refreshes_to_new_scale(app, tmp_path):
                 QApplication.setFont(scaled)
                 _process(app, 8)
                 assert "font-size: 18.0pt" in _root_block(window.styleSheet())
-                assert window.task_table.rowHeight(0) > 40
+                assert window.today_screen.first_today_row().sizeHint().height() > 35
             finally:
                 QApplication.setPalette(QApplication.style().standardPalette())
                 _process(app)

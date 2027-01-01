@@ -95,6 +95,45 @@ def test_dial_labels_contrast_across_fallback_font_families(font_family, phase, 
     assert min(ratios.values()) >= TEXT_CONTRAST, (font_family, phase, progress, ratios)
 
 
+@pytest.mark.parametrize("phase", ["focus", "short_break", "long_break"])
+@pytest.mark.parametrize("task_text", ["Write report", "Very long task title that must elide cleanly inside the foothills"])
+def test_dial_task_caption_keeps_contrast_in_foothills_and_omits_when_empty(phase, task_text):
+    canvas = QImage(320, 320, QImage.Format.Format_RGB32)
+    geometry = _ClockGeometry(320, QRectF(0, 0, 320, 320), QPointF(160, 160), 160)
+    painter = ContrastPainter(canvas)
+    try:
+        renderer = _ClockRenderer(
+            painter, geometry, time_text="25:00", phase_text=phase, phase_id=phase,
+            status_text="", progress=0.5, dots=2, task_text=task_text,
+        )
+        with patch.object(renderer, "_effective_progress", return_value=0.5):
+            renderer.paint()
+    finally:
+        painter.end()
+    # One extra text entry beyond the 6 empty-task entries (time, phase, 4 dots).
+    assert len(painter.ratios) == 7, painter.ratios
+    assert min(painter.ratios.values()) >= TEXT_CONTRAST, (phase, task_text, painter.ratios)
+
+
+def test_dial_task_caption_changes_lower_band_pixels_and_compact_readout_includes_task():
+    clock = ClockWidget()
+    clock.resize(320, 320)
+    try:
+        clock.set_state("25:00", "Focus", "RUNNING", 0.5, 25, 2, phase_id="focus")
+        without_task = clock.grab().toImage()
+        clock.set_task_text("Prepare slides")
+        with_task = clock.grab().toImage()
+        assert without_task != with_task
+        assert "Prepare slides" in clock.accessibleDescription()
+        clock.set_compact_readout(True)
+        tall = clock.sizeHint().height()
+        clock.set_task_text("")
+        short = clock.sizeHint().height()
+        assert tall > short
+    finally:
+        clock.deleteLater()
+
+
 @pytest.mark.parametrize("status, symbol", [("running", "▶︎"), ("paused", "⏸︎")])
 def test_dial_speaks_the_status_behind_the_symbol(status, symbol):
     clock = ClockWidget()

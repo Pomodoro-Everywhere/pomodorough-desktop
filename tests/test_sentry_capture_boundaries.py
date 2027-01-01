@@ -28,13 +28,11 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 from pomodorough import oauth_production_signoff
-from pomodorough.core import task_from_title
 from pomodorough.iroh_network import EndpointKeyStore, IrohService
 from pomodorough.iroh_protocol import room_id_for_secret, valid_room_id
 from pomodorough.network import TokenStore
 from pomodorough.secure_store import SecureStoreError
 from pomodorough.storage import Store
-from pomodorough.storage_replication_projection import ReplicatedStateProjection
 
 
 class _MemorySecretStore:
@@ -228,7 +226,6 @@ class ExpectedSilenceTests(unittest.TestCase):
                     service._room_id = "room-identifier"
                     service._endpoint = SimpleNamespace(connect=AsyncMock())
                     service._store = SimpleNamespace(
-                        capture_local_iroh_records=Mock(),
                         iroh_peers=Mock(
                             return_value=[{
                                 "endpointTicket": "ticket",
@@ -378,45 +375,6 @@ class PendingUuid7SkipTests(unittest.TestCase):
             self.assertNotIn(legacy, identifiers)
 
 
-class ProjectionUnknownTitleSilenceTests(unittest.TestCase):
-    def _inputs(
-        self, title: str, task_id: str
-    ) -> tuple[dict, dict, list, dict]:
-        projection = ReplicatedStateProjection.__new__(ReplicatedStateProjection)
-        genesis: dict = {"tasks": [], "hlcWallMs": 1, "hlcCounter": 0}
-        records = [{
-            "domain": "task",
-            "deviceId": "device-a",
-            "operation": {
-                "id": "op-1",
-                "type": "upsert",
-                "title": title,
-                "taskId": task_id,
-                "hlcWallMs": 2,
-                "hlcCounter": 0,
-            },
-        }]
-        with patch.object(
-            ReplicatedStateProjection,
-            "_validated_room_records",
-            return_value=(records, genesis),
-        ):
-            return projection._projection_inputs("room-1")
-
-    def test_blank_foreign_title_skips_only_the_shortcut(self) -> None:
-        _genesis, pending, _clocks, known_tasks = self._inputs("", "task-1")
-        self.assertEqual(len(pending["taskOperations"]), 1)
-        self.assertEqual(known_tasks, {})
-
-    def test_valid_title_still_populates_known_tasks(self) -> None:
-        task = task_from_title("Hello")
-        _genesis, pending, _clocks, known_tasks = self._inputs(
-            "Hello", task["id"]
-        )
-        self.assertEqual(len(pending["taskOperations"]), 1)
-        self.assertEqual(known_tasks, {task["id"]: task})
-
-
 class RoomIdValidatorSilenceTests(unittest.TestCase):
     def test_malformed_ids_are_plain_false(self) -> None:
         valid = room_id_for_secret(bytes(range(32)))
@@ -505,52 +463,6 @@ class IrohHandshakeSilenceTests(unittest.TestCase):
         asyncio.run(scenario())
 
 
-class IrohServeRequestsSilenceTests(unittest.TestCase):
-    def test_peer_disconnect_stays_silent_and_closes(self) -> None:
-        async def scenario() -> None:
-            with TemporaryDirectory() as directory:
-                service = _iroh_service(directory)
-                try:
-                    service._generation = 9
-                    connection = MagicMock()
-                    connection.close_reason.return_value = None
-                    connection.accept_bi = AsyncMock(
-                        side_effect=RuntimeError("peer gone")
-                    )
-                    with patch(
-                        "pomodorough.iroh_network.capture_exception"
-                    ) as capture:
-                        await service._serve_requests(connection, 9)
-                    capture.assert_not_called()
-                    connection.close.assert_called_once_with(0, b"connection ended")
-                finally:
-                    service._loop = None
-                    service._thread = None
-
-        asyncio.run(scenario())
-
-    def test_idle_timeout_returns_without_capture_or_close(self) -> None:
-        async def scenario() -> None:
-            with TemporaryDirectory() as directory:
-                service = _iroh_service(directory)
-                try:
-                    service._generation = 9
-                    connection = MagicMock()
-                    connection.close_reason.return_value = None
-                    connection.accept_bi = AsyncMock(side_effect=TimeoutError())
-                    with patch(
-                        "pomodorough.iroh_network.capture_exception"
-                    ) as capture:
-                        await service._serve_requests(connection, 9)
-                    capture.assert_not_called()
-                    connection.close.assert_not_called()
-                finally:
-                    service._loop = None
-                    service._thread = None
-
-        asyncio.run(scenario())
-
-
 class LowTriageSilenceTests(unittest.TestCase):
     def test_d26_mirror_write_failure_stays_silent(self) -> None:
         with TemporaryDirectory() as directory:
@@ -596,28 +508,6 @@ class LowTriageSilenceTests(unittest.TestCase):
 
 
 class D28SilenceTests(unittest.TestCase):
-    def test_serve_requests_disconnect_stays_silent_and_closes(self) -> None:
-        async def scenario() -> None:
-            with TemporaryDirectory() as directory:
-                service = _iroh_service(directory)
-                try:
-                    service._generation = 11
-                    connection = MagicMock()
-                    connection.close_reason.return_value = None
-                    connection.accept_bi = AsyncMock(
-                        side_effect=RuntimeError("peer gone")
-                    )
-                    with patch(
-                        "pomodorough.iroh_network.capture_exception"
-                    ) as capture:
-                        await service._serve_requests(connection, 11)
-                    capture.assert_not_called()
-                    connection.close.assert_called_once_with(0, b"connection ended")
-                finally:
-                    service._loop = None
-                    service._thread = None
-
-        asyncio.run(scenario())
 
     def test_storage_chmod_failure_stays_silent_d28(self) -> None:
         with TemporaryDirectory() as directory:
@@ -663,25 +553,23 @@ class D32SampledCaptureDecisionTests(unittest.TestCase):
     def test_iroh_silences_carry_sampled_capture_reasoning(self) -> None:
         source = (Path(__file__).parents[1] / "src" / "pomodorough"
                   / "iroh_network.py").read_text(encoding="utf-8")
-        # Four hot peer-driven boundaries (accept_next, handshake,
-        # serve_requests, per-peer sync) stay silent by intent. Each must
+        # Three hot peer-driven boundaries (accept_next, handshake,
+        # per-peer sync) stay silent by intent. Each must
         # carry an explicit D30 sampled-capture decision so a future edit
         # cannot silently drop the reasoning.
         self.assertGreaterEqual(
-            source.count("D30 sampled-capture decision"), 4,
+            source.count("D30 sampled-capture decision"), 3,
             "each iroh silence needs a D30 sampled-capture decision comment",
         )
         self.assertIn("no sampled", source.lower())
 
     def test_d30_silences_report_through_existing_boundaries(self) -> None:
         # Behavior proof lives in the targeted silence tests above; this
-        # pins the contract: the four D30 sites must not capture.
+        # pins the contract: the three D30 sites must not capture.
         self.assertTrue(hasattr(IrohAcceptNextTransientSilenceTests,
                                 "test_accept_next_failure_stays_silent_and_continues"))
         self.assertTrue(hasattr(IrohHandshakeSilenceTests,
                                 "test_handshake_failure_with_clean_refusal_stays_silent"))
-        self.assertTrue(hasattr(IrohServeRequestsSilenceTests,
-                                "test_peer_disconnect_stays_silent_and_closes"))
         self.assertTrue(hasattr(ExpectedSilenceTests, "test_sync_per_peer_failure_stays_silent"))
 
 

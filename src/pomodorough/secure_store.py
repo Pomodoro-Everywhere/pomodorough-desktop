@@ -526,6 +526,13 @@ class PlatformSecretStore:
             return
         self._require_tool()
         result = self._run(self._command("delete", key))
+        # secret-tool clear also exits silently with 1 when nothing matched.
+        if self._lookup_not_found(result) and not result.stdout:
+            lookup = self._run(self._command("find", key))
+            if self._lookup_not_found(lookup) and not lookup.stdout:
+                return
+            if lookup.returncode != 0:
+                raise self._linux_service_error(lookup)
         if result.returncode != 0:
             raise self._linux_service_error(result)
 

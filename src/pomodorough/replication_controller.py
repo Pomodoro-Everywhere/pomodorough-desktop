@@ -23,7 +23,12 @@ from .controller_outcomes import (
 )
 from .destructive_confirmation import confirm_destructive_action
 from .failure_notice import describe_failure
-from .iroh_protocol import IrohProtocolError, parse_invite, room_id_for_secret
+from .iroh_protocol import (
+    IrohProtocolError,
+    UnsupportedInviteVersionError,
+    room_id_for_secret,
+)
+from .iroh_v3_join import parse_room_invite
 from .sentry_monitoring import (
     add_domain_breadcrumb,
     capture_exception,
@@ -74,6 +79,7 @@ class ReplicationPorts:
     invite_text: Callable[[], str]
     clear_invite_input: Callable[[], None]
     iroh_failure: Callable[[str], None]
+    room_completions: Callable[[str], list[dict[str, Any]]]
 
 
 class ReplicationController:
@@ -131,8 +137,23 @@ class ReplicationController:
                 ShowStatus(context.strings.text("network.iroh_not_packaged")),
                 RenderNetwork(),
             )
-        context.iroh.start_room(room_id)
-        return done()
+        return self._start_iroh_room(room_id)
+
+    def _start_iroh_room(
+        self, room_id: str, *, emit_invite: bool = False
+    ) -> ControllerOutcome[None]:
+        """Opens the room's route. A room without its own event log gets one first."""
+        context = self._context()
+        without_log = not context.store.is_event_log_active()
+        if without_log:
+            try:
+                context.store.start_iroh_room_log(self._ports.room_completions(room_id))
+            except (OSError, sqlite3.Error, SharedCoreError, ValueError) as error:
+                capture_exception(error)
+                self.iroh_status = context.strings.text("network.unavailable")
+                return done(EmitFailure(error), RenderNetwork())
+        context.iroh.start_room(room_id, emit_invite=emit_invite)
+        return done(LoadState(), Render()) if without_log else done()
 
     @_workspace_transition
     def replication_mode_changed(self, selection: int | str) -> ControllerOutcome[None]:
@@ -164,8 +185,9 @@ class ReplicationController:
         previous = self.mode
         self.mode = mode
         self._record_mode_switch(previous, mode, cancelled_join=cancelled_join)
-        self._activate_replication_mode_value(previous, mode)
-        return done(LoadState(), Render())
+        started = self._activate_replication_mode_value(previous, mode)
+        failures = (effect for effect in started.effects if isinstance(effect, EmitFailure))
+        return done(*failures, LoadState(), Render())
 
     def _record_mode_switch(
         self, previous: str, mode: str, *, cancelled_join: bool
@@ -267,15 +289,11 @@ class ReplicationController:
         if connection is None:
             return False
         room = connection.execute(
-            "SELECT room_id, conflict FROM iroh_rooms WHERE EXISTS "
-            "(SELECT 1 FROM iroh_records AS records WHERE records.room_id = "
-            "iroh_rooms.room_id AND records.domain = 'genesis' AND "
-            "records.operation_id = 'genesis') ORDER BY created_at_ms DESC LIMIT 1"
+            "SELECT room_id FROM iroh_rooms WHERE workspace != '' "
+            "ORDER BY created_at_ms DESC LIMIT 1"
         ).fetchone()
         if room is None:
             return False
-        if room["conflict"] is not None:
-            raise ValueError("Saved Iroh room requires repair before activation.")
         room_id = str(room["room_id"])
         if room_id_for_secret(store.iroh_room_secret(room_id)) != room_id:
             raise ValueError("Saved Iroh room secret does not match room identity.")
@@ -285,11 +303,13 @@ class ReplicationController:
     def activate_replication_mode(
         self, previous: str, mode: str
     ) -> ControllerOutcome[None]:
-        if not self.iroh_join_pending:
-            self._activate_replication_mode_value(previous, mode)
-        return done()
+        if self.iroh_join_pending:
+            return done()
+        return self._activate_replication_mode_value(previous, mode)
 
-    def _activate_replication_mode_value(self, previous: str, mode: str) -> None:
+    def _activate_replication_mode_value(
+        self, previous: str, mode: str
+    ) -> ControllerOutcome[None]:
         context = self._context()
         if mode != "centralized":
             self.cloud_restore_after_iroh_stop = False
@@ -303,7 +323,8 @@ class ReplicationController:
         if mode == "iroh" and context.iroh is not None:
             room_id = context.store.active_iroh_room_id
             if room_id:
-                context.iroh.start_room(room_id)
+                return self._start_iroh_room(room_id)
+        return done()
 
     @_workspace_transition
     def create_iroh_room(
@@ -342,8 +363,7 @@ class ReplicationController:
         context.cloud.cancel_restore()
         self._ports.set_replication_mode(self.mode)
         self._ports.apply_outcome(done(LoadState(), Render()))
-        context.iroh.start_room(room_id, emit_invite=True)
-        return done()
+        return self._start_iroh_room(room_id, emit_invite=True)
 
     @_workspace_transition
     def join_iroh_room(
@@ -363,7 +383,7 @@ class ReplicationController:
                 if isinstance(requested_invite, str)
                 else self._ports.invite_text().strip()
             )
-            invite = parse_invite(invite_text)
+            invite = parse_room_invite(invite_text)
             if self.iroh_join_pending:
                 return done(EmitNotice(context.strings.text("network.wait_join")))
             context.store.prepare_iroh_join(
@@ -378,6 +398,10 @@ class ReplicationController:
             # IrohProtocolError subclasses ValueError and stays validation-only.
             capture_exception(error)
             return done(EmitFailure(error))
+        except UnsupportedInviteVersionError:
+            return done(
+                EmitNotice(context.strings.text("network.iroh_invite_update_required"))
+            )
         except (IrohProtocolError, ValueError):
             # The invite text is the user's own input; name what to change.
             return done(EmitNotice(context.strings.text("network.iroh_invite_invalid")))
@@ -399,7 +423,7 @@ class ReplicationController:
         try:
             context.cloud.cancel_restore()
             self._ports.apply_outcome(done(RenderNetwork()))
-            context.iroh.join_room(invite)
+            context.iroh.join_room(invite, self._ports.room_completions(invite.room_id))
         except Exception as error:
             # D32: join infrastructure failure is unexpected after invite
             # validation, so report it staying non-fatal. User-visible
@@ -483,14 +507,6 @@ class ReplicationController:
     def sync_iroh_now(self) -> ControllerOutcome[None]:
         context = self._context()
         if context.iroh is not None:
-            try:
-                context.store.capture_local_iroh_records()
-            except (OSError, sqlite3.Error, SharedCoreError) as error:
-                # D41: infra failure reports to Sentry, still notice-only.
-                capture_exception(error)
-                return done(EmitFailure(error, self.sync_iroh_now))
-            except ValueError as error:
-                return done(EmitFailure(error))
             context.iroh.sync_now()
         return done()
 

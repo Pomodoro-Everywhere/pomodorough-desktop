@@ -21,7 +21,30 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-DESTINATIONS = ("timer", "tasks", "arrivals", "network")
+DESTINATIONS = ("today", "mountains")
+
+LEGACY_ROUTES: dict[str | int, tuple[int, bool]] = {
+    "today": (0, False),
+    "timer": (0, False),
+    "tasks": (0, False),
+    "mountains": (1, False),
+    "history": (1, False),
+    "arrivals": (1, False),
+    "settings": (2, False),
+    "network": (2, True),
+    "sync": (2, True),
+    "account": (2, True),
+    0: (0, False),
+    1: (1, False),
+    2: (2, False),
+    3: (2, True),
+}
+
+
+def resolve_route(route: str | int) -> tuple[int, bool]:
+    """Map current or legacy routes (timer/tasks/history/network) to (page_index, focus_sync)."""
+    key: str | int = route.strip().lower() if isinstance(route, str) else route
+    return LEGACY_ROUTES.get(key, (0, False))
 
 
 class ScreenNavigation(QWidget):
@@ -87,6 +110,17 @@ class ScreenNavigation(QWidget):
 
     def select(self, index: int) -> None:
         """Mark a screen as current without requesting navigation to it."""
+        if not 0 <= index < len(self.buttons):
+            self._selecting = True
+            try:
+                self.group.setExclusive(False)
+                for button in self.buttons:
+                    button.setChecked(False)
+                self.group.setExclusive(True)
+            finally:
+                self._selecting = False
+            self._current = 0
+            return
         self._selecting = True
         try:
             self.buttons[index].setChecked(True)
@@ -144,15 +178,29 @@ class ScreenNavigation(QWidget):
     def _show_menu_label(self, width: int | None) -> None:
         self._menu_label_width = width
         label = self.buttons[self._current].text()
-        shown = label
-        if width is not None:
-            room = max(0, width - self._menu_chrome_width())
-            metrics = self.menu_button.fontMetrics()
-            shown = metrics.elidedText(label, Qt.TextElideMode.ElideRight, room)
+        if width is None:
+            self.menu_button.setMaximumWidth(16_777_215)
+            shown = label
+        else:
+            self.menu_button.setMaximumWidth(max(1, width))
+            shown = self._elided_menu_label(label, width)
         if self.menu_button.text() != shown:
             self.menu_button.setText(shown)
         # An elided label keeps the full destination name one hover away.
         self.menu_button.setToolTip(label if shown != label else "")
+
+    def _elided_menu_label(self, label: str, width: int) -> str:
+        metrics = self.menu_button.fontMetrics()
+        room = max(0, width - self._menu_chrome_width())
+        shown = metrics.elidedText(label, Qt.TextElideMode.ElideRight, room)
+        for _ in range(2):
+            self.menu_button.setText(shown)
+            overshoot = self.menu_button.minimumSizeHint().width() - width
+            if overshoot <= 0 or room <= 0:
+                break
+            room = max(0, room - overshoot)
+            shown = metrics.elidedText(label, Qt.TextElideMode.ElideRight, room)
+        return shown
 
     def _menu_chrome_width(self) -> int:
         """Menu button width spent on padding, border and the menu arrow."""

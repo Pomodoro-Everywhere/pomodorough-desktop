@@ -125,6 +125,27 @@ class BoardCompletions:
                 self.blocked = True
                 raise OSError("Task board preferences were not saved.")
 
+    def record_v2_toggle(self, task_id: str, done: bool) -> None:
+        if self.blocked:
+            raise OSError("Task completion journal is unavailable.")
+        key = task_id.lower()
+        previous = self.records.get(key, {})
+        stamp = max(int(time.time() * 1000), previous.get("updatedAtMs", 0) + 1)
+        self.records[key] = _edit(key, done, stamp)
+        self.pending.discard(key)
+        self.save()
+
+    def install_v2_completions(self, rows: list[dict[str, Any]]) -> None:
+        if self.blocked:
+            return
+        self.records = {
+            str(row["taskId"]).lower(): dict(row, taskId=str(row["taskId"]).lower())
+            for row in rows
+            if isinstance(row, dict) and _validated(row)
+        }
+        self.pending.clear()
+        self.save()
+
     def toggle(self, task_id: str) -> None:
         if self.blocked:
             raise OSError("Task completion journal is unavailable.")

@@ -19,6 +19,7 @@ from .controller_outcomes import (
     ControllerOutcome,
     EmitFailure,
     EmitNotice,
+    NoteRefusedChanges,
     EmitTaskFailure,
     LoadState,
     MaybeAutoStartBreak,
@@ -32,7 +33,7 @@ from .controller_outcomes import (
     Synchronize,
     TaskChange,
 )
-from .core import TERMINAL_STATUSES
+from .core import parse_timestamp_ms
 from .network import CloudService
 from .replication_controller import (
     ReplicationContext,
@@ -41,6 +42,7 @@ from .replication_controller import (
 )
 from .shared_core import ProjectionApplyV2, SharedCoreError
 from .sentry_monitoring import add_domain_breadcrumb, capture_exception
+from .storage_completion import presented_timer
 from .synchronization_controller import (
     SynchronizationContext,
     SynchronizationController,
@@ -51,36 +53,6 @@ from .timer_interaction_controller import (
     TimerInteractionController,
     TimerInteractionPorts,
 )
-
-
-def presented_timer(
-    projection: ProjectionApplyV2,
-    snapshot: dict[str, Any],
-    pending_commands: list[dict[str, Any]],
-) -> dict[str, Any] | None:
-    projected = projection.canonical_timer
-    if projected is not None:
-        return projected
-    retained = snapshot.get("canonicalTimer")
-    if (
-        not isinstance(retained, dict)
-        or retained.get("status") not in TERMINAL_STATUSES
-    ):
-        return None
-    retained_id = retained.get("id")
-    matching_history = any(
-        item.get("timerId") == retained_id
-        for item in snapshot.get("history", [])
-        if isinstance(item, dict)
-    )
-    applied_clear = any(
-        command.get("type") == "clear"
-        and command.get("timerId") == retained_id
-        and projection.timer_outcomes.get(command.get("id"), {}).get("outcome")
-        == "applied"
-        for command in pending_commands
-    )
-    return retained if matching_history and not applied_clear else None
 
 
 class _OwnedState:
@@ -131,6 +103,7 @@ _CONTROLLER_METHODS: dict[str, tuple[str, str]] = {
     "_after_timer_command": ("timer", "after_timer_command"),
     "_maybe_auto_start_break": ("timer", "maybe_auto_start_break"),
     "_select_phase": ("timer", "select_phase"),
+    "_skip_to_next_phase": ("timer", "skip_phase"),
     "_task_selection_changed": ("timer", "task_selection_changed"),
     "_add_task": ("timer", "add_task"),
     "_delete_task": ("timer", "delete_task"),
@@ -149,8 +122,15 @@ _CONTROLLER_METHODS: dict[str, tuple[str, str]] = {
         "synchronization",
         "remote_revision_available",
     ),
+    "_event_log_head_available": (
+        "synchronization",
+        "event_log_head_available",
+    ),
     "_apply_sync": ("synchronization", "apply_sync"),
+    "_apply_sync_v2": ("synchronization", "apply_sync_v2"),
+    "_sync_v2_required": ("synchronization", "sync_v2_required"),
     "_cloud_failure": ("synchronization", "cloud_failure"),
+    "_sync_rejected": ("synchronization", "sync_rejected"),
     "_activate_persisted_resolution": (
         "account",
         "activate_persisted_resolution",
@@ -167,6 +147,7 @@ _CONTROLLER_METHODS: dict[str, tuple[str, str]] = {
     "_confirm_history_resolution": ("account", "confirm_history_resolution"),
     "_apply_resolution": ("account", "apply_resolution"),
     "_bootstrap_conflict": ("account", "bootstrap_conflict"),
+    "_bootstrap_v2_required": ("account", "bootstrap_v2_required"),
     "_signed_in": ("account", "signed_in"),
     "_begin_history_resolution": ("account", "begin_history_resolution"),
     "_clear_history_resolution": ("account", "clear_history_resolution"),
@@ -204,7 +185,10 @@ _SIMPLE_EFFECT_METHODS: dict[type[Any], str] = {
 
 # Each entry applies one effect type that carries values to the window.
 _PARAMETERIZED_EFFECT_APPLIERS: dict[type[Any], Callable[[Any, Any], None]] = {
-    SetAccountState: lambda window, effect: window._set_account_state(effect.synced),
+    SetAccountState: lambda window, effect: window._note_account_state(effect.synced),
+    NoteRefusedChanges: lambda window, effect: window._note_refused_changes(
+        effect.reasons
+    ),
     MaybeAutoStartBreak: lambda window, effect: window._maybe_auto_start_break(
         sync=effect.sync,
         allow_busy=effect.allow_busy,
@@ -306,28 +290,31 @@ class ApplicationController:
                     **options
                 ),
                 notice=lambda message: self.notice.emit(message),
-                task_input_text=lambda: self.task_input.text(),
-                clear_task_input=lambda: self.task_input.clear(),
-                task_item_data=lambda index: self.task_combo.itemData(index),
-                invalidate_task_selector=lambda: (
-                    self.timer_screen.invalidate_task_selector()
-                ),
-                render_task_selector=lambda timer, active: self._render_task_selector(
-                    timer, active
-                ),
+                task_input_text=lambda: self.typed_start_field.text(),
+                clear_task_input=lambda: self.typed_start_field.clear_input(),
+                task_item_data=lambda index: index if isinstance(index, str) else None,
+                invalidate_task_selector=lambda: None,
+                render_task_selector=lambda _timer, _active: None,
                 refresh_duration_spins=lambda settings: (
-                    self.timer_screen.refresh_duration_spins(settings)
+                    self.settings_screen.refresh_durations(settings)
                 ),
                 refresh_auto_breaks=lambda settings: (
-                    self.timer_screen.refresh_auto_breaks(settings)
+                    self.settings_screen.refresh_auto_breaks(settings)
                 ),
                 stop_sound_timer=lambda: self.sound_timer.stop(),
                 stop_completion_sound=lambda: self.completion_sound.stop(),
                 set_stop_sound_control=self._set_stop_sound_control,
                 complete_pending_task_delete=lambda: (
-                    self.tasks_screen.flush_pending_delete()
+                    self._flush_today_pending_delete()
                 ),
                 task_delete_attended=self._task_delete_attended,
+                flow_enabled=lambda: bool(
+                    getattr(
+                        getattr(self, "desktop_settings", None),
+                        "keep_counting_after_zero",
+                        False,
+                    )
+                ),
             )
         )
 
@@ -353,10 +340,19 @@ class ApplicationController:
                 bootstrap_ready=lambda response: self._bootstrap_ready(response),
                 signed_in=lambda user: self._signed_in(user),
                 clear_sync_request=lambda: self.synchronization.clear_request(),
-                local_preview=lambda: dict(self.settings, tasks=self.tasks, history=self.history),
-                use_account_board=lambda: self.tasks_screen.clear_board_preferences(),
+                local_preview=lambda: dict(
+                    self.settings,
+                    tasks=self.tasks,
+                    history=self.history,
+                    canonicalTimer=self._current_timer(),
+                ),
+                use_account_board=lambda: self._clear_board_completions(),
                 completion_count=lambda: (
-                    len(self.tasks_screen.completions.pending) if hasattr(self, "tasks_screen") else 0
+                    (len(self.completions.pending) if hasattr(self, "completions") else 0)
+                    + self.store.pending_task_plan_count()
+                ),
+                exchange_completions=lambda response: self._exchange_completions(
+                    response, force=True
                 ),
             )
         )
@@ -378,26 +374,51 @@ class ApplicationController:
             )
         )
 
-    def _exchange_completions(self, snapshot: dict[str, Any]) -> None:
+    def _reset_secondary_exchange_revisions(self) -> None:
+        self._last_exchanged_completions_revision: int | None = None
+        self._last_exchanged_task_plans_revision: int | None = None
+
+    def _exchange_completions(
+        self, snapshot: dict[str, Any], *, force: bool = False
+    ) -> None:
         if (self._closed or self._history_resolution_active or not self.user
-                or self.replication_mode != "centralized"):
+                or self.replication_mode != "centralized"
+                or getattr(self.store, "is_event_log_active", lambda: False)()):
             return
-        journal = self.tasks_screen.completions
+        self._exchange_task_plans(snapshot, force=force)
+        journal = self.completions
         journal.local_only = not getattr(snapshot, "supports_completions", False)
         if journal.local_only:
             self._completion_error = ""
-            self._synced_completion_key = None
             self._render_save_status()
             return
-        revision = int(snapshot.get("revision", 0))
+        try:
+            batch = journal.prepare(snapshot)
+        except (OSError, ValueError):
+            self._completion_error = self.strings.text("sync.completion_retry")
+            self._render_network()
+            return
+        snapshot_rev = snapshot.get("revision") if isinstance(snapshot, dict) else None
+        last_rev = getattr(self, "_last_exchanged_completions_revision", None)
+        if not batch or (
+            not force and not batch.changes and last_rev is not None and last_rev == snapshot_rev
+        ):
+            return
+        self._dispatch_completions_batch(journal, batch, snapshot_rev)
 
+    def _dispatch_completions_batch(
+        self, journal: Any, batch: Any, snapshot_rev: Any
+    ) -> None:
         def current() -> bool:
-            return (not self._closed and journal is self.tasks_screen.completions
-                    and self.replication_mode == "centralized" and not self._history_resolution_active)
+            return (
+                not self._closed
+                and journal is self.completions
+                and self.replication_mode == "centralized"
+                and not self._history_resolution_active
+            )
 
-        def failed(error: Exception) -> None:
+        def failed(_error: Exception) -> None:
             if current():
-                self._synced_completion_key = None
                 self._completion_error = self.strings.text("sync.completion_retry")
                 self._render_network()
 
@@ -409,30 +430,68 @@ class ApplicationController:
             except (OSError, ValueError) as error:
                 failed(error)
                 return
+            self._last_exchanged_completions_revision = snapshot_rev
             self._completion_error = ""
-            self._synced_completion_key = (batch.incarnation, revision)
-            self.tasks_screen.refresh_completions()
             self._render()
             if more:
                 self._sync()
 
-        try:
-            batch = journal.prepare(snapshot)
-        except (OSError, ValueError) as error:
-            failed(error)
-            return
-        if not batch or self._completions_up_to_date(batch, revision):
-            return
-        self.tasks_screen.refresh_completions()
         self.cloud.exchange_completions(batch, ready, failed)
 
-    def _completions_up_to_date(self, batch: Any, revision: int) -> bool:
-        synced = getattr(self, "_synced_completion_key", None)
-        return (
-            not batch.changes
-            and not getattr(self, "_completion_error", "")
-            and synced == (batch.incarnation, revision)
-        )
+    def _exchange_task_plans(
+        self, snapshot: dict[str, Any], *, force: bool = False
+    ) -> None:
+        if (
+            self._closed
+            or self._history_resolution_active
+            or not self.user
+            or self.replication_mode != "centralized"
+        ):
+            return
+        if not getattr(snapshot, "supports_task_plans", False):
+            return
+        try:
+            local_ids = {str(task["id"]) for task in self.tasks if task.get("id")}
+            batch = self.store.prepare_task_plan_batch(
+                snapshot, local_task_ids=local_ids
+            )
+        except (OSError, sqlite3.Error, SharedCoreError, ValueError):
+            self._render_network()
+            return
+        snapshot_rev = snapshot.get("revision") if isinstance(snapshot, dict) else None
+        last_rev = getattr(self, "_last_exchanged_task_plans_revision", None)
+        if not batch or not hasattr(self.cloud, "exchange_task_plans"):
+            return
+        if not force and not batch.changes and last_rev is not None and last_rev == snapshot_rev:
+            return
+        self._dispatch_task_plans_batch(batch, snapshot_rev)
+
+    def _dispatch_task_plans_batch(self, batch: Any, snapshot_rev: Any) -> None:
+        def current() -> bool:
+            return (
+                not self._closed
+                and self.replication_mode == "centralized"
+                and not self._history_resolution_active
+            )
+
+        def failed(_error: Exception) -> None:
+            if current():
+                self._render_network()
+
+        def ready(response: dict[str, Any]) -> None:
+            if not current():
+                return
+            try:
+                more = self.store.apply_task_plan_response(batch, response)
+            except (OSError, sqlite3.Error, SharedCoreError, ValueError) as error:
+                failed(error)
+                return
+            self._last_exchanged_task_plans_revision = snapshot_rev
+            self._render()
+            if more:
+                self._sync()
+
+        self.cloud.exchange_task_plans(batch, ready, failed)
 
     def _build_replication_controller(self) -> ReplicationController:
         return ReplicationController(
@@ -454,6 +513,7 @@ class ApplicationController:
                 invite_text=lambda: self.invite_input.toPlainText(),
                 clear_invite_input=lambda: self.invite_input.clear(),
                 iroh_failure=lambda message: self._iroh_failure(message),
+                room_completions=lambda room_id: self._room_completions(room_id),
             )
         )
 
@@ -466,11 +526,27 @@ class ApplicationController:
 
         @wraps(method)
         def dispatch(*args: Any, **kwargs: Any) -> Any:
-            result = method(*args, **kwargs)
-            if isinstance(result, ControllerOutcome):
-                self._apply_outcome(result)
-                return result.value
-            return result
+            sync_kind = {
+                "_apply_resolution": "bootstrap",
+                "_iroh_joined": "bootstrap",
+                "_apply_sync": "remote",
+                "_iroh_projection_changed": "remote",
+            }.get(name)
+            if name in {"_signed_in", "_signed_out", "_apply_resolution"}:
+                self._reset_secondary_exchange_revisions()
+            if name in {"_iroh_joined", "_iroh_projection_changed"}:
+                self._last_synced_ms = int(time.time() * 1000)
+            previous_kind = getattr(self, "_historical_sync_kind", None)
+            if sync_kind is not None:
+                self._historical_sync_kind = sync_kind
+            try:
+                result = method(*args, **kwargs)
+                if isinstance(result, ControllerOutcome):
+                    self._apply_outcome(result)
+                    return result.value
+                return result
+            finally:
+                self._historical_sync_kind = previous_kind
 
         self.__dict__[name] = dispatch
         return dispatch
@@ -501,12 +577,12 @@ class ApplicationController:
         outcome = timer.begin_pending_task_delete(task_id)
         if not outcome.value:
             # No durable record means no undo window: the row stays.
-            self.tasks_screen.undo_pending_delete()
+            self._today_undo_delete()
         self._apply_outcome(outcome)
 
     def complete_pending_task_delete_unattended(self) -> None:
         """Complete a pending task delete when no Retry dialog can be shown."""
-        self._run_task_delete_unattended(self.tasks_screen.flush_pending_delete)
+        self._run_task_delete_unattended(self._flush_today_pending_delete)
 
     def _replay_pending_task_delete(self) -> None:
         """Hand a delete the previous run recorded back to the user.
@@ -556,7 +632,7 @@ class ApplicationController:
         """
         if not self._window_can_ask():
             return
-        if self.tasks_screen.pending_delete_task_id() is not None:
+        if self._pending_delete_task_id() is not None:
             return
         timer = self._owned_controller("timer")
         # H1: the delete ends before the question, so Cancel withdraws it
@@ -665,7 +741,7 @@ class ApplicationController:
             physical_ms=physical_now_ms,
         )
         self._projection_now_ms = projection_now_ms
-        projection = self.store.projected_state(
+        projection = self.store.timer_action_projection(
             now_ms=projection_now_ms,
             state=state,
         )
@@ -697,12 +773,11 @@ class ApplicationController:
         }
         self.user = state["snapshot"].get("user")
         next_user_id = self.user.get("id") if isinstance(self.user, dict) else None
-        if hasattr(self, "tasks_screen") and self.replication_mode != "iroh" and (
+        if hasattr(self, "completions") and self.replication_mode != "iroh" and (
             self.account_resolution.deletion_pending
             or (previous_user_id is not None and previous_user_id != next_user_id)
         ):
-            self.tasks_screen.use_workspace(None, None)
-            self.tasks_screen.clear_board_preferences()
+            self._clear_board_completions()
             self._completion_error = ""
         self._waiting = sum(len(state.get(key, [])) for key in (
             "pending", "pendingTasks", "pendingDurations", "pendingAutoStarts", "pendingSelectedTasks",
@@ -726,6 +801,55 @@ class ApplicationController:
             previous_timer, provisional_timer_ids
         )
         self._apply_outcome(outcome)
+        self._suppress_historical_completion_alert(previous_timer)
+
+    def _suppress_historical_completion_alert(
+        self, previous_timer: dict[str, Any] | None
+    ) -> None:
+        kind = getattr(self, "_historical_sync_kind", None)
+        if kind is None or self.timer is None or self.timer.get("status") != "completed":
+            return
+        timer_id = self.timer.get("id")
+        if not timer_id:
+            return
+        if kind == "bootstrap":
+            self._notified_timer_id = timer_id
+            return
+        if previous_timer is not None and previous_timer.get("id") == timer_id:
+            return
+        completed_ms = self._completed_timer_timestamp_ms(self.timer)
+        session_started_ms = getattr(self, "_session_started_ms", 0)
+        now_ms = getattr(self, "_projection_now_ms", 0) or int(time.time() * 1000)
+        if (
+            completed_ms is None
+            or completed_ms < session_started_ms
+            or (now_ms - completed_ms) > 60_000
+        ):
+            self._notified_timer_id = timer_id
+
+    def _completed_timer_timestamp_ms(self, timer: dict[str, Any]) -> int | None:
+        timer_id = timer.get("id")
+        last_intent = timer.get("lastIntent")
+        candidates: list[Any] = [
+            timer.get("completedAt"),
+            timer.get("endedAt"),
+            last_intent.get("occurredAt") if isinstance(last_intent, dict) else None,
+        ]
+        for item in getattr(self, "history", ()):
+            if isinstance(item, dict) and item.get("timerId") == timer_id:
+                candidates.extend((item.get("completedAt"), item.get("endedAt")))
+                break
+        for raw in candidates:
+            ms = parse_timestamp_ms(raw if isinstance(raw, str) else None)
+            if ms is not None:
+                return ms
+        anchor_ms = parse_timestamp_ms(
+            timer.get("anchorAt") if isinstance(timer.get("anchorAt"), str) else None
+        )
+        planned = timer.get("plannedDurationMs")
+        if anchor_ms is not None and isinstance(planned, int):
+            return anchor_ms + max(0, planned - int(timer.get("elapsedBeforeAnchorMs", 0)))
+        return None
 
     def _install_projected_tasks(self, projection: ProjectionApplyV2) -> None:
         self.tasks = projection.tasks
@@ -738,9 +862,18 @@ class ApplicationController:
             self.known_tasks[task["id"]] = task
 
     def _refresh_loaded_controls(self) -> None:
-        if hasattr(self, "timer_screen"):
-            self.timer_screen.refresh_duration_spins(self.settings)
-            self.timer_screen.refresh_auto_breaks(self.settings)
+        if (
+            hasattr(self, "completions")
+            and getattr(self.store, "is_event_log_active", lambda: False)()
+            and hasattr(self.completions, "install_v2_completions")
+        ):
+            # A mode switch loads state before it renders. Without this, the
+            # account's rows would overwrite the journal of the room just left.
+            self._bind_board_workspace()
+            self.completions.install_v2_completions(self.store.v2_task_completions())
+        if hasattr(self, "settings_screen"):
+            self.settings_screen.refresh_durations(self.settings)
+            self.settings_screen.refresh_auto_breaks(self.settings)
 
     def _connect_cloud(self) -> None:
         if isinstance(self.cloud, CloudService):
@@ -750,14 +883,44 @@ class ApplicationController:
         self.cloud.signed_out.connect(self._signed_out)
         self.cloud.session_expired.connect(self._session_expired)
         self.cloud.sync_ready.connect(self._apply_sync)
+        if hasattr(self.cloud, "sync_v2_ready"):
+            self.cloud.sync_v2_ready.connect(self._apply_sync_v2)
+        if hasattr(self.cloud, "sync_v2_required"):
+            self.cloud.sync_v2_required.connect(self._sync_v2_required)
         self.cloud.bootstrap_ready.connect(self._bootstrap_ready)
         self.cloud.bootstrap_resolved.connect(self._apply_resolution)
         self.cloud.bootstrap_conflict.connect(self._bootstrap_conflict)
+        if hasattr(self.cloud, "bootstrap_v2_required"):
+            self.cloud.bootstrap_v2_required.connect(self._bootstrap_v2_required)
         self.cloud.revision_available.connect(self._remote_revision_available)
+        if hasattr(self.cloud, "event_log_head_available"):
+            self.cloud.event_log_head_available.connect(
+                self._event_log_head_available
+            )
+        if (
+            hasattr(self.cloud, "set_event_log_stream")
+            and getattr(self.store, "is_event_log_active", lambda: False)()
+        ):
+            self.cloud.set_event_log_stream(True)
+        if hasattr(self.cloud, "revision_stream_state_changed"):
+            self.cloud.revision_stream_state_changed.connect(
+                self._revision_stream_state_changed
+            )
+        if hasattr(self.cloud, "sync_rejected"):
+            self.cloud.sync_rejected.connect(self._sync_rejected)
         self.cloud.authorization_stale.connect(self._sync)
         self.cloud.failure.connect(self._cloud_failure)
         self.cloud.account_deleted.connect(self._account_deleted)
         self.cloud.account_deletion_failed.connect(self._account_deletion_failed)
+
+    def _revision_stream_state_changed(self, connected: bool) -> None:
+        if connected:
+            self._reset_secondary_exchange_revisions()
+        sync_timer = getattr(self, "sync_timer", None)
+        if sync_timer is not None:
+            interval = 60_000 if connected else 15_000
+            if sync_timer.interval() != interval:
+                sync_timer.setInterval(interval)
 
     def _connect_iroh(self) -> None:
         if self.iroh is None:
@@ -867,8 +1030,15 @@ class ApplicationController:
 
     def _present_account(self, presentation: AccountPresentation) -> None:
         button = self.account_button
+        compact = presentation.authenticated and len(presentation.text) <= 1
+        changed = False
         if button.property("authenticated") != presentation.authenticated:
             button.setProperty("authenticated", presentation.authenticated)
+            changed = True
+        if button.property("compact") != compact:
+            button.setProperty("compact", compact)
+            changed = True
+        if changed:
             button.style().unpolish(button)
             button.style().polish(button)
             # DSK-14: a direct polish sends no event, so the button cannot

@@ -13,6 +13,7 @@ from .controller_outcomes import (
     ControllerOutcome,
     EmitFailure,
     EmitNotice,
+    NoteRefusedChanges,
     LoadState,
     MaybeAutoStartBreak,
     Render,
@@ -31,6 +32,7 @@ from .sentry_monitoring import add_domain_breadcrumb, capture_exception
 from .secure_store import SecureStoreError
 from .shared_core import SharedCoreError
 
+_ACTIVE_STATUSES = frozenset({"running", "paused"})
 _BOOTSTRAP_STRATEGIES = frozenset({"replace_remote", "keep_remote", "merge"})
 
 
@@ -56,7 +58,6 @@ def build_account_presentation(
     authenticated: bool,
     account_switch_pending: bool = False,
     history_resolution_active: bool = False,
-    account_synced: bool = False,
 ) -> AccountPresentation:
     if not authenticated:
         return AccountPresentation(
@@ -79,18 +80,13 @@ def build_account_presentation(
             tooltip=strings.text("account.resolution_tooltip"),
             accessible_name=strings.text("account.resolution_required"),
         )
-    if account_synced:
-        return AccountPresentation(
-            authenticated=True,
-            text="✓",
-            tooltip=strings.text("account.synced_tooltip"),
-            accessible_name=strings.text("account.synced"),
-        )
+    # Quiet sync: synced, syncing and queued all look the same here. The
+    # Sync screen carries that detail; the banner covers what needs the user.
     return AccountPresentation(
         authenticated=True,
-        text="…",
-        tooltip=strings.text("account.pending_tooltip"),
-        accessible_name=strings.text("account.pending"),
+        text=strings.text("account.button"),
+        tooltip=strings.text("account.signed_in_tooltip"),
+        accessible_name=strings.text("account.signed_in"),
     )
 
 
@@ -112,6 +108,7 @@ class AccountResolutionPorts:
     local_preview: Callable[[], dict[str, Any]] | None = None
     completion_count: Callable[[], int] = lambda: 0
     use_account_board: Callable[[], None] = lambda: None
+    exchange_completions: Callable[[dict[str, Any]], None] | None = None
 
 
 class AccountResolutionController:
@@ -120,6 +117,9 @@ class AccountResolutionController:
     def __init__(self, ports: AccountResolutionPorts) -> None:
         self._ports = ports
         self.account_synced = False
+        # Quiet sync case 1: set when the server ended the session, cleared
+        # by the window once the account is signed in again.
+        self.sign_in_expired = False
         self.history_resolution_active = False
         self.resolution_user: dict[str, Any] | None = None
         self.resolution_phase: str | None = None
@@ -255,6 +255,16 @@ class AccountResolutionController:
             self.resolution_retry_paused = True
             return done(EmitFailure(error))
         self.resolution_preview = response
+        capability_error = self._observe_open_ended_capability(
+            context.store, response
+        )
+        if capability_error is not None:
+            self._ports.apply_outcome(done(EmitFailure(capability_error)))
+        return self._prepare_bootstrap_resolution(context, plan)
+
+    def _prepare_bootstrap_resolution(
+        self, context: AccountResolutionContext, plan: dict[str, Any]
+    ) -> ControllerOutcome[None]:
         strategy = self._select_bootstrap_strategy(plan)
         if strategy is None:
             self.resolution_retry_paused = True
@@ -294,6 +304,26 @@ class AccountResolutionController:
         )
         return strategy
 
+    def _active_timer_line(self, timer: Any) -> str | None:
+        if not isinstance(timer, dict) or timer.get("status") not in _ACTIVE_STATUSES:
+            return None
+        strings = self._context().strings
+        return strings.text(
+            "resolution.preview_timer",
+            phase=strings.text(f"phase.{timer['phase']}"),
+            status=strings.text(f"status.{timer['status']}"),
+        )
+
+    def _merge_detail(self, detail: str) -> str:
+        """Say which timer survives when both sides have one in progress."""
+        if self._ports.local_preview is None or self.resolution_preview is None:
+            return detail
+        sides = (self._ports.local_preview(), self.resolution_preview)
+        if not all(self._active_timer_line(side.get("canonicalTimer")) for side in sides):
+            return detail
+        note = self._context().strings.text("resolution.confirm_both_timers")
+        return f"{detail}\n\n{note}"
+
     def _preview(self, detail: str) -> str:
         if self._ports.local_preview is None or self.resolution_preview is None:
             return detail
@@ -305,11 +335,13 @@ class AccountResolutionController:
             times = [int(durations.get(phase, 0)) // 60_000
                      for phase in ("focus", "short_break", "long_break")]
             auto = "resolution.auto_on" if state.get("autoStartBreaks") else "resolution.auto_off"
-            lines.append(strings.text(
+            summary = strings.text(
                 "resolution.preview", source=strings.text(source), tasks=len(state.get("tasks", [])),
                 sessions=len(state.get("history", [])), focus=times[0], short=times[1], long=times[2],
                 auto=strings.text(auto),
-            ))
+            )
+            timer = self._active_timer_line(state.get("canonicalTimer"))
+            lines.append(f"{summary}\n{timer}" if timer else summary)
         return "\n\n".join(lines)
 
     def prompt_history_resolution(self) -> ControllerOutcome[str | None]:
@@ -363,6 +395,8 @@ class AccountResolutionController:
             ),
         }
         title, detail, action = (strings.text(key) for key in keys[strategy])
+        if strategy == "merge":
+            detail = self._merge_detail(detail)
         return returning(
             confirm_destructive_action(
                 self._ports.dialog_parent(),
@@ -372,6 +406,24 @@ class AccountResolutionController:
                 cancel=strings.text("dialog.cancel"),
             )
         )
+
+    @staticmethod
+    def _observe_open_ended_capability(
+        store: Any, response: dict[str, Any]
+    ) -> Exception | None:
+        supported = getattr(response, "supports_open_ended", None)
+        if not isinstance(supported, bool) or not hasattr(
+            store, "set_server_supports_open_ended"
+        ):
+            return None
+        try:
+            store.set_server_supports_open_ended(supported)
+        except (OSError, sqlite3.Error, SharedCoreError) as error:
+            capture_exception(error)
+            return error
+        except ValueError as error:
+            return error
+        return None
 
     def apply_resolution(self, response: dict[str, Any]) -> ControllerOutcome[None]:
         if self._sign_out_phase is not None:
@@ -387,14 +439,23 @@ class AccountResolutionController:
                 **self._ports.response_timing(response),
             )
         except (OSError, sqlite3.Error, SharedCoreError) as error:
-            # D53: infra failure reports to Sentry, still pause+notice.
             capture_exception(error)
             self.resolution_retry_paused = True
             return done(EmitFailure(error))
         except (KeyError, TypeError, ValueError) as error:
-            # validation stays silent
             self.resolution_retry_paused = True
             return done(EmitFailure(error))
+        return self._finish_applied_resolution(context, response, notices)
+
+    def _finish_applied_resolution(
+        self,
+        context: AccountResolutionContext,
+        response: dict[str, Any],
+        notices: list[str],
+    ) -> ControllerOutcome[None]:
+        capability_error = self._observe_open_ended_capability(
+            context.store, response
+        )
         if self._use_account_board:
             self._ports.use_account_board()
             self._use_account_board = False
@@ -412,33 +473,62 @@ class AccountResolutionController:
             has_pending = context.store.has_sendable_sync_operations()
         except (OSError, sqlite3.Error, SharedCoreError) as error:
             capture_exception(error)
-            return self._sendable_fallback_value(context, notices, error)
+            return self._sendable_fallback_value(
+                context, notices, error, capability_error
+            )
         except ValueError as error:
-            # validation stays silent
-            return self._sendable_fallback_value(context, notices, error)
+            return self._sendable_fallback_value(
+                context, notices, error, capability_error
+            )
+        if not has_pending and self._ports.exchange_completions is not None:
+            self._ports.exchange_completions(response)
         effects: list[Any] = [SetAccountState(not has_pending)]
+        if capability_error is not None:
+            effects.append(EmitFailure(capability_error))
         if has_pending:
             effects.append(Synchronize())
         if notices:
-            effects.append(self._history_conflict_notice_value(context, notices))
+            effects.append(NoteRefusedChanges(tuple(notices)))
         return done(*effects)
-
-    def _history_conflict_notice_value(
-        self, context: AccountResolutionContext, notices: list[str]
-    ) -> EmitNotice:
-        return EmitNotice(
-            context.strings.text(
-                "resolution.history_conflict", detail="; ".join(notices)
-            )
-        )
 
     def _sendable_fallback_value(
-        self, context: AccountResolutionContext, notices: list[str], error: Exception
+        self,
+        context: AccountResolutionContext,
+        notices: list[str],
+        error: Exception,
+        capability_error: Exception | None = None,
     ) -> ControllerOutcome[None]:
         effects: list[Any] = [SetAccountState(False), EmitFailure(error)]
+        if capability_error is not None:
+            effects.append(EmitFailure(capability_error))
         if notices:
-            effects.append(self._history_conflict_notice_value(context, notices))
+            effects.append(NoteRefusedChanges(tuple(notices)))
         return done(*effects)
+
+    def bootstrap_v2_required(self) -> ControllerOutcome[None]:
+        if (
+            self._sign_out_phase is not None
+            or not self.history_resolution_active
+            or self.resolution_user is None
+            or self.account_switch_user is not None
+        ):
+            return done()
+        context = self._context()
+        try:
+            context.store.begin_event_log_adoption(
+                0,
+                user=self.resolution_user,
+                require_clean_local=True,
+            )
+        except (OSError, sqlite3.Error, SharedCoreError) as error:
+            capture_exception(error)
+            self.resolution_retry_paused = True
+            return done(EmitFailure(error))
+        except ValueError as error:
+            self.resolution_retry_paused = True
+            return done(EmitFailure(error))
+        self._clear_history_resolution_value()
+        return done(LoadState(), Render(), SetAccountState(False), Synchronize())
 
     def bootstrap_conflict(self, details: dict[str, Any]) -> ControllerOutcome[None]:
         if not self.history_resolution_active or self.resolution_user is None:
@@ -633,6 +723,7 @@ class AccountResolutionController:
             return done(SetAccountState(False), Render())
         if self._sign_out_phase is not None:
             return done(SetAccountState(False), Render())
+        self.sign_in_expired = True
         self.account_switch_user = None
         self._clear_history_resolution_value()
         self._ports.clear_sync_request()
@@ -651,7 +742,6 @@ class AccountResolutionController:
             authenticated=bool(context.cloud.authenticated),
             account_switch_pending=self.account_switch_user is not None,
             history_resolution_active=self.history_resolution_active,
-            account_synced=self.account_synced,
         )
 
     def set_account_state(self, synced: bool) -> ControllerOutcome[None]:

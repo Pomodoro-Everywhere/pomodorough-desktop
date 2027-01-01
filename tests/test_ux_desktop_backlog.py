@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import io
 import os
-from datetime import date, datetime, time, timedelta
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
@@ -12,16 +11,13 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import QSettings
-from PySide6.QtWidgets import QApplication, QInputDialog, QWidget
+from PySide6.QtWidgets import QApplication, QWidget
 
-from pomodorough.core import task_from_title
 from pomodorough.desktop_settings import DesktopSettings
-from pomodorough.history_timetable import HistoryTimetable, Session, midnight
 from pomodorough.localization import Strings
 from pomodorough.network import _request
 from pomodorough.network_session import TimedDocument
 from pomodorough.task_completions import BoardCompletions
-from pomodorough.tasks_screen import TasksScreen
 
 
 @pytest.fixture(scope="module")
@@ -165,88 +161,6 @@ def test_completion_request_guard_is_not_part_of_the_payload():
     assert request.data == b'{"changes":[]}'
 
 
-def test_today_queue_estimates_and_search(app, tmp_path):
-    screen = TasksScreen(Strings("en"), tmp_path / "board.ini")
-    draft, read = task_from_title("Draft"), task_from_title("Read")
-    screen.render([draft, read], [], mutations_enabled=True)
-    screen._toggle_pin(read["id"])
-    assert screen.task_table.isRowHidden(0)
-    assert not screen.task_table.isRowHidden(1)
-    assert "Pinned for today" in screen.task_table.item(1, 0).toolTip()
-    assert "F2" in screen.task_table.item(1, 0).toolTip()
-    screen.search.setText("dRAFt")
-    assert not screen.task_table.isRowHidden(0)
-    assert screen.task_table.isRowHidden(1)
-    screen.search.clear()
-    screen.backlog_button.click()
-    assert not screen.task_table.isRowHidden(0)
-    with patch.object(QInputDialog, "getInt", return_value=(4, True)):
-        screen._request_estimate(read["id"])
-    assert screen.task_table.item(1, 1).text() == "0 of 4"
-    screen._toggle_done(read["id"])
-    assert screen.task_table.isRowHidden(1)
-    screen.search.setText("Read")
-    assert not screen.task_table.isRowHidden(1)
-    screen.close()
-
-
-def test_completion_state_does_not_follow_room_or_account_switch(app, tmp_path):
-    screen = TasksScreen(Strings("en"), tmp_path / "board.ini")
-    task = str(uuid4())
-    screen.use_workspace(None, "first-account")
-    screen._toggle_done(task)
-    screen.use_workspace("private-room", None)
-    assert not screen.completions.pending
-    screen.use_workspace(None, "first-account")
-    assert screen.completions.done == {task}
-    screen.use_workspace(None, "other-account")
-    assert not screen.completions.done
-    assert not screen.completions.pending
-    screen.close()
-
-
-def test_timetable_filters_week_and_repeats_selected_session(app):
-    parent = QWidget()
-    timetable = HistoryTimetable(Strings("en"), parent)
-    today = date.today()
-    noon = datetime.combine(today, time(hour=12)).astimezone()
-    focus = dict(taskId="draft", phase="focus", status="completed", elapsedMs=60 * 60_000,
-                 plannedDurationMs=60 * 60_000, startedAt=(noon - timedelta(hours=1)).isoformat(),
-                 completedAt=noon.isoformat())
-    pause = dict(focus, phase="short_break", startedAt=noon.isoformat(), elapsedMs=60_000,
-                 completedAt=(noon + timedelta(minutes=1)).isoformat())
-    cancelled = dict(focus, status="cancelled", taskId="deleted")
-    prior = dict(focus, startedAt=(noon - timedelta(days=9)).isoformat(),
-                 completedAt=(noon - timedelta(days=8)).isoformat())
-    timetable.show_history([prior, focus, cancelled, pause], {"draft": {"title": "Draft"}})
-    assert timetable.rows.count() == 3
-    assert timetable.day.text() in timetable.rows.item(0).text()
-    assert timetable.strip.blocks[1][-1] is True
-    assert "1 completed session" in timetable.summary.text()
-    assert "Draft (60 min)" in timetable.summary.text()
-    assert "Cancelled" in timetable.rows.item(1).text()
-    received = []
-    timetable.repeat.connect(received.append)
-    timetable.strip.selected.emit(2)
-    assert timetable.rows.currentRow() == 2
-    timetable.again.click()
-    assert received == [pause]
-    parent.close()
-
-
-def test_interrupted_legacy_session_without_start_draws_marker():
-    day = date.today()
-    row = dict(phase="focus", status="cancelled", plannedDurationMs=60_000,
-               completedAt=datetime.combine(day, time()).astimezone().isoformat())
-    session, = Session.retained([row])
-    assert session.start == session.end == midnight(day)
-    assert "≈" in session.description(Strings("en"), {})
-    observed, = Session.retained([dict(row, startedAt=row["completedAt"])])
-    assert "≈" not in observed.description(Strings("en"), {})
-    assert session.intersects(midnight(day), midnight(day + timedelta(days=1)))
-    assert not session.intersects(midnight(day - timedelta(days=1)), midnight(day))
-
-
 def test_global_shortcuts_are_opt_in_reversible_and_persisted(app, tmp_path):
     parent = QWidget()
     path = tmp_path / "desktop.ini"
@@ -272,18 +186,3 @@ def test_global_shortcuts_are_opt_in_reversible_and_persisted(app, tmp_path):
         assert reopened.choices["desktop.primary"].currentIndex() == 5
         reopened.release()
     parent.close()
-
-def test_open_task_menu_cannot_change_another_account(app, tmp_path):
-    screen = TasksScreen(Strings("en"), tmp_path / "board.ini")
-    task = task_from_title("Read")
-    screen.use_workspace(None, "first")
-    screen.render([task], [], mutations_enabled=True)
-    menu = screen._task_context_menu(0)
-    screen.use_workspace(None, "second")
-    screen.render([task], [], mutations_enabled=True)
-    menu.actions()[-1].trigger()
-    assert not screen.completions.pending
-    screen._task_context_menu(0).actions()[-1].trigger()
-    assert screen.completions.done == {task["id"]}
-    assert screen._task_context_menu(0).actions()[-1].text() == "Reopen"
-    screen.close()

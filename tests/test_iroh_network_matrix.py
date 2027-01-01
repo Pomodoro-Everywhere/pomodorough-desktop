@@ -110,19 +110,6 @@ class IrohServiceLifecycleMatrixTests(unittest.TestCase):
         self.assertTrue(all(future.cancelled() for future in futures))
         self.assertEqual(self.service._operations, set())
 
-    def test_error_envelope_bounds_peer_text_and_marks_internal_retryable(self) -> None:
-        self.service._room_id = "room-identifier"
-        self.service._room_secret = bytes(32)
-        self.service._endpoint_ticket = "endpoint-ticket"
-        request = {"requestId": "request-identifier"}
-
-        internal = self.service._error(request, "internal", "😀" * 400)
-        invalid = self.service._error(request, "invalid_request", "bad")
-
-        self.assertLessEqual(len(internal["message"].encode()), 1024)
-        self.assertTrue(internal["retryable"])
-        self.assertFalse(invalid["retryable"])
-
     def test_ensure_loop_reuses_live_worker_and_reports_unavailable_runtime(self) -> None:
         loop = Mock()
         self.service._loop = loop
@@ -220,13 +207,13 @@ class IrohServiceAsyncMatrixTests(unittest.IsolatedAsyncioTestCase):
                 return_value="fresh-endpoint-ticket",
             ),
             patch(
-                "pomodorough.iroh_network.create_invite", return_value="encoded-invite"
+                "pomodorough.iroh_network.create_invite_v3", return_value="encoded-invite"
             ) as create,
         ):
             await self.service._emit_invite()
 
         create.assert_called_once_with(
-            bytes(range(32)), "fresh-endpoint-ticket", "Matrix room"
+            self.service._room_id, 1, bytes(range(32)), "fresh-endpoint-ticket", "Matrix room"
         )
         self.assertEqual(invites, ["encoded-invite"])
         self.assertTrue(self.service._invite_requested)
@@ -242,30 +229,6 @@ class IrohServiceAsyncMatrixTests(unittest.IsolatedAsyncioTestCase):
             self.assertRaisesRegex(IrohProtocolError, "metadata is missing"),
         ):
             await self.service._emit_invite()
-
-    async def test_operations_request_returns_records_from_storage_boundary(self) -> None:
-        records = [{"domain": "autoStart", "operation": {"id": "operation-1"}}]
-        store = Mock(iroh_operations=Mock(return_value=records))
-        self.service._store = store
-        request = {
-            "roomId": "room-identifier",
-            "requestId": "request-identifier",
-            "kind": "operations",
-            "refs": [{"domain": "autoStart", "id": "operation-1"}],
-        }
-        stream = Mock()
-        self.service._read_message = AsyncMock(return_value=request)
-        self.service._write_message = AsyncMock()
-
-        await self.service._handle_request(stream)
-
-        store.iroh_operations.assert_called_once_with(
-            "room-identifier", request["refs"]
-        )
-        response = self.service._write_message.await_args.args[0]
-        self.assertEqual(response["kind"], "operationsResult")
-        self.assertEqual(response["records"], records)
-
 
 if __name__ == "__main__":
     unittest.main()

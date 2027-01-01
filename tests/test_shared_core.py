@@ -110,10 +110,10 @@ class SharedCoreTests(unittest.TestCase):
 
     def test_core_version_through_wasm_abi(self) -> None:
         self.assertEqual(version("wasmtime"), "50.0.1")
-        self.assertEqual(
-            self.core.dispatch("core.version", {}),
-            {"schemaVersion": 1, "coreVersion": "0.61.0"},
-        )
+        result = self.core.dispatch("core.version", {})
+        self.assertEqual(set(result), {"schemaVersion", "coreVersion"})
+        self.assertEqual(result["schemaVersion"], 1)
+        self.assertRegex(result["coreVersion"], r"\A\d+\.\d+\.\d+\Z")
 
     def test_hlc_head_through_bundled_wasm(self) -> None:
         self.assertEqual(

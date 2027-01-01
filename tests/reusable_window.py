@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from PySide6.QtCore import QEvent
-from PySide6.QtGui import QFont, QIcon
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QWidget
 
 from pomodorough.shared_core import SharedCore
@@ -92,37 +92,6 @@ class ReusableWindowPool:
             directory.cleanup()
 
     @contextmanager
-    def arrivals_window(
-        self, app: QApplication, locale: str, width: int, height: int
-    ) -> Iterator[MainWindow]:
-        window = self.get(locale)
-        listing = window.arrivals_screen.history_list
-        listing.setFont(QFont())
-        window.resize(width, height)
-        if not window.isVisible():
-            window.show()
-            _pump(app, 1)
-        _activate_window(app, window)
-        window._show_screen(1)
-        _pump(app, 4)
-        listing._line_spacing = listing.fontMetrics().lineSpacing()
-        listing._cut_step = None
-        listing._paged_step = None
-        listing._held_anchor = None
-        listing.horizontalScrollBar().setValue(0)
-        listing.verticalScrollBar().setValue(0)
-        try:
-            yield window
-        finally:
-            window.arrivals_screen.render([], {})
-            listing.setFont(QFont())
-            listing._cut_step = None
-            listing._paged_step = None
-            listing._held_anchor = None
-            window.hide()
-            _pump(app, 2)
-
-    @contextmanager
     def dialog_host_window(
         self, app: QApplication, locale: str, width: int, height: int
     ) -> Iterator[MainWindow]:
@@ -143,7 +112,7 @@ class ReusableWindowPool:
         window = self.get(locale)
         window.settings_button.setChecked(False)
         window.navigation.screen_requested.emit(0)
-        window.timer_screen.controls_scroll.verticalScrollBar().setValue(0)
+        window.today_screen.scroll.verticalScrollBar().setValue(0)
         window.resize(640, 360)
         window._fit_default_width_to_navigation()
         window.show()

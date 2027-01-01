@@ -24,6 +24,7 @@ from PySide6.QtGui import (
     QFontInfo,
     QFontMetricsF,
     QPainter,
+    QPainterPath,
     QPalette,
     QPen,
 )
@@ -64,6 +65,7 @@ class ReadoutState:
     status_text: str
     progress: float
     dots: int
+    task_text: str = ""
 
 
 def _sized(font: QFont, scale: float) -> QFont:
@@ -95,8 +97,12 @@ def _first_fixed_pitch_family(probe: QFont) -> str | None:
     return None
 
 
-def _countdown_font(font: QFont) -> QFont:
-    countdown = _sized(font, _COUNTDOWN_SCALE)
+def _has_tabular_digits(font: QFont) -> bool:
+    metrics = QFontMetricsF(font)
+    return len({metrics.horizontalAdvance(digit) for digit in "0123456789"}) == 1
+
+
+def _monospace_countdown(countdown: QFont) -> QFont:
     families = _mono_family_candidates()
     countdown.setFamilies(families)
     countdown.setStyleHint(QFont.StyleHint.Monospace)
@@ -108,6 +114,19 @@ def _countdown_font(font: QFont) -> QFont:
         if fallback is not None and fallback not in families:
             countdown.setFamilies([*families, fallback])
     return countdown
+
+
+def _countdown_font(font: QFont) -> QFont:
+    """The widget's face with tabular digits, as the web countdown sets them.
+
+    A face without tabular figures would make the countdown jitter every
+    second, so it falls back to a fixed-pitch family.
+    """
+    countdown = _sized(font, _COUNTDOWN_SCALE)
+    countdown.setFeature(QFont.Tag("tnum"), 1)
+    if _has_tabular_digits(countdown):
+        return countdown
+    return _monospace_countdown(countdown)
 
 
 class ReadoutFace:
@@ -182,14 +201,17 @@ class ReadoutFace:
         return self._board_size_cache
 
     def _row_heights(self) -> list[float]:
-        """Phase, countdown board, status with dots, progress bar."""
+        """Phase, countdown board, status with dots, optional task, progress bar."""
         if self._row_heights_cache is None:
-            self._row_heights_cache = [
+            heights = [
                 self._phase_metrics.height(),
                 self._board_size().height(),
                 max(self._status_metrics.height(), self._line * _DOT_SIZE),
-                self._line * _BAR_HEIGHT,
             ]
+            if self._state.task_text:
+                heights.append(self._status_metrics.height())
+            heights.append(self._line * _BAR_HEIGHT)
+            self._row_heights_cache = heights
         return self._row_heights_cache
 
     def _paint_rows(self, painter: QPainter, content: QRectF, palette: QPalette) -> None:
@@ -198,7 +220,8 @@ class ReadoutFace:
         for height in self._row_heights():
             rows.append(QRectF(content.left(), top, content.width(), height))
             top += height + self._line * _ROW_GAP
-        phase, board, status, bar = rows
+        phase, board, status = rows[0], rows[1], rows[2]
+        bar = rows[-1]
         ink = palette.color(QPalette.ColorRole.WindowText)
         self._paint_label(
             painter, phase, self._phase_font, self._phase_metrics, self._state.phase_text, ink
@@ -214,7 +237,28 @@ class ReadoutFace:
             self._state.status_text,
             ink,
         )
+        if self._state.task_text and len(rows) > 4:
+            self._paint_elided_label(painter, rows[3], self._state.task_text, ink)
         self._paint_bar(painter, bar, palette)
+
+    def _paint_elided_label(
+        self, painter: QPainter, room: QRectF, text: str, ink: QColor
+    ) -> None:
+        elided = self._status_metrics.elidedText(
+            text, Qt.TextElideMode.ElideRight, max(0.0, room.width())
+        )
+        painter.setFont(self._status_font)
+        painter.setPen(ink)
+        leading = (
+            Qt.AlignmentFlag.AlignRight
+            if self._direction == Qt.LayoutDirection.RightToLeft
+            else Qt.AlignmentFlag.AlignLeft
+        )
+        painter.drawText(
+            room,
+            leading | Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextSingleLine,
+            elided,
+        )
 
     def _visual(self, row: QRectF, part: QRectF) -> QRectF:
         """part of row, mirrored in a right-to-left layout."""
@@ -231,6 +275,7 @@ class ReadoutFace:
         text: str,
         ink: QColor,
     ) -> None:
+        base, symbol = self._split_symbol(text)
         fitted = font
         width = metrics.horizontalAdvance(text)
         if width > room.width() > 0:
@@ -244,7 +289,62 @@ class ReadoutFace:
             if self._direction == Qt.LayoutDirection.RightToLeft
             else Qt.AlignmentFlag.AlignLeft
         )
-        painter.drawText(room, leading | Qt.AlignmentFlag.AlignVCenter, text)
+        if not symbol:
+            painter.drawText(room, leading | Qt.AlignmentFlag.AlignVCenter, text)
+            return
+        self._paint_symbol_label(painter, room, base, symbol, ink, leading)
+
+    @staticmethod
+    def _split_symbol(text: str) -> tuple[str, str]:
+        for symbol in ("▶︎", "⏸︎", "▶", "⏸"):
+            if text.endswith(" " + symbol):
+                return text[: -(len(symbol) + 1)], symbol[0]
+            if text == symbol:
+                return "", symbol[0]
+        return text, ""
+
+    def _paint_symbol_label(
+        self,
+        painter: QPainter,
+        room: QRectF,
+        base: str,
+        symbol: str,
+        ink: QColor,
+        leading: Qt.AlignmentFlag,
+    ) -> None:
+        fm = painter.fontMetrics()
+        glyph_h = max(4.0, fm.ascent() * 0.72)
+        glyph_w = glyph_h * (0.85 if symbol == "▶" else 0.78)
+        gap = max(2.0, glyph_h * 0.4) if base else 0.0
+        text_w = fm.horizontalAdvance(base) if base else 0.0
+        if self._direction == Qt.LayoutDirection.RightToLeft:
+            text_rect = QRectF(room.right() - text_w, room.top(), text_w, room.height())
+            glyph_x = text_rect.left() - gap - glyph_w
+        else:
+            text_rect = QRectF(room.left(), room.top(), text_w, room.height())
+            glyph_x = text_rect.right() + gap
+        if base:
+            painter.drawText(text_rect, leading | Qt.AlignmentFlag.AlignVCenter, base)
+        box = QRectF(glyph_x, room.center().y() - glyph_h / 2, glyph_w, glyph_h)
+        painter.save()
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(ink)
+        if symbol == "▶":
+            path = QPainterPath()
+            path.moveTo(box.left(), box.top())
+            path.lineTo(box.right(), box.center().y())
+            path.lineTo(box.left(), box.bottom())
+            path.closeSubpath()
+            painter.drawPath(path)
+        else:
+            bar_w = max(1.5, box.width() * 0.34)
+            painter.drawRoundedRect(
+                QRectF(box.left(), box.top(), bar_w, box.height()), 1.0, 1.0
+            )
+            painter.drawRoundedRect(
+                QRectF(box.right() - bar_w, box.top(), bar_w, box.height()), 1.0, 1.0
+            )
+        painter.restore()
 
     def _paint_board(self, painter: QPainter, row: QRectF) -> None:
         size = self._board_size()

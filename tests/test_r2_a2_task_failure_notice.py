@@ -17,13 +17,17 @@ from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 from pomodorough.core import task_from_title
 from pomodorough.localization import Strings
 from pomodorough.shared_core import SharedCoreLoadError, SharedCoreOperationError
-from test_r52_d06_task_header_wrap import _process, _tasks_window
+from window_test_helpers import _process, _tasks_window
 
 LOCALES = ["en", "ar-XB"]
 RAW_DETAIL = "disk I/O error: /Users/someone/state.sqlite3 (code 1802)"
 INTERNAL_WORDS = ("sqlite", "Error", "Exception", "Traceback", "{", "bytes", "512")
 TASK_CHANGES = ["add", "delete", "rename"]
-STORE_WRITES = ("queue_task_operation", "queue_task_operation_with_selection")
+STORE_WRITES = (
+    "queue_task_operation",
+    "queue_task_operation_with_selection",
+    "rename_task_with_day_plan",
+)
 CAPTURE = "pomodorough.timer_interaction_controller.capture_exception"
 
 
@@ -98,6 +102,11 @@ def _failing_store(window, error: Exception, failures: int | None = None):
             store,
             STORE_WRITES[1],
             fail_then_write(STORE_WRITES[1], store.queue_task_operation_with_selection),
+        ),
+        patch.object(
+            store,
+            STORE_WRITES[2],
+            fail_then_write(STORE_WRITES[2], store.rename_task_with_day_plan),
         ),
     ):
         yield attempts
@@ -271,23 +280,22 @@ def test_unclassified_rejection_shows_a_sentence_without_the_detail(app, tmp_pat
 
 def test_failed_dismissed_delete_brings_the_task_back(app, tmp_path):
     with _window(app, tmp_path) as window:
-        _seed(app, window)
-        table = window.task_table
-        table.cellWidget(0, 3).click()
+        task_id = _seed(app, window)
+        window._today_request_delete(task_id)
         _process(app, 10)
-        assert table.rowCount() == 0
+        assert window._pending_delete_task_id() == task_id
         with (
             _dialogs("en", "task.error.cancel") as dialogs,
             _failing_store(window, OSError(RAW_DETAIL)),
             patch(CAPTURE),
         ):
-            window.tasks_screen.undo_banner.dismiss_button.click()
+            window.today_screen.undo_banner.dismiss_button.click()
             _process(app, 10)
         assert dialogs.shown == [
             (Strings("en").text("task.error.delete_failed"), ["Retry", "Cancel"])
         ]
-        assert window.tasks_screen.pending_delete_task_id() is None
-        assert table.rowCount() == 1
+        assert window._pending_delete_task_id() is None
+        assert window.today_screen.row_for_task(task_id) is not None
         assert _titles(window) == ["Seeded task"]
 
 

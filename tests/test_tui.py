@@ -128,14 +128,14 @@ class TuiTests(unittest.TestCase):
         rendered = "\n".join(lines)
 
         self.assertIn("TASK: Write tests", rendered)
-        self.assertIn("2 timer changes pending sync", rendered)
-        self.assertIn("3 duration changes pending sync", rendered)
-        self.assertIn("4 auto-start changes pending sync", rendered)
+        # Quiet sync (DESIGN §4): queued changes stay off the screen; only the
+        # history resolution, which needs a choice, is shown.
+        self.assertNotIn("pending sync", rendered)
         self.assertIn("Account history resolution pending", rendered)
         self.assertIn("Cannot pause now", rendered)
         self.assertIn("c dismiss", rendered)
         self.assertIn("Focus: Ship release", rendered)
-        self.assertIn("Cancelled | planned 2 min | pending sync", rendered)
+        self.assertIn("Cancelled | planned 2 min\n", rendered)
         self.assertIn("Short break: Unassigned | Superseded | planned 1 min", rendered)
         self.assertIn("Long break: Rest | Completed | 15 min", rendered)
 

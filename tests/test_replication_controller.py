@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 import unittest
 from unittest.mock import patch
 
@@ -13,7 +14,8 @@ from pomodorough.controller_outcomes import (
     RenderNetwork,
     ShowStatus,
 )
-from pomodorough.iroh_protocol import IrohProtocolError, RoomInvite
+from pomodorough.iroh_protocol import IrohProtocolError
+from pomodorough.iroh_v3_sync import RoomInviteV3
 from pomodorough.replication_controller import (
     ReplicationContext,
     ReplicationController,
@@ -57,6 +59,16 @@ class FakeStore:
         self.replication_mode = "offline"
         self.calls: list[tuple[object, ...]] = []
         self.failure: Exception | None = None
+        self.log_active = True
+
+    def is_event_log_active(self) -> bool:
+        return self.log_active
+
+    def start_iroh_room_log(self, completions: list[dict[str, object]]) -> None:
+        if self.failure is not None:
+            raise self.failure
+        self.calls.append(("start_log", completions))
+        self.log_active = True
 
     def set_replication_mode(self, mode: str) -> None:
         if self.failure is not None:
@@ -69,6 +81,7 @@ class FakeStore:
             raise self.failure
         self.calls.append(("create", secret, name))
         self.active_iroh_room_id = "room-created"
+        self.log_active = False
         return "room-created"
 
     def prepare_iroh_join(self, *arguments: object) -> None:
@@ -81,11 +94,6 @@ class FakeStore:
             raise self.failure
         self.calls.append(("leave",))
         self.active_iroh_room_id = None
-
-    def capture_local_iroh_records(self) -> None:
-        if self.failure is not None:
-            raise self.failure
-        self.calls.append(("capture",))
 
 
 class FakeIroh:
@@ -103,8 +111,10 @@ class FakeIroh:
     def stop(self) -> None:
         self.calls.append(("stop",))
 
-    def join_room(self, invite: RoomInvite) -> None:
-        self.calls.append(("join", invite))
+    def join_room(
+        self, invite: RoomInviteV3, completions: list[dict[str, object]]
+    ) -> None:
+        self.calls.append(("join", invite, completions))
 
     def refresh_invite(self) -> None:
         self.calls.append(("refresh",))
@@ -143,6 +153,8 @@ class ControllerHarness:
         self.invite_clears = 0
         self.room_name = "  Team room  "
         self.invite = "invalid invite"
+        self.completions: list[dict[str, object]] = []
+        self.completion_reads: list[str] = []
         self.ports = ReplicationPorts(
             context=self.context,
             apply_outcome=self.applied.append,
@@ -155,6 +167,7 @@ class ControllerHarness:
             invite_text=lambda: self.invite,
             clear_invite_input=self.clear_invite,
             iroh_failure=self.failures.append,
+            room_completions=self.read_completions,
         )
         self.controller = ReplicationController(self.ports)
 
@@ -167,11 +180,33 @@ class ControllerHarness:
             closed=self.closed,
         )
 
+    def read_completions(self, room_id: str) -> list[dict[str, object]]:
+        self.completion_reads.append(room_id)
+        return self.completions
+
     def clear_invite(self) -> None:
         self.invite_clears += 1
 
 
 class ReplicationControllerTests(unittest.TestCase):
+    def test_room_without_its_event_log_keeps_the_route_closed(self) -> None:
+        for error in (OSError("disk"), sqlite3.OperationalError("busy"), ValueError("bad row")):
+            with self.subTest(error=error), patch(
+                "pomodorough.replication_controller.capture_exception"
+            ) as capture:
+                harness = ControllerHarness(iroh=FakeIroh())
+                harness.controller.mode = "iroh"
+                harness.store.active_iroh_room_id = "room-saved"
+                harness.store.log_active = False
+                harness.store.failure = error
+
+                outcome = harness.controller.restore_replication()
+
+                self.assertEqual(effect_types(outcome), (EmitFailure, RenderNetwork))
+                capture.assert_called_once_with(error)
+                self.assertEqual(harness.controller.iroh_status, "network.unavailable")
+                self.assertNotIn("start", [call[0] for call in harness.iroh.calls])
+
     def test_restore_routes_closed_offline_cloud_and_iroh_states(self) -> None:
         harness = ControllerHarness()
         harness.closed = True
@@ -270,30 +305,38 @@ class ReplicationControllerTests(unittest.TestCase):
         harness.cloud.busy = False
         with patch("pomodorough.replication_controller.secrets.token_bytes", return_value=b"s" * 32):
             created = harness.controller.create_iroh_room()
-        self.assertEqual(created.effects, ())
-        self.assertEqual(harness.store.calls[-1], ("create", b"s" * 32, "Team room"))
+        self.assertEqual(effect_types(created), (LoadState, Render))
+        self.assertEqual(
+            harness.store.calls[-2:],
+            [("create", b"s" * 32, "Team room"), ("start_log", harness.completions)],
+        )
+        self.assertEqual(harness.completion_reads, ["room-created"])
         self.assertEqual(iroh.calls[-1], ("start", "room-created", True))
         self.assertEqual(harness.controller.mode, "iroh")
 
-        invite = RoomInvite(
+        invite = RoomInviteV3(
             room_id="room-joined",
+            key_epoch=1,
             endpoint_ticket="ticket",
-            endpoint_id="endpoint",
             room_secret=bytes(range(32)),
             room_name="Joined room",
         )
         harness.controller.mode = "offline"
-        with patch("pomodorough.replication_controller.parse_invite", return_value=invite):
+        with (
+            patch("pomodorough.replication_controller.parse_room_invite", return_value=invite),
+            patch("pomodorough.iroh_v3_sync._ticket_endpoint_id", return_value="endpoint"),
+        ):
             joined = harness.controller.join_iroh_room("  invitation  ")
         self.assertEqual(joined.effects, ())
         self.assertTrue(harness.controller.iroh_join_pending)
         self.assertEqual(harness.controller.iroh_status, "network.status.joining_room")
         self.assertEqual(harness.store.calls[-1][0], "prepare_join")
-        self.assertEqual(iroh.calls[-1], ("join", invite))
+        self.assertEqual(iroh.calls[-1], ("join", invite, harness.completions))
+        self.assertEqual(harness.completion_reads[-1], "room-joined")
         self.assertIsInstance(harness.applied[-1].effects[0], RenderNetwork)
 
         with patch(
-            "pomodorough.replication_controller.parse_invite",
+            "pomodorough.replication_controller.parse_room_invite",
             side_effect=IrohProtocolError("bad invite"),
         ):
             rejected = harness.controller.join_iroh_room("bad")
@@ -389,13 +432,7 @@ class ReplicationControllerTests(unittest.TestCase):
         harness.controller.refresh_iroh_invite()
         self.assertEqual(iroh.calls[-1], ("refresh",))
         harness.controller.sync_iroh_now()
-        self.assertEqual(harness.store.calls[-1], ("capture",))
         self.assertEqual(iroh.calls[-1], ("sync",))
-
-        harness.store.failure = ValueError("capture failed")
-        failed = harness.controller.sync_iroh_now()
-        self.assertEqual(failed.effects[0], EmitFailure(harness.store.failure))
-        harness.store.failure = None
 
         harness.controller.iroh_details_changed({"peers": 2})
         self.assertEqual(harness.controller.iroh_details, {"peers": 2})

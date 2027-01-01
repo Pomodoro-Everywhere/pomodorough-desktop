@@ -23,7 +23,7 @@ from PySide6.QtCore import QRect, Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QLabel
 from reusable_window import ReusableWindowPool
-from test_r52_d06_task_header_wrap import _process, _scaled_font
+from window_test_helpers import _process, _scaled_font
 
 from pomodorough.delete_account_dialog import (
     CONFIRMATION_WORD,

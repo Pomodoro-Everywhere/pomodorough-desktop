@@ -51,46 +51,20 @@ class DurationMs(Protocol):
     def __call__(self, value: Any, *, maximum: int) -> int: ...
 
 
-def valid_canonical_timer(
-    timer: Any,
-    duration_ms: DurationMs,
-) -> bool:
-    if not isinstance(timer, dict):
-        return False
-    required = {
-        "id",
-        "phase",
-        "status",
-        "plannedDurationMs",
-        "elapsedAtAnchorMs",
-        "anchorAt",
-    }
-    if required - set(timer):
-        return False
-    try:
-        planned_ms = duration_ms(
-            timer["plannedDurationMs"], maximum=CANONICAL_DURATION_MAX_MS
-        )
-    except ValueError:
-        return False
-    elapsed = timer["elapsedAtAnchorMs"]
-    if (
-        not isinstance(timer["id"], str)
-        or not timer["id"]
-        or timer["phase"] not in PHASES
-        or timer["status"]
-        not in {"running", "paused", "completed", "cancelled", "superseded"}
-        or isinstance(elapsed, bool)
-        or not isinstance(elapsed, int)
-        or not 0 <= elapsed <= planned_ms
-        or not isinstance(timer["anchorAt"], str)
-        or parse_timestamp_ms(timer["anchorAt"]) is None
-        or not isinstance(timer.get("taskId"), (str, type(None)))
-        or isinstance(timer.get("taskId"), str)
-        and not timer["taskId"]
-    ):
-        return False
-    intent = timer.get("lastIntent")
+def _valid_open_ended_flag(item: dict[str, Any]) -> bool:
+    if "openEnded" not in item:
+        return True
+    return item["openEnded"] is True and item.get("phase") == "focus"
+
+
+def _valid_optional_timestamp(item: dict[str, Any], key: str) -> bool:
+    value = item.get(key)
+    return value is None or (
+        isinstance(value, str) and parse_timestamp_ms(value) is not None
+    )
+
+
+def _valid_timer_intent(intent: Any) -> bool:
     return intent is None or (
         isinstance(intent, dict)
         and intent.get("type")
@@ -102,11 +76,49 @@ def valid_canonical_timer(
     )
 
 
-def valid_history_elapsed(elapsed: Any, planned: int) -> bool:
+def valid_canonical_timer(
+    timer: Any,
+    duration_ms: DurationMs,
+) -> bool:
+    if not isinstance(timer, dict):
+        return False
+    required = {
+        "id", "phase", "status", "plannedDurationMs", "elapsedAtAnchorMs", "anchorAt",
+    }
+    if required - set(timer) or not _valid_open_ended_flag(timer):
+        return False
+    try:
+        planned_ms = duration_ms(
+            timer["plannedDurationMs"], maximum=CANONICAL_DURATION_MAX_MS
+        )
+    except ValueError:
+        return False
+    elapsed_limit = (
+        CANONICAL_DURATION_MAX_MS if timer.get("openEnded") is True else planned_ms
+    )
+    elapsed = timer["elapsedAtAnchorMs"]
+    valid_core = (
+        isinstance(timer["id"], str)
+        and bool(timer["id"])
+        and timer["phase"] in PHASES
+        and timer["status"]
+        in {"running", "paused", "completed", "cancelled", "superseded"}
+        and type(elapsed) is int
+        and 0 <= elapsed <= elapsed_limit
+        and isinstance(timer["anchorAt"], str)
+        and parse_timestamp_ms(timer["anchorAt"]) is not None
+        and _valid_optional_timestamp(timer, "startedAt")
+        and isinstance(timer.get("taskId"), (str, type(None)))
+        and (timer.get("taskId") is None or bool(timer["taskId"]))
+    )
+    return valid_core and _valid_timer_intent(timer.get("lastIntent"))
+
+
+def valid_history_elapsed(elapsed: Any, limit: int) -> bool:
     """Accept Core's recorded run time; rows stored before it existed have none."""
     if elapsed is None:
         return True
-    return type(elapsed) is int and 0 <= elapsed <= planned
+    return type(elapsed) is int and 0 <= elapsed <= limit
 
 
 def valid_history_item(
@@ -116,20 +128,22 @@ def valid_history_item(
     if not isinstance(item, dict):
         return False
     required = {"id", "timerId", "phase", "status", "plannedDurationMs"}
-    if required - set(item):
+    if required - set(item) or not _valid_open_ended_flag(item):
         return False
     try:
         planned = duration_ms(item["plannedDurationMs"], maximum=CANONICAL_DURATION_MAX_MS)
     except ValueError:
         return False
-    if not valid_history_elapsed(item.get("elapsedMs"), planned):
+    elapsed_limit = (
+        CANONICAL_DURATION_MAX_MS if item.get("openEnded") is True else planned
+    )
+    if not valid_history_elapsed(item.get("elapsedMs"), elapsed_limit):
         return False
-    for timestamp_key in ("completedAt", "endedAt"):
-        timestamp = item.get(timestamp_key)
-        if timestamp is not None and (
-            not isinstance(timestamp, str) or parse_timestamp_ms(timestamp) is None
-        ):
-            return False
+    if any(
+        not _valid_optional_timestamp(item, key)
+        for key in ("startedAt", "completedAt", "endedAt")
+    ):
+        return False
     return (
         isinstance(item["id"], str)
         and bool(item["id"])
@@ -142,6 +156,7 @@ def valid_history_item(
         and isinstance(item.get("taskId"), (str, type(None)))
         and (item.get("taskId") is None or bool(item["taskId"]))
         and isinstance(item.get("pending", False), bool)
+        and isinstance(item.get("startEstimated", False), bool)
     )
 
 

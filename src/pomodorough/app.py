@@ -5,16 +5,17 @@ import signal
 import sqlite3
 import sys
 from pathlib import Path
-
 from PySide6.QtCore import QLockFile, QStandardPaths, QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
+from .font_families import apply_brand_typeface
 from .iroh_network import IrohService
 from .network import CloudService
 from .sentry_monitoring import capture_exception, init_sentry_from_environment
 from .shared_core import SharedCoreError
-from .storage import Store
+from .single_instance import ask_running_instance_to_show, listen_for_launches
+from .storage import Store, default_data_path
 from .ui import MainWindow, resource_path
 
 
@@ -36,9 +37,28 @@ SECOND_INSTANCE_MESSAGE = "Pomodorough is already running."
 
 
 def _instance_lock() -> QLockFile:
-    data_home = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation))
+    data_home = default_data_path().parent
     data_home.mkdir(parents=True, exist_ok=True)
     return QLockFile(str(data_home / "pomodorough.lock"))
+
+
+def _legacy_instance_lock_busy(instance_lock: QLockFile) -> bool:
+    raw_name = instance_lock.fileName()
+    if not isinstance(raw_name, str) or not raw_name:
+        return False
+    legacy_dir = QStandardPaths.writableLocation(
+        QStandardPaths.StandardLocation.AppLocalDataLocation
+    )
+    if not legacy_dir:
+        return False
+    legacy_path = Path(legacy_dir) / "pomodorough.lock"
+    if legacy_path == Path(raw_name) or not legacy_path.exists():
+        return False
+    legacy_lock = QLockFile(str(legacy_path))
+    if legacy_lock.tryLock(0):
+        legacy_lock.unlock()
+        return False
+    return True
 
 
 def _report_second_instance() -> int:
@@ -46,22 +66,29 @@ def _report_second_instance() -> int:
     return SECOND_INSTANCE_EXIT_CODE
 
 
-def main() -> int:
-    init_sentry_from_environment()
+def _application() -> tuple[QApplication, QIcon]:
     app = QApplication(sys.argv)
     app.setApplicationName("Pomodorough")
     app.setApplicationDisplayName("Pomodorough")
     app.setOrganizationName("egigoka")
     app.setDesktopFileName("me.egigoka.Pomodorough")
+    apply_brand_typeface(app)
     icon = QIcon(str(resource_path("icon.svg")))
     app.setWindowIcon(icon)
     app.setQuitOnLastWindowClosed(True)
+    return app, icon
 
-    instance_lock = _instance_lock()
-    if not instance_lock.tryLock(0):
-        return _report_second_instance()
+
+def main() -> int:
+    init_sentry_from_environment()
+    app, icon = _application()
 
     try:
+        instance_lock = _instance_lock()
+        if _legacy_instance_lock_busy(instance_lock) or not instance_lock.tryLock(0):
+            if ask_running_instance_to_show(instance_lock.fileName()):
+                return 0
+            return _report_second_instance()
         store = Store()
         cloud = CloudService(store.device_id)
         iroh = _iroh_service(store)
@@ -79,6 +106,9 @@ def main() -> int:
     app.aboutToQuit.connect(window.shutdown)
     app.aboutToQuit.connect(cloud.shutdown)
     app.aboutToQuit.connect(iroh.shutdown)
+    launches = listen_for_launches(instance_lock.fileName(), window._show_window)
+    if launches is not None:
+        app.aboutToQuit.connect(launches.close)
     app.aboutToQuit.connect(lambda: _close_store(store))
     window.show()
 

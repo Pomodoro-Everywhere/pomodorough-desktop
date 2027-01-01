@@ -7,6 +7,7 @@ from typing import Any, Protocol
 
 from .core import ACTIVE_STATUSES, PHASES, parse_timestamp_ms
 from .shared_core import SharedCoreOperationError, plan_timer_completion_v1
+from .storage_canonical_acknowledgements import superseded_finish_notices
 from .storage_canonical_reconciliation import generated_break_day_bounds
 from .storage_canonical_validation import (
     reports_canonical_head,
@@ -508,6 +509,7 @@ class AtomicCanonicalInstaller:
         self._hooks._reconcile_selected_phase_advances(canonical)
         self._hooks._reconcile_unmaterialized_auto_break_triggers(canonical)
         notices = self._hooks._apply_acknowledgements(canonical, delete=False)
+        notices.extend(superseded_finish_notices(canonical, request))
         reconciliation = self._hooks._reconcile_with_shared_core(canonical, request)
         self._hooks._install_canonical(
             canonical,
@@ -699,7 +701,8 @@ class AtomicCanonicalInstaller:
             self._dependencies.get_meta("settings", {})
         )
         current = settings.get("selectedPhase")
-        if current != source["phase"]:
+        version = int(self._dependencies.get_meta("selectedPhaseVersion", 0))
+        if current != source["phase"] and not self._phase_was_automatic(version):
             return
         derived = self._remote_finish_selected_phase(
             canonical, source, day_start, day_end
@@ -710,6 +713,19 @@ class AtomicCanonicalInstaller:
             return
         settings["selectedPhase"] = derived
         self._dependencies._set_meta("settings", settings)
+        self._dependencies._set_meta("automaticPhaseAdvance", {
+            "timer_id": source["timerId"], "source_phase": source["phase"],
+            "advanced_phase": derived,
+            "selected_phase_version": version,
+        })
+
+    def _phase_was_automatic(self, version: int) -> bool:
+        """True while nobody has picked a phase since the last automatic one."""
+        advance = self._dependencies.get_meta("automaticPhaseAdvance", None)
+        return (
+            isinstance(advance, dict)
+            and advance.get("selected_phase_version") == version
+        )
 
     def apply_resolution(
         self,
@@ -818,6 +834,8 @@ class AtomicCanonicalInstaller:
         self._hooks._reconcile_selected_phase_advances(canonical, discarded)
         self._hooks._reconcile_unmaterialized_auto_break_triggers(canonical, discarded)
         notices = self._hooks._apply_acknowledgements(canonical, delete=False)
+        if strategy != "keep_remote":
+            notices.extend(superseded_finish_notices(canonical, request))
         if strategy == "keep_remote":
             self._hooks._clear_keep_remote_queues(queue_ids)
         return notices
@@ -840,6 +858,9 @@ class AtomicCanonicalInstaller:
         self._dependencies._retire_delivery_proof(retired)
         self._dependencies.connection.execute("DELETE FROM pending_auto_breaks")
         self._dependencies.connection.execute("DELETE FROM pending_auto_break_starts")
+        self._dependencies.connection.execute("DELETE FROM task_plans")
+        self._dependencies.connection.execute("DELETE FROM pending_task_plan_edits")
+        self._dependencies._set_meta("taskPlansIncarnation", "")
 
     def _pending_ids(self, table: str) -> list[str]:
         return [

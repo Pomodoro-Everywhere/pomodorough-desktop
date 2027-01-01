@@ -24,11 +24,9 @@ from pomodorough.core import task_from_title
 from pomodorough.localization import Strings
 from pomodorough.shared_core import SharedCore
 from pomodorough.storage import Store, utc_timestamp
-from pomodorough.tasks_screen import TasksScreen
-from test_r2_a1_task_undo_window import _delete_row, _pending_delete, _populate
 from test_r2_a2_task_failure_notice import CAPTURE, RAW_DETAIL, _Dialogs, _dialogs, _failing_store
-from test_r52_d06_task_header_wrap import _process, _tasks_window
 from test_ui import MemorySecretStore
+from window_test_helpers import _process, _tasks_window
 
 MARKER_KEY = "pendingTaskDeletion"
 QUESTION = "pomodorough.account_resolution_controller.confirm_destructive_action"
@@ -54,9 +52,31 @@ def _stored(tmp_path: Path) -> Iterator[Store]:
         store.close()
 
 
+def _populate(app, window, count: int = 5) -> None:
+    for index in range(count):
+        window._add_task(f"Round two task {index}")
+    _process(app, 20)
+
+
+def _pending_delete(app, window) -> tuple[str, list[str]]:
+    _populate(app, window, 2)
+    requested: list[str] = []
+    real_delete = window._delete_task
+
+    def spy_delete(task_id: str) -> None:
+        requested.append(task_id)
+        real_delete(task_id)
+
+    window._delete_task = spy_delete
+    task_id = window.tasks[0]["id"]
+    window._today_request_delete(task_id)
+    _process(app, 10)
+    return task_id, requested
+
+
 def _die_during_the_undo_window(window) -> None:
     """Stop every completion path, so closing acts like a killed process."""
-    window.tasks_screen.flush_pending_delete = lambda: None
+    window._flush_today_pending_delete = lambda: None
     window.complete_pending_task_delete_unattended = lambda: None
 
 
@@ -121,7 +141,7 @@ def test_a_killed_process_asks_about_the_delete_at_next_start(app, tmp_path, ans
 def test_undo_before_a_kill_keeps_the_task(app, tmp_path):
     with _tasks_window(app, tmp_path, "en", 640, 360) as window:
         task_id, requested = _pending_delete(app, window)
-        window.tasks_screen.undo_button.click()
+        window.today_screen.undo_banner.undo_button.click()
         _process(app)
         assert window.store.get_meta(MARKER_KEY) is None
         _die_during_the_undo_window(window)
@@ -140,7 +160,7 @@ def _delete_queued_then_killed(app, tmp_path: Path) -> tuple[str, list[dict[str,
     with _tasks_window(app, tmp_path, "en", 640, 360) as window:
         task_id, requested = _pending_delete(app, window)
         marker = window.store.get_meta(MARKER_KEY)
-        window.tasks_screen.undo_banner.dismiss_button.click()
+        window.today_screen.undo_banner.dismiss_button.click()
         _process(app)
         assert requested == [task_id]
         kept = [dict(task) for task in window.tasks]
@@ -231,7 +251,7 @@ def test_a_delete_recorded_before_an_owner_change_is_dropped(app, tmp_path):
         window._add_task(title)
         _process(app, 20)
         assert task_id in _task_ids(window)
-        window.tasks_screen.undo_banner.dismiss_button.click()
+        window.today_screen.undo_banner.dismiss_button.click()
         _process(app)
         assert requested == [task_id]
         assert task_id in _task_ids(window)
@@ -261,8 +281,8 @@ def test_sign_out_completes_the_delete_and_counts_it(app, tmp_path):
         label = strings.plural("queue.changes", queued + 1)
         assert asked == [strings.text("account.signout_detail", queue=label)]
         assert requested == [task_id]
-        assert window.tasks_screen.pending_delete_task_id() is None
-        assert not window.tasks_screen.undo_banner.isVisible()
+        assert window._pending_delete_task_id() is None
+        assert not window.today_screen.undo_banner.isVisible()
         assert task_id not in _task_ids(window)
 
 
@@ -286,14 +306,14 @@ def test_sign_out_during_the_window_then_sign_in_keeps_the_task_deleted(app, tmp
         window.cloud.signed_in.emit(ACCOUNT)
         _process(app)
         assert task_id not in _task_ids(window)
-        assert window.tasks_screen.pending_delete_task_id() is None
+        assert window._pending_delete_task_id() is None
         assert window.store.get_meta(MARKER_KEY) is None
     with _tasks_window(app, tmp_path, "en", 640, 360) as window:
         assert task_id not in _task_ids(window)
         assert window.store.get_meta(MARKER_KEY) is None
 
 
-@pytest.mark.parametrize("entry", ["tray", "space", "finish", "timer_screen"])
+@pytest.mark.parametrize("entry", ["tray", "space", "finish", "today_screen"])
 def test_every_user_timer_entry_point_completes_the_delete(app, tmp_path, entry):
     with _tasks_window(app, tmp_path, "en", 640, 360) as window:
         if entry == "finish":
@@ -309,12 +329,12 @@ def test_every_user_timer_entry_point_completes_the_delete(app, tmp_path, entry)
             "tray": window._primary_action,  # tray_primary.triggered
             "space": window.shortcuts[0].activated.emit,
             "finish": window.shortcuts[1].activated.emit,
-            "timer_screen": window.timer_screen.primary_action_requested.emit,
+            "today_screen": window.today_screen.primary_action_requested.emit,
         }[entry]
         trigger()
         _process(app)
         assert requested == [task_id]
-        assert window.tasks_screen.pending_delete_task_id() is None
+        assert window._pending_delete_task_id() is None
         assert task_id not in _task_ids(window)
 
 
@@ -400,53 +420,38 @@ def test_a_task_failure_behind_an_open_notice_waits_for_it(app, tmp_path, error,
 # --- L7: a sync that arrives during the undo window ----------------------------------
 
 
-@pytest.fixture
-def screen(app):
-    view = TasksScreen(Strings("en"))
-    view.resize(480, 360)
-    view.show()
-    view.requested = []
-    view.delete_task_requested.connect(view.requested.append)
-    yield view
-    view.close()
-    _process(app)
-    view.deleteLater()
-
-
 def _tasks(*titles: str) -> list[dict]:
     return [task_from_title(title) for title in titles]
 
 
-def test_a_remote_rename_during_the_window_shows_the_new_row(app, screen):
-    screen.render(_tasks("Alpha", "Beta"), [], mutations_enabled=True)
-    _process(app)
-    deleted = _delete_row(app, screen.task_table, 0)
-    banner_text = screen.undo_banner.label.text()
-    # Another device renamed Alpha: the new identity is a different task.
-    screen.render(_tasks("Alpha renamed", "Beta"), [], mutations_enabled=True)
-    _process(app)
-    shown = [
-        screen.task_table.cellWidget(row, 3).property("taskId")
-        for row in range(screen.task_table.rowCount())
-    ]
-    assert shown == [task["id"] for task in _tasks("Alpha renamed", "Beta")]
-    # The banner still names the task the user deleted, and Dismiss deletes it.
-    assert screen.undo_banner.label.text() == banner_text
-    screen.undo_banner.dismiss_button.click()
-    _process(app)
-    assert screen.requested == [deleted]
+def test_a_remote_rename_during_the_window_shows_the_new_row(app, tmp_path):
+    with _tasks_window(app, tmp_path, "en", 640, 360) as window:
+        window._add_task("Alpha")
+        window._add_task("Beta")
+        _process(app, 10)
+        deleted = next(t["id"] for t in window.tasks if t["title"] == "Alpha")
+        window._today_request_delete(deleted)
+        _process(app, 10)
+        banner_text = window.today_screen.undo_banner.label.text()
+        # Another device renamed Alpha: the new identity is a different task.
+        renamed = task_from_title("Alpha renamed")
+        window.tasks = [renamed, next(t for t in window.tasks if t["title"] == "Beta")]
+        window._render()
+        _process(app, 10)
+        assert window.today_screen.row_for_task(renamed["id"]) is not None
+        assert window.today_screen.undo_banner.label.text() == banner_text
 
 
-def test_a_remote_re_add_of_the_same_title_stays_hidden(app, screen):
-    screen.render(_tasks("Alpha", "Beta"), [], mutations_enabled=True)
-    _process(app)
-    deleted = _delete_row(app, screen.task_table, 0)
-    screen.render(_tasks("Beta", "Alpha"), [], mutations_enabled=True)
-    _process(app)
-    shown = [
-        screen.task_table.cellWidget(row, 3).property("taskId")
-        for row in range(screen.task_table.rowCount())
-    ]
-    # The same title is the same task id, so it stays in the undo window.
-    assert deleted not in shown
-    assert screen.pending_delete_task_id() == deleted
+def test_a_remote_re_add_of_the_same_title_stays_hidden(app, tmp_path):
+    with _tasks_window(app, tmp_path, "en", 640, 360) as window:
+        window._add_task("Alpha")
+        window._add_task("Beta")
+        _process(app, 10)
+        deleted = next(t["id"] for t in window.tasks if t["title"] == "Alpha")
+        window._today_request_delete(deleted)
+        _process(app, 10)
+        window.tasks = _tasks("Beta", "Alpha")
+        window._render()
+        _process(app, 10)
+        assert window.today_screen.row_for_task(deleted) is None
+        assert window._pending_delete_task_id() == deleted

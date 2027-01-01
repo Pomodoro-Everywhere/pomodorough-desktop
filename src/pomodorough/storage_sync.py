@@ -203,6 +203,21 @@ class SyncStorage:
             }
         )
 
+    def _wire_commands(
+        self, commands: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        if self._dependencies.read_meta("serverSupportsOpenEnded", None) is not False:
+            return commands
+        outbound: list[dict[str, Any]] = []
+        for command in commands:
+            if command.get("type") == "start" and "openEnded" in command:
+                item = dict(command)
+                item.pop("openEnded", None)
+                outbound.append(item)
+            else:
+                outbound.append(command)
+        return outbound
+
     def _selected_sync_records(
         self, pending: dict[str, Any], plan: dict[str, Any]
     ) -> dict[str, list[dict[str, Any]]]:
@@ -218,7 +233,7 @@ class SyncStorage:
         except KeyError as error:
             raise ValueError("Shared core selected an unknown operation.") from error
         return {
-            "commands": resolved["commands"],
+            "commands": self._wire_commands(resolved["commands"]),
             "taskOperations": resolved["taskOperations"],
             "durationOperations": resolved["durationOperations"],
             "autoStartOperations": self._wire_preference_operations(
@@ -238,7 +253,7 @@ class SyncStorage:
         payload = {
             "deviceId": device_id,
             "lastRevision": revision,
-            "commands": pending["sendableCommands"][:256],
+            "commands": self._wire_commands(pending["sendableCommands"][:256]),
             "taskOperations": pending["taskOperations"][:256],
             "durationOperations": pending["durationOperations"][:256],
             "autoStartOperations": self._wire_preference_operations(
@@ -387,6 +402,7 @@ class SyncStorage:
         )
         return {
             **pending,
+            "commands": self._wire_commands(pending["commands"]),
             "autoStartOperations": self._wire_preference_operations(
                 pending["autoStartOperations"],
                 "Pending normal sync claim is corrupted.",

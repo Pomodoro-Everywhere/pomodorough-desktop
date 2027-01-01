@@ -34,7 +34,7 @@ from pomodorough.secure_store import (
 )
 from pomodorough.shared_core import SharedCoreLoadError, SharedCoreOperationError
 from test_d41_storage_failure_capture import ReplicationHarness
-from test_r52_d06_task_header_wrap import _process, _tasks_window
+from window_test_helpers import _process, _tasks_window
 from test_ui import MemorySecretStore
 
 SOURCE = Path(pomodorough.__file__).parent
@@ -68,9 +68,6 @@ ALLOWED_EXCEPTION_TEXT = {
     ),
     ("ui_controller", "_read_resolution_corruption"): (
         2, "resolution_corruption is internal state; the window never renders it",
-    ),
-    ("iroh_network", "_handle_request"): (
-        1, "protocol reply to the peer device, not shown in this window",
     ),
     ("iroh_network", "availability"): (
         1, "text of the IrohProtocolError; ui_views.py still renders it (reported)",
@@ -573,7 +570,7 @@ def test_rejected_invite_names_the_invite_and_hides_the_parser_text(
     harness = ReplicationHarness()
     rejection = IrohProtocolError(RAW_DETAIL)
     with (
-        patch("pomodorough.replication_controller.parse_invite", side_effect=rejection),
+        patch("pomodorough.replication_controller.parse_room_invite", side_effect=rejection),
         _window(app, tmp_path, "en") as window,
         _dialogs("en") as dialogs,
     ):

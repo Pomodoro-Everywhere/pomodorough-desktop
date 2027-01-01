@@ -17,12 +17,17 @@ _METADATA_KEYS = (
     "serverClockSample",
     "commandPhysicalTimes",
     "selectedPhaseVersion",
+    "automaticPhaseAdvance",
     "autoStartLegacyDefaultUnknown",
     "pendingSync",
     "pendingResolution",
     "deliveryProof",
     "canonicalHead",
     "canonicalDurationsMs",
+    "taskPlansIncarnation",
+    "taskPlansAdopted",
+    "serverSupportsOpenEnded",
+    "eventLogCutover",
 )
 
 _TABLE_COLUMNS = {
@@ -36,6 +41,8 @@ _TABLE_COLUMNS = {
     "pending_duration_operations": ("id", "phase", "payload"),
     "pending_auto_start_operations": ("id", "payload"),
     "pending_selected_task_operations": ("id", "payload"),
+    "task_plans": ("task_id", "payload"),
+    "pending_task_plan_edits": ("task_id", "payload"),
     "pending_auto_breaks": (
         "finish_command_id",
         "timer_id",
@@ -123,9 +130,14 @@ class WorkspacePersistence:
         # or canonical duration base; never inherit another workspace's
         # delivery claims or centralized duration base.
         defaults = {
+            "automaticPhaseAdvance": None,
             "deliveryProof": None,
             "canonicalHead": None,
             "canonicalDurationsMs": None,
+            "taskPlansIncarnation": "",
+            "taskPlansAdopted": False,
+            "serverSupportsOpenEnded": None,
+            "eventLogCutover": None,
         }
         for key, value in {**defaults, **metadata}.items():
             if key in _METADATA_KEYS:
@@ -148,7 +160,11 @@ class WorkspacePersistence:
             pendingResolution=None,
             serverClockSample=None,
             commandPhysicalTimes={},
+            serverSupportsOpenEnded=None,
         )
+        cutover = metadata.get("eventLogCutover")
+        if not isinstance(cutover, dict) or "roomId" not in cutover:
+            metadata["eventLogCutover"] = None  # A room's own log is not the account's.
         if preserve_domain:
             metadata["snapshot"] = snapshot
             return cleared
@@ -171,6 +187,7 @@ class WorkspacePersistence:
         # alongside optimistic settings; the next projection falls back
         # to defaults until a fresh authoritative install arrives.
         metadata["canonicalDurationsMs"] = None
+        metadata["automaticPhaseAdvance"] = None
         settings["selectedTaskId"] = None
         settings["autoStartBreaks"] = False
         metadata["settings"] = settings
@@ -193,6 +210,7 @@ class WorkspacePersistence:
             "selectedTaskOperations": [],
         }
         metadata["canonicalHead"] = None
+        metadata["taskPlansIncarnation"] = ""
 
     @staticmethod
     def serialize(workspace: dict[str, Any]) -> str:

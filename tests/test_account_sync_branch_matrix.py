@@ -8,7 +8,13 @@ from pomodorough.account_resolution_controller import (
     AccountResolutionController,
     AccountResolutionPorts,
 )
-from pomodorough.controller_outcomes import EmitFailure, EmitNotice, Synchronize
+from pomodorough.controller_outcomes import (
+    EmitFailure,
+    EmitNotice,
+    NoteRefusedChanges,
+    ShowStatus,
+    Synchronize,
+)
 from pomodorough.synchronization_controller import (
     SynchronizationContext,
     SynchronizationController,
@@ -109,7 +115,8 @@ class AccountResolutionBranchMatrixTests(unittest.TestCase):
         harness.store.has_sendable_sync_operations.return_value = True
         outcome = controller.apply_resolution({})
         self.assertIn(Synchronize, tuple(map(type, outcome.effects)))
-        self.assertIsInstance(outcome.effects[-1], EmitNotice)
+        # Quiet sync: refused changes go to the in-flow banner, not a dialog.
+        self.assertEqual(outcome.effects[-1], NoteRefusedChanges(("conflict",)))
 
     def test_bootstrap_conflict_rejects_missing_identity_and_pauses_retry(self) -> None:
         harness = AccountHarness()
@@ -190,7 +197,7 @@ class SyncHarness:
 
 
 class SynchronizationBranchMatrixTests(unittest.TestCase):
-    def test_sync_routes_closed_offline_and_iroh_success_failure_and_absent_service(self) -> None:
+    def test_sync_routes_closed_offline_and_iroh_with_and_without_service(self) -> None:
         harness = SyncHarness()
         harness.closed = True
         self.assertEqual(harness.controller.sync().effects, ())
@@ -198,16 +205,12 @@ class SynchronizationBranchMatrixTests(unittest.TestCase):
         harness.mode = "offline"
         self.assertEqual(harness.controller.sync().effects, ())
         harness.mode = "iroh"
-        harness.store.capture_local_iroh_records.return_value = True
-        harness.controller.sync()
-        self.assertEqual(len(harness.applied), 1)
+        iroh = harness.iroh
+        self.assertEqual(harness.controller.sync().effects, ())
+        iroh.sync_now.assert_called_once_with()
         harness.iroh = None
-        harness.store.capture_local_iroh_records.return_value = False
-        harness.controller.sync()
-        harness.store.capture_local_iroh_records.side_effect = OSError("capture")
-        harness.controller.sync()
-        # R2-B3: the status bar gets the sentence for the type, not the text.
-        harness.ports.iroh_failure.assert_called_once_with("failure.storage")
+        self.assertEqual(harness.controller.sync().effects, ())
+        iroh.sync_now.assert_called_once_with()
 
     def test_centralized_busy_retry_and_resolution_paths(self) -> None:
         harness = SyncHarness()
@@ -235,7 +238,8 @@ class SynchronizationBranchMatrixTests(unittest.TestCase):
         harness.controller.sync_request = {"commands": []}
         outcome = harness.controller.apply_sync({})
         self.assertIn(Synchronize, tuple(map(type, outcome.effects)))
-        self.assertIsInstance(outcome.effects[-1], EmitNotice)
+        # Quiet sync: refused changes go to the in-flow banner, not a dialog.
+        self.assertEqual(outcome.effects[-1], NoteRefusedChanges(("conflict",)))
 
     def test_cloud_failure_distinguishes_authentication_message_and_session_state(self) -> None:
         harness = SyncHarness()
@@ -246,6 +250,15 @@ class SynchronizationBranchMatrixTests(unittest.TestCase):
         harness.cloud.authenticated = False
         signed_out = harness.controller.cloud_failure("offline")
         self.assertEqual(len(signed_out.effects), 2)
+
+    def test_background_sync_failure_shows_no_status(self) -> None:
+        harness = SyncHarness()
+        harness.controller.sync_request = {"commands": []}
+        outcome = harness.controller.cloud_failure("network failed")
+        self.assertNotIn(ShowStatus, tuple(map(type, outcome.effects)))
+        self.assertIsNone(harness.controller.sync_request)
+        action = harness.controller.cloud_failure("network failed")
+        self.assertIn(ShowStatus, tuple(map(type, action.effects)))
 
 
 if __name__ == "__main__":

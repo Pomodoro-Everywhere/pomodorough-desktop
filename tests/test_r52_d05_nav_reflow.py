@@ -24,6 +24,7 @@ from PySide6.QtGui import QFont, QIcon
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 from unittest.mock import patch
 
+from pomodorough.screen_navigation import DESTINATIONS
 from pomodorough.shared_core import SharedCore
 from pomodorough.storage import Store
 from pomodorough.ui import MainWindow
@@ -102,7 +103,7 @@ def _assert_nav_reachable(window: MainWindow) -> None:
 
 def _assert_nav_intact(window: MainWindow) -> None:
     navigation = window.navigation
-    assert len(navigation.buttons) == 4
+    assert len(navigation.buttons) == len(DESTINATIONS)
     if navigation._nav_mode == "menu":
         # B1: the collapsed navigation offers all four screens in its menu.
         assert all(button.isHidden() for button in navigation.buttons)
@@ -145,8 +146,8 @@ _R52_D05_WIN32_SKIP = pytest.mark.skipif(
 _CASES = [
     pytest.param("en", 9.0, 640, 360, "row", marks=_R52_D05_WIN32_SKIP),
     ("en", 9.0, 480, 360, None),
-    pytest.param("en", 18.0, 640, 360, "menu", marks=_R52_D05_WIN32_SKIP),
-    pytest.param("en", 18.0, 480, 360, "menu", marks=_R52_D05_WIN32_SKIP),
+    pytest.param("en", 18.0, 640, 360, None, marks=_R52_D05_WIN32_SKIP),
+    pytest.param("en", 18.0, 480, 360, None, marks=_R52_D05_WIN32_SKIP),
     ("en", 18.0, 1200, 800, "row"),
     ("ar-XB", 9.0, 640, 360, None),
     pytest.param("ar-XB", 9.0, 1200, 800, "row", marks=_R52_D05_WIN32_SKIP),
@@ -198,7 +199,7 @@ def test_rtl_mirrors_button_order(app, tmp_path):
 @pytest.mark.parametrize("locale,point_size", [("en", 18.0), ("ar-XB", 18.0)])
 def test_focus_and_routing_survive_stacked_reflow(app, tmp_path, locale, point_size):
     with _scaled_font(app, point_size):
-        with _main_window(app, tmp_path, locale, 640, 360) as window:
+        with _main_window(app, tmp_path, locale, 360, 360) as window:
             _assert_nav_intact(window)
             assert _nav_mode(window) == "menu"
             navigation = window.navigation
@@ -228,7 +229,7 @@ def test_focus_and_routing_survive_stacked_reflow(app, tmp_path, locale, point_s
                     _assert_nav_intact(window)
             finally:
                 navigation.screen_requested.disconnect(delivered.append)
-            for index in range(4):
+            for index in range(len(buttons)):
                 # Shortcuts ignore text editing (D75); focus leaves the page.
                 menu_button.setFocus(Qt.FocusReason.ShortcutFocusReason)
                 _process(app)

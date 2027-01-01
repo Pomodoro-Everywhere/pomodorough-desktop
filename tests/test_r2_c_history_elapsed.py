@@ -14,7 +14,6 @@ import json
 import re
 import time
 from collections.abc import Iterator
-from copy import deepcopy
 from datetime import datetime
 from importlib import resources
 from string import Formatter
@@ -24,17 +23,16 @@ import pytest
 from PySide6.QtWidgets import QApplication
 
 from pomodorough import shared_core
-from pomodorough.arrivals_screen import ArrivalsScreen
 from pomodorough.cli import _print_history
 from pomodorough.arrival_minutes_wording import arrival_minutes
 from pomodorough.core import recorded_elapsed_ms, task_from_title, task_summaries_today
-from pomodorough.iroh_protocol import IrohProtocolError, canonical_json, validate_record
 from pomodorough.localization import Strings
 from pomodorough.shared_core import SharedCore, SharedCoreABIError
 from pomodorough.storage import Store
 from pomodorough.storage_canonical_reconciliation import core_history
 from pomodorough.storage_replication_projection import ReplicatedStateProjection
-from pomodorough.timer_screen import TimerScreen
+from pomodorough.timer_state import build_timer_render_state
+from pomodorough.today_screen import TodayScreen
 from pomodorough.tui import _history_lines
 import test_storage
 from test_ui import MemorySecretStore
@@ -67,11 +65,6 @@ def _row(status: str = "completed", **changes: Any) -> dict[str, Any]:
     row["completedAt" if status == "completed" else "endedAt"] = stamp
     row.update(changes)
     return row
-
-
-def _rows(screen: ArrivalsScreen) -> list[str]:
-    widget = screen.history_list
-    return [widget.item(index).text() for index in range(widget.count())]
 
 
 def _catalog(locale: str) -> dict[str, str]:
@@ -112,11 +105,12 @@ def test_early_finish_records_the_real_elapsed_time_from_core(app, tmp_path):
     assert row["elapsedMs"] == SEVEN_MINUTES_MS
     totals = task_summaries_today(projection.tasks, projection.history)
     assert totals[TASK["id"]] == {"finished": 1, "timeMs": SEVEN_MINUTES_MS}
-    screen = ArrivalsScreen(Strings("en"), "device-12345678")
-    screen.render(projection.history, TASKS)
-    (text,) = _rows(screen)
-    assert "Finished early  7 min" in text
-    assert "25 min" not in text
+    shown = arrival_minutes(row)
+    assert (shown.status_key, shown.minutes, shown.reads_as_planned) == (
+        "arrivals.status.finished_early",
+        7,
+        False,
+    )
 
 
 def test_task_total_counts_elapsed_of_completed_rows_only():
@@ -135,54 +129,22 @@ def test_task_total_counts_elapsed_of_completed_rows_only():
     }
 
 
-@pytest.mark.parametrize("locale", LOCALES)
-def test_finished_early_row_shows_its_real_minutes(app, locale):
-    screen = ArrivalsScreen(Strings(locale), "device-12345678")
-    screen.render([_row(elapsedMs=SEVEN_MINUTES_MS)], TASKS)
-    (text,) = _rows(screen)
-    assert f"{FINISHED_EARLY[locale]}  {MINUTES[locale].format(7)}" in text
-    assert MINUTES[locale].format(25) not in text
-
-
-def test_rows_with_elapsed_show_the_time_that_ran(app):
-    screen = ArrivalsScreen(Strings("en"), "device-12345678")
-    screen.render(
-        [
-            _row("completed", id="a", timerId="ta", elapsedMs=PLANNED_MS),
-            _row("cancelled", id="b", timerId="tb", elapsedMs=629_999),
-            _row("superseded", id="c", timerId="tc", elapsedMs=630_000),
-        ],
-        TASKS,
-    )
-    texts = sorted(_rows(screen))
-    assert any("Completed  25 min" in text for text in texts)
-    assert any("Cancelled  10 min" in text for text in texts)
-    assert any("Superseded  11 min" in text for text in texts)
-    assert not any("planned" in text or "Finished early" in text for text in texts)
+def test_rows_with_elapsed_show_the_time_that_ran():
+    assert arrival_minutes(_row("completed", elapsedMs=PLANNED_MS)).minutes == 25
+    assert arrival_minutes(_row("cancelled", elapsedMs=629_999)).minutes == 10
+    assert arrival_minutes(_row("superseded", elapsedMs=630_000)).minutes == 11
 
 
 @pytest.mark.parametrize("elapsed", ["missing", None])
-def test_row_without_elapsed_keeps_the_planned_wording(app, elapsed):
+def test_row_without_elapsed_keeps_the_planned_wording(elapsed):
     def row(status: str) -> dict[str, Any]:
         item = _row(status, id=status, timerId=f"t-{status}")
         if elapsed is None:
             item["elapsedMs"] = None
         return item
 
-    screen = ArrivalsScreen(Strings("en"), "device-12345678")
-    screen.render([row("completed"), row("cancelled")], TASKS)
-    texts = sorted(_rows(screen))
-    assert any("Completed  25 min" in text for text in texts)
-    assert any("Cancelled  planned 25 min" in text for text in texts)
-    assert not any("Finished early" in text for text in texts)
-
-
-def test_arrivals_rerender_when_only_elapsed_changes(app):
-    screen = ArrivalsScreen(Strings("en"), "device-12345678")
-    screen.render([_row(elapsedMs=SEVEN_MINUTES_MS)], TASKS)
-    screen.render([_row(elapsedMs=600_000)], TASKS)
-    (text,) = _rows(screen)
-    assert "Finished early  10 min" in text
+    assert arrival_minutes(row("completed")).reads_as_planned is False
+    assert arrival_minutes(row("cancelled")).reads_as_planned is True
 
 
 def test_cli_history_row_shows_finished_early_minutes():
@@ -319,74 +281,7 @@ def test_core_output_with_in_range_elapsed_passes():
 # The Iroh genesis codec round-trips the field.
 
 
-def _genesis(history: list[dict[str, Any]]) -> dict[str, Any]:
-    return {
-        "domain": "genesis",
-        "deviceId": "01a0219e-0800-7000-8000-000000000000",
-        "operation": {
-            "canonicalTimer": None,
-            "history": history,
-            "tasks": [TASK],
-            "durationsMs": {"focus": PLANNED_MS, "short_break": 300_000,
-                            "long_break": 900_000},
-            "autoStartBreaks": False,
-            "selectedTaskId": None,
-            "hlcWallMs": 1_787_270_400_000,
-            "hlcCounter": 4,
-        },
-    }
-
-
-def _iroh_row(**changes: Any) -> dict[str, Any]:
-    row = {
-        "id": "01a0219e-0800-7002-8000-000000000002",
-        "timerId": "01a0219e-0800-7002-8000-000000000002",
-        "commandId": "01a0219e-0800-7002-8000-000000000003",
-        "taskId": TASK["id"],
-        "phase": "focus",
-        "status": "completed",
-        "plannedDurationMs": PLANNED_MS,
-        "completedAt": "2026-08-21T00:07:00Z",
-        "elapsedMs": SEVEN_MINUTES_MS,
-    }
-    row.update(changes)
-    return row
-
-
-def test_genesis_history_round_trips_elapsed():
-    record = _genesis([_iroh_row()])
-    decoded = json.loads(canonical_json(validate_record(deepcopy(record))))
-    assert validate_record(decoded) == record
-    assert decoded["operation"]["history"][0]["elapsedMs"] == SEVEN_MINUTES_MS
-
-
-def test_genesis_history_without_elapsed_still_decodes():
-    row = _iroh_row()
-    row.pop("elapsedMs")
-    record = _genesis([row])
-    assert "elapsedMs" not in validate_record(record)["operation"]["history"][0]
-
-
-GENESIS_NOT_CANONICAL = "Genesis history is not canonical."
-GENESIS_INVALID = "Genesis history is invalid."
 # A float never reaches the history check: canonical JSON rejects it first.
-CANONICAL_JSON = "Record contains unsupported canonical JSON values."
-
-
-@pytest.mark.parametrize(
-    ("value", "error"),
-    [
-        (None, GENESIS_NOT_CANONICAL),
-        (-1, GENESIS_INVALID),
-        (PLANNED_MS + 1, GENESIS_INVALID),
-        (True, GENESIS_INVALID),
-        ("420000", GENESIS_INVALID),
-        (420_000.0, CANONICAL_JSON),
-    ],
-)
-def test_genesis_history_rejects_null_or_out_of_range_elapsed(value, error):
-    with pytest.raises(IrohProtocolError, match=f"^{re.escape(error)}$"):
-        validate_record(_genesis([_iroh_row(elapsedMs=value)]))
 
 
 # A timer finished early shows as ended.
@@ -408,9 +303,8 @@ def _early_finished_timer() -> dict[str, Any]:
 def test_early_finished_timer_shows_as_ended(app, locale):
     strings = Strings(locale)
     durations = {"focus": PLANNED_MS, "short_break": 300_000, "long_break": 900_000}
-    screen = TimerScreen(strings, {"durations": {"focus": 25, "short_break": 5,
-                                                 "long_break": 15}})
-    state = screen.presentation(
+    screen = TodayScreen(strings)
+    state = build_timer_render_state(
         _early_finished_timer(), selected_phase="short_break",
         settings={"durationsMs": durations}, now_ms=0,
     )
@@ -427,11 +321,10 @@ def test_early_finished_timer_shows_as_ended(app, locale):
 
 def test_running_timer_still_reads_as_remaining(app):
     strings = Strings("en")
-    screen = TimerScreen(strings, {"durations": {"focus": 25, "short_break": 5,
-                                                 "long_break": 15}})
+    screen = TodayScreen(strings)
     running = dict(_early_finished_timer(), status="running", lastIntent=None,
                    elapsedAtAnchorMs=0, anchorAt="1970-01-01T00:00:00Z")
-    state = screen.presentation(
+    state = build_timer_render_state(
         running, selected_phase="focus",
         settings={"durationsMs": {"focus": PLANNED_MS, "short_break": 300_000,
                                   "long_break": 900_000}},

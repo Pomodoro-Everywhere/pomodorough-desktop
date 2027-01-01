@@ -5,20 +5,19 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from PySide6.QtNetwork import QNetworkRequest
+from PySide6.QtCore import QCoreApplication, QObject, Qt
 
 from pomodorough.core import rebuild_optimistic
+from pomodorough.network import CloudService
 from pomodorough.network_revision import RevisionStream
 from pomodorough.storage import Store
-from pomodorough.synchronization_controller import (
-    SynchronizationContext,
-    SynchronizationController,
-    SynchronizationPorts,
-)
-from pomodorough.controller_outcomes import Synchronize
 
 
 class DesktopSyncHardeningTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QCoreApplication.instance() or QCoreApplication([])
+
     def test_automatic_finish_uses_server_clock_offset(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             store = Store(Path(directory) / "pomo.sqlite")
@@ -62,87 +61,96 @@ class DesktopSyncHardeningTests(unittest.TestCase):
             finally:
                 store.close()
 
-    def test_in_flight_revision_echo_is_coalesced_until_sync_commits(self) -> None:
-        sync_calls = 0
-        state = {"revision": 16, "busy": True}
-
-        def do_sync() -> None:
-            nonlocal sync_calls
-            sync_calls += 1
-
-        store = Mock()
-        store.apply_sync.return_value = []
-        store.has_sendable_sync_operations.return_value = False
-        cloud = Mock()
-        type(cloud).busy = property(lambda _: state["busy"])
-        strings = Mock()
-
-        controller = SynchronizationController(
-            SynchronizationPorts(
-                context=lambda: SynchronizationContext(
-                    store=store,
-                    cloud=cloud,
-                    iroh=None,
-                    strings=strings,
-                    closed=False,
-                    revision=state["revision"],
-                    replication_mode="centralized",
-                    iroh_join_pending=False,
-                    history_resolution_active=False,
-                ),
-                apply_outcome=lambda outcome: None,
-                response_timing=lambda _: {},
-                activate_persisted_resolution=lambda: False,
-                continue_history_resolution=lambda: None,
-                retry_sync=lambda: None,
-                synchronize=do_sync,
-                iroh_failure=lambda _: None,
-            )
-        )
-        controller.sync_request = {"lastRevision": 16}
-
-        # SSE echoes revision 17 while our own sync is still in flight.
-        controller.remote_revision_available(17)
-        self.assertEqual(sync_calls, 0)
-        self.assertEqual(controller.hinted_revision, 17)
-
-        # Our sync commits revision 17: no follow-up sync needed.
-        state["revision"] = 17
-        state["busy"] = False
-        outcome = controller.apply_sync({"revision": 17})
-        self.assertNotIn(Synchronize, tuple(map(type, outcome.effects)))
-
-        # If a newer revision (19) arrived while in flight for 18, follow up once.
-        state["busy"] = True
-        controller.sync_request = {"lastRevision": 17}
-        controller.remote_revision_available(19)
-        state["revision"] = 18
-        state["busy"] = False
-        outcome2 = controller.apply_sync({"revision": 18})
-        self.assertIn(Synchronize, tuple(map(type, outcome2.effects)))
-
     def test_revision_stream_parses_retry_after_header(self) -> None:
         reply = Mock()
         reply.rawHeader.return_value = b"30"
         self.assertEqual(RevisionStream._parse_retry_after_ms(reply), 30_000)
         reply.rawHeader.return_value = b""
         self.assertIsNone(RevisionStream._parse_retry_after_ms(reply))
+        for header, expected_ms in (
+            (b"0", 1_000),
+            (b"0030", 30_000),
+            (b"301", 300_000),
+            (b"9" * 5_000, 300_000),
+        ):
+            with self.subTest(length=len(header)):
+                reply.rawHeader.return_value = header
+                self.assertEqual(RevisionStream._parse_retry_after_ms(reply), expected_ms)
 
-    def test_completions_up_to_date_handles_unset_completion_error(self) -> None:
-        from types import SimpleNamespace
-        from pomodorough.ui_controller import ApplicationController
+    def test_reconnect_waits_at_least_the_server_retry_after(self) -> None:
+        parent = QObject()
+        stream = RevisionStream(parent, "https://example.test", lambda: None, lambda _upper: 0)
+        try:
+            stream.schedule_reconnect()
+            self.assertEqual(stream.reconnect_timer.interval(), 1_000)
+            stream.schedule_reconnect(30_000)
+            self.assertEqual(stream.reconnect_timer.interval(), 30_000)
+            self.assertEqual(stream.reconnect_timer.timerType(), Qt.TimerType.PreciseTimer)
+            # A short hint never undercuts the client's own backoff.
+            stream.schedule_reconnect(1_000)
+            self.assertEqual(stream.reconnect_timer.interval(), 4_000)
+        finally:
+            stream.stop()
 
-        class ColdWindow(ApplicationController):
-            def __init__(self) -> None:
-                pass
+    def _signed_in_cloud(self) -> CloudService:
+        cloud = CloudService("device-1", "https://example.test", token_store=Mock())
+        self.addCleanup(cloud.shutdown)
+        cloud._state.authenticated = True
+        cloud._state.access_token = "tok"
+        cloud._revisions.account_generation = cloud._state.account_generation
+        return cloud
 
-        window = ColdWindow()
-        batch = SimpleNamespace(changes=[], incarnation="inc-1")
-        self.assertFalse(window._completions_up_to_date(batch, revision=5))
-        window._synced_completion_key = ("inc-1", 5)
-        self.assertTrue(window._completions_up_to_date(batch, revision=5))
-        window._completion_error = "Retry"
-        self.assertFalse(window._completions_up_to_date(batch, revision=5))
+    def test_server_retry_after_outlives_syncs_and_route_changes(self) -> None:
+        cloud = self._signed_in_cloud()
+        timer = cloud._revisions.reconnect_timer
+        with (
+            patch.object(cloud._accounts, "require_authentication_ready"),
+            patch.object(cloud._revisions, "start") as start,
+            patch("pomodorough.network_revision.time.monotonic", return_value=100.0) as clock,
+        ):
+            cloud._schedule_revision_reconnect(30_000)
+            cloud.start_revision_stream()
+            start.assert_not_called()
+            self.assertTrue(timer.isActive())
+            # Leaving the cloud route stops the timer. Coming back waits for the rest.
+            cloud.cancel_restore()
+            self.assertFalse(timer.isActive())
+            cloud._restore_enabled = True
+            clock.return_value = 110.0
+            cloud.start_revision_stream()
+            start.assert_not_called()
+            self.assertEqual(timer.interval(), 20_000)
+            # The elapsed delay lets its own timer reopen the stream.
+            clock.return_value = 130.0
+            timer.timeout.emit()
+            start.assert_called_once()
+
+    def test_only_the_server_delay_of_this_account_blocks_a_reopen(self) -> None:
+        cloud = self._signed_in_cloud()
+        with (
+            patch.object(cloud._accounts, "require_authentication_ready"),
+            patch.object(cloud._revisions, "start") as start,
+        ):
+            # The client's own backoff is not a server limit, so a sync may reopen.
+            cloud._schedule_revision_reconnect()
+            cloud.start_revision_stream()
+            start.assert_called_once()
+            start.reset_mock()
+            cloud._schedule_revision_reconnect(30_000)
+            cloud._state.account_generation += 1
+            cloud.start_revision_stream()
+            start.assert_called_once()
+
+    def test_stopping_a_rate_limited_reply_keeps_its_retry_after(self) -> None:
+        cloud = self._signed_in_cloud()
+        reply = Mock()
+        reply.rawHeader.return_value = b"30"
+        cloud._revisions.state.reply = reply
+        cloud.stop_revision_stream()
+        reply.abort.assert_called_once()
+        self.assertTrue(
+            cloud._revisions.wait_out_server_delay(cloud._state.account_generation)
+        )
 
 
 if __name__ == "__main__":

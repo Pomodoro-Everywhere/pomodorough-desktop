@@ -192,6 +192,7 @@ class CanonicalAcknowledgementStorage:
         }
         discarded_command_ids = discarded_command_ids or set()
         canonical_timer = canonical["canonicalTimer"]
+        self._reconcile_cancelled_advance(canonical)
         rows = self._dependencies.connection.execute(
             "SELECT finish_command_id, timer_id, source_phase, advanced_phase, "
             "selected_phase_version FROM pending_phase_advances"
@@ -237,7 +238,29 @@ class CanonicalAcknowledgementStorage:
             and canonical_timer["lastIntent"].get("commandId") == finish_id
         )
 
-    def _restore_selected_phase(self, row: sqlite3.Row) -> None:
+    def _reconcile_cancelled_advance(self, canonical: dict[str, Any]) -> None:
+        # The server can replace a completed row after the finish was acknowledged.
+        advance = self._dependencies.get_meta("automaticPhaseAdvance", None)
+        if not advance:
+            return
+        if any(
+            item.get("timerId") == advance["timer_id"]
+            and item.get("phase") == advance["source_phase"]
+            and item.get("status") == "cancelled"
+            for item in canonical["history"]
+        ):
+            self._restore_selected_phase(advance)
+            self._dependencies._set_meta("automaticPhaseAdvance", None)
+            return
+        timer = canonical["canonicalTimer"]
+        if timer and timer["id"] != advance["timer_id"]:
+            # A newer timer ends the undo. The phase is still an automatic
+            # choice, so the next remote finish may move it.
+            self._dependencies._set_meta(
+                "automaticPhaseAdvance", {**advance, "timer_id": None}
+            )
+
+    def _restore_selected_phase(self, row: sqlite3.Row | dict[str, Any]) -> None:
         settings = self._dependencies._normalize_settings(self._dependencies.get_meta("settings", {}))
         if settings["selectedPhase"] == row["advanced_phase"] and int(
             self._dependencies.get_meta("selectedPhaseVersion", 0)
@@ -362,3 +385,40 @@ class CanonicalAcknowledgementStorage:
                         acknowledgement["reason"] or acknowledgement["outcome"]
                     )
         return notices
+
+
+SUPERSEDED_FINISH_NOTICE_KEY = "sync.notice.finish_superseded_by_cancel"
+
+
+def superseded_finish_notices(
+    canonical: dict[str, Any],
+    request: dict[str, Any],
+) -> list[str]:
+    """Detect local pending finish commands wiped by a remote cancel/supersede."""
+    commands = request.get("commands")
+    if not isinstance(commands, list) or not commands:
+        return []
+    acks = {
+        str(item["commandId"]): item
+        for item in canonical.get("acknowledgements", [])
+        if isinstance(item, dict) and item.get("commandId")
+    }
+    ended_status: dict[str, str] = {}
+    for item in canonical.get("history", []):
+        if isinstance(item, dict) and isinstance(item.get("timerId"), str):
+            ended_status[item["timerId"]] = str(item.get("status", ""))
+    timer = canonical.get("canonicalTimer")
+    if isinstance(timer, dict) and isinstance(timer.get("id"), str):
+        ended_status.setdefault(timer["id"], str(timer.get("status", "")))
+    notices: list[str] = []
+    for command in commands:
+        if not isinstance(command, dict) or command.get("type") != "finish":
+            continue
+        command_id = str(command.get("id", ""))
+        ack = acks.get(command_id, {})
+        if ack.get("outcome") == "rejected":
+            continue
+        timer_id = str(command.get("timerId", ""))
+        if ended_status.get(timer_id) in {"cancelled", "superseded"}:
+            notices.append(ack.get("reason") or SUPERSEDED_FINISH_NOTICE_KEY)
+    return notices

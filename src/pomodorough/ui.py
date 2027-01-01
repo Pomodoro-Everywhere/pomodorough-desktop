@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from .controller_outcomes import ControllerOutcome, EmitFailure, EmitTaskFailure
-from .failure_notice import describe_failure
+from .failure_notice import describe_failure, is_storage_failure
 from .localization import Strings
 from .network import CloudService
 from .railway_palette import STEEL, TRACK
@@ -77,9 +77,12 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
         self._load_state()
         self._activate_persisted_resolution()
         self._build_window()
+        self._adopt_legacy_board_once()
         self._connect_cloud()
         self._connect_iroh()
         self._render()
+        # A clock or a remote rearranges the built window; it sends nothing.
+        self._apply_device_role(self.desktop_settings.role)
         self._replay_pending_task_delete()
         self._start_background_timers()
 
@@ -113,6 +116,7 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
         self._iroh_join_pending = False
         self.quitting = False
         self._closed = False
+        self._session_started_ms = int(time.time() * 1000)
         self._notified_timer_id: str | None = None
         self._sound_active = False
         self._alert_timer_identity: tuple[object, object, object] | None = None
@@ -126,7 +130,7 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
         self._auto_finish_in_progress = False
         self._auto_break_not_before = 0.0
         self._tray_progress_state: tuple[bool, int] | None = None
-        self._palette_key: int | None = None
+        self._palette_key: tuple[int, tuple[str, str, int] | None] | None = None
         self._shown_once = False
         self._pending_palette_refresh = False
         self._pending_font_refresh = False
@@ -154,8 +158,8 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
     def _build_window(self) -> None:
         self.setWindowTitle(self.strings.text("window.title"))
         self.setWindowIcon(self.app_icon)
-        self.setMinimumSize(600, 340)
-        self.resize(640, 360)
+        self.setMinimumSize(390, 340)
+        self.resize(920, 700)
         app = QApplication.instance()
         if isinstance(app, QApplication):
             apply_railway_highlight(app)
@@ -174,11 +178,13 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
 
     def resizeEvent(self, event: Any) -> None:
         super().resizeEvent(event)
-        if hasattr(self, "arrivals_page"):
+        if hasattr(self, "today_screen"):
             self._apply_responsive_layout()
             self._schedule_nav_reflow()
 
     def showEvent(self, event: Any) -> None:
+        if hasattr(self, "today_screen"):
+            self._apply_responsive_layout()
         super().showEvent(event)
         self._shown_once = True
         if self._pending_palette_refresh:
@@ -187,6 +193,13 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
         if self._pending_font_refresh:
             self._pending_font_refresh = False
             self._refresh_font_dependent_content()
+        if not self._closed:
+            QTimer.singleShot(0, self.report_unfinished_task_delete)
+
+    def hideEvent(self, event: Any) -> None:
+        if not self._closed:
+            self.complete_pending_task_delete_unattended()
+        super().hideEvent(event)
 
     def changeEvent(self, event: Any) -> None:
         super().changeEvent(event)
@@ -225,12 +238,9 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
             return
         self.clock.update()
         self.updateGeometry()
+        if hasattr(self, "today_screen"):
+            self._apply_responsive_layout()
         self._schedule_nav_reflow()
-        schedule = getattr(
-            getattr(self, "tasks_screen", None), "_schedule_row_resize", None
-        )
-        if callable(schedule):
-            schedule()
         self._refresh_invite_minimums()
 
     def _refresh_invite_minimums(self) -> None:
@@ -339,6 +349,8 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
 
     def _show_failure(self, failure: EmitFailure) -> None:
         report_shown_failure(failure.error)
+        if is_storage_failure(failure.error):
+            self._note_storage_failure()
         notice = describe_failure(self.strings, failure.error)
         self._show_failure_sentence(
             notice.sentence, failure.retry if notice.can_retry else None
@@ -428,6 +440,7 @@ class MainWindow(MainWindowViewMixin, WindowApplicationController, QMainWindow):
         self._closed = True
         self.ambience.close()
         self.desktop_settings.release()
+        self._screen_awake.release()
         self._mini.close()
         self.tick_timer.stop()
         self.sync_timer.stop()

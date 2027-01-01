@@ -17,7 +17,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtWidgets import QApplication, QDialogButtonBox, QMessageBox
-from test_r2_c_m3_timer_width import _timer_window
+from window_test_helpers import _timer_window
 
 from pomodorough.delete_account_dialog import DeleteAccountDialog
 from pomodorough.localization import Strings

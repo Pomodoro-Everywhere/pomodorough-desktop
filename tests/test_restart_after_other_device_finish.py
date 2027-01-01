@@ -16,8 +16,10 @@ from typing import Any
 
 import pytest
 
+from pomodorough.core import task_from_title
 from pomodorough.shared_core import SharedCore
 from pomodorough.storage import Store, utc_timestamp
+from pomodorough.terminal import LocalTimer
 from test_inflight_start_projection import BREAK_MS, DURATIONS, _response, _timer
 
 TIMER_ID = "11111111-1111-4111-8111-111111111111"
@@ -33,6 +35,88 @@ def _running_break(store: Store, start_ms: int) -> dict[str, Any]:
         "lastIntent": {"type": "start", "commandId": "01a1f7e8-0000-7000-8000-000000000001",
                        "occurredAt": utc_timestamp(start_ms)},
     }
+
+
+@pytest.mark.parametrize("finish", [True, False], ids=["finish-break", "cancel-typed-focus"])
+def test_offline_next_session_keeps_exact_retry(tmp_path, finish):
+    store = Store(tmp_path / "state.sqlite3", shared_core=SharedCore())
+    start = int(time.time() * 1000) - 5_000
+    running = dict(_running_break(store, start), phase="focus", plannedDurationMs=DURATIONS["focus"])
+    request = store.sync_payload()
+    store.apply_sync(_response(request, 1, running, [], start, (start, 0)), request)
+    running = _timer(store, start + 5_000)
+    if finish:
+        store.queue_command("finish", running, "focus", DURATIONS, None)
+    else:
+        store.queue_cancel_and_clear(running, "focus", DURATIONS)
+    visible = _timer(store, start + 5_010)
+    retry = store.sync_payload()
+    assert _timer(store, start + 5_020)["status"] == "running"
+    if finish:
+        store.queue_restart(visible, "short_break", DURATIONS)
+    else:
+        task = task_from_title("Buy groceries")
+        store.queue_task_operation("upsert", task)
+        store.set_selected_task_id(task["id"])
+        store.queue_command("start", None, "focus", DURATIONS, task["id"])
+    state = store.load(projection=True)
+    timer = store.timer_action_projection(state, start + 6_000).canonical_timer
+    assert timer["id"] != TIMER_ID
+    assert timer["status"] == "running"
+    assert timer["phase"] == ("short_break" if finish else "focus")
+    if not finish:
+        assert timer["taskId"] == task["id"]
+    assert store.sync_payload() == retry
+
+
+def test_second_offline_typed_focus_keeps_its_task(tmp_path):
+    store = Store(tmp_path / "state.sqlite3", shared_core=SharedCore())
+    start = int(time.time() * 1000) - 5_000
+    request = store.sync_payload()
+    store.apply_sync(_response(request, 1, None, [], start, (start, 0)), request)
+    terminal = LocalTimer(store)
+    terminal.typed_start("Write report")
+    retry = store.sync_payload()
+    assert retry["taskOperations"] and retry["selectedTaskOperations"]
+    terminal.issue("cancel")
+    terminal.typed_start("Buy groceries")
+    task = next(t for t in terminal.tasks if t["title"] == "Buy groceries")
+    assert terminal.timer["status"] == "running"
+    assert terminal.timer["taskId"] == task["id"]
+    assert store.sync_payload() == retry
+
+
+def test_terminal_can_cancel_claimed_pause(tmp_path):
+    store = Store(tmp_path / "state.sqlite3", shared_core=SharedCore())
+    start = int(time.time() * 1000) - 5_000
+    running = _running_break(store, start)
+    request = store.sync_payload()
+    store.apply_sync(_response(request, 1, running, [], start, (start, 0)), request)
+    store.queue_command("pause", running, "short_break", DURATIONS)
+    retry = store.sync_payload()
+    terminal = LocalTimer(store)
+    assert terminal.timer["status"] == "paused"
+    terminal.issue("cancel")
+    assert terminal.timer is None
+    assert store.sync_payload() == retry
+
+
+def test_legacy_claim_projects_finite_start_and_corrupt_claim_falls_back(tmp_path):
+    store = Store(tmp_path / "state.sqlite3", shared_core=SharedCore())
+    start = int(time.time() * 1000) - 5_000
+    request = store.sync_payload()
+    store.apply_sync(_response(request, 1, None, [], start, (start, 0)), request)
+    store.set_server_supports_open_ended(False)
+    store.queue_command("start", None, "focus", DURATIONS, open_ended=True)
+    retry = store.sync_payload()
+    assert "openEnded" not in retry["commands"][0]
+    timer = LocalTimer(store).timer
+    assert timer["status"] == "running"
+    assert not timer.get("openEnded")
+    store.set_meta("pendingSync", {"commands": "bad"})
+    assert LocalTimer(store).timer is None
+    with pytest.raises(ValueError, match="corrupted"):
+        store.sync_payload()
 
 
 def _other_device_finish(running: dict[str, Any], end_ms: int) -> tuple[dict[str, Any], list[Any]]:

@@ -2,7 +2,7 @@
   <title id="title">Pomodorough route clock</title>
   <desc id="desc">A navy station clock crossed by a yellow time board.</desc>
   <rect width="512" height="512" fill="#142c5c"/>
-  <circle cx="256" cy="256" r="184" fill="#dceaf1" stroke="#f7f8f2" stroke-width="18"/>
+  <circle cx="256" cy="256" r="184" fill="#d7efff" stroke="#f7f8f2" stroke-width="18"/>
   <circle id="progress-track" cx="256" cy="256" r="145" fill="none" stroke="#8fa8b8" stroke-width="24"/>
   <path id="progress-arc" d="M256 111a145 145 0 0 1 138 101" fill="none" stroke="#ff604f" stroke-width="26"/>
   <path d="M256 70v64" stroke="#111923" stroke-width="18"/>

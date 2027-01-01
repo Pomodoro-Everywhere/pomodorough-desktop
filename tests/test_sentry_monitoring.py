@@ -665,6 +665,15 @@ class ScrubStringCodesIpsTests(unittest.TestCase):
         self.assertIn("[Filtered]", rendered)
         self.assertEqual(scrubbed["extra"]["plain"], "ok")
 
+    def test_invites_of_every_version_are_stripped_from_text_and_keys(self) -> None:
+        for version in ("1", "3", "12"):
+            invite = f"pomodorough{version}.eyJyb29tU2VjcmV0IjoiYWJjIn0"
+            event = {"message": f"join failed: {invite}", "extra": {f"{invite}": "ok"}}
+            with self.subTest(version=version):
+                rendered = json.dumps(scrub_sentry_event(event, None))
+                self.assertNotIn(invite, rendered)
+                self.assertNotIn("eyJyb29t", rendered)
+
     def test_benign_versions_and_diagnostic_codes_are_kept(self) -> None:
         event = {
             "extra": {

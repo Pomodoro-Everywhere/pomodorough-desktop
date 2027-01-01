@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import copy
 import tempfile
 import unittest
 from concurrent.futures import Future
@@ -9,18 +8,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-from iroh_protocol_cases import DEVICE_ID, TIMESTAMP, TIMESTAMP_MS, genesis_record
+from iroh_protocol_cases import DEVICE_ID
 
-from pomodorough.core import task_from_title
 from pomodorough.iroh_network import IrohService
-from pomodorough.iroh_protocol import (
-    IrohProtocolError,
-    RoomInvite,
-    _inventory_entry_key,
-    _valid_peer_clock,
-    _validate_genesis_intent,
-    validate_record,
-)
 from pomodorough.network_account import (
     AccountDeletionCredentials,
     AccountLifecycle,
@@ -490,139 +480,6 @@ class SharedCoreBoundaryTests(unittest.TestCase):
             SharedCoreError, "manifest is invalid"
         ):
             _read_packaged_wasm()
-
-
-class IrohProtocolBoundaryTests(unittest.TestCase):
-    @staticmethod
-    def _timer() -> dict[str, object]:
-        return {
-            "id": "timer-identity-0001",
-            "phase": "focus",
-            "status": "running",
-            "plannedDurationMs": 1_500_000,
-            "elapsedAtAnchorMs": 0,
-            "anchorAt": TIMESTAMP,
-            "taskId": "task-identity-0001",
-            "startedByDeviceId": DEVICE_ID,
-            "lastIntent": {
-                "type": "start",
-                "commandId": "command-identity-0001",
-                "occurredAt": TIMESTAMP,
-            },
-        }
-
-    @staticmethod
-    def _history(item_id: str = "history-identity-0001") -> dict[str, object]:
-        return {
-            "id": item_id,
-            "timerId": "timer-history-0001",
-            "commandId": "command-history-0001",
-            "phase": "focus",
-            "status": "completed",
-            "plannedDurationMs": 1_500_000,
-            "completedAt": TIMESTAMP,
-            "endedAt": TIMESTAMP,
-        }
-
-    def test_room_invite_refuses_ticket_identity_change(self) -> None:
-        invite = RoomInvite("room", "ticket", "expected", bytes(32))
-        with patch("pomodorough.iroh_protocol._ticket_endpoint_id", return_value="changed"), self.assertRaisesRegex(
-            IrohProtocolError, "identity changed"
-        ):
-            invite.encode()
-
-    def test_peer_clock_distinguishes_legacy_sentinel_from_invalid_zero_clock(self) -> None:
-        sentinel = {"occurredAt": "1970-01-01T00:00:00.000Z", "hlcWallMs": 0, "hlcCounter": 0}
-        _valid_peer_clock(sentinel, allow_zero=True)
-        with self.assertRaisesRegex(IrohProtocolError, "sentinel"):
-            _valid_peer_clock(sentinel)
-        with self.assertRaisesRegex(IrohProtocolError, "sentinel"):
-            _valid_peer_clock({**sentinel, "occurredAt": TIMESTAMP}, allow_zero=True)
-
-    def test_genesis_accepts_canonical_timer_intent_history_and_tasks(self) -> None:
-        record = genesis_record()
-        task = task_from_title("Canonical task")
-        timer = self._timer()
-        timer["taskId"] = task["id"]
-        record["operation"].update(
-            canonicalTimer=timer,
-            history=[self._history()],
-            tasks=[task],
-            selectedTaskId=task["id"],
-        )
-        self.assertIs(validate_record(record), record)
-
-    def test_genesis_timer_rejects_invalid_identity_and_non_object_intent(self) -> None:
-        for mutation, message in (
-            (("id", "bad"), "timer identity"),
-            (("taskId", "bad"), "timer identity"),
-            (("lastIntent", "bad"), "canonical timer"),
-        ):
-            timer = self._timer()
-            timer[mutation[0]] = mutation[1]
-            record = genesis_record()
-            record["operation"]["canonicalTimer"] = timer
-            with self.subTest(mutation=mutation), self.assertRaisesRegex(IrohProtocolError, message):
-                validate_record(record)
-        with self.assertRaisesRegex(IrohProtocolError, "intent is invalid"):
-            _validate_genesis_intent("bad")
-
-    def test_genesis_intent_rejects_local_origin_and_invalid_command_identity(self) -> None:
-        intents = (
-            {"type": "start", "commandId": "command-identity-0001", "occurredAt": TIMESTAMP, "deviceId": DEVICE_ID},
-            {"type": "start", "commandId": "bad", "occurredAt": TIMESTAMP},
-        )
-        for intent in intents:
-            record = genesis_record()
-            timer = self._timer()
-            timer["lastIntent"] = intent
-            record["operation"]["canonicalTimer"] = timer
-            with self.subTest(intent=intent), self.assertRaises(IrohProtocolError):
-                validate_record(record)
-
-    def test_genesis_history_rejects_invalid_optional_identity_null_and_duplicates(self) -> None:
-        invalid_identity = self._history()
-        invalid_identity["commandId"] = "bad"
-        null_optional = self._history()
-        null_optional["taskId"] = None
-        duplicate = self._history()
-        cases = ([invalid_identity], [null_optional], [duplicate, copy.deepcopy(duplicate)])
-        for history in cases:
-            record = genesis_record()
-            record["operation"]["history"] = history
-            with self.subTest(history=history), self.assertRaises(IrohProtocolError):
-                validate_record(record)
-
-    def test_genesis_tasks_reject_duplicate_identity(self) -> None:
-        task = task_from_title("Duplicate task")
-        record = genesis_record()
-        record["operation"]["tasks"] = [task, copy.deepcopy(task)]
-        with self.assertRaisesRegex(IrohProtocolError, "duplicate IDs"):
-            validate_record(record)
-
-    def test_non_genesis_rejects_operation_identity_before_domain_validation(self) -> None:
-        record = {
-            "domain": "selectedTask",
-            "deviceId": DEVICE_ID,
-            "operation": {
-                "id": "bad",
-                "taskId": None,
-                "occurredAt": TIMESTAMP,
-                "hlcWallMs": TIMESTAMP_MS,
-                "hlcCounter": 0,
-            },
-        }
-        with self.assertRaisesRegex(IrohProtocolError, "Operation ID"):
-            validate_record(record)
-        record["operation"]["id"] = "selected-operation-0001"
-        record["operation"]["taskId"] = "bad"
-        with self.assertRaisesRegex(IrohProtocolError, "Selected-task"):
-            validate_record(record)
-
-    def test_inventory_entry_rejects_non_object_and_invalid_reference(self) -> None:
-        for entry in ([], {"domain": "unknown", "id": "operation-1", "digest": "x"}):
-            with self.subTest(entry=entry), self.assertRaises(IrohProtocolError):
-                _inventory_entry_key(entry, None, set())
 
 
 class StorageAndTerminalBranchTests(unittest.TestCase):

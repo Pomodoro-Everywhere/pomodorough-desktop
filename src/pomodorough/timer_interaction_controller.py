@@ -5,6 +5,7 @@ import math
 import sqlite3
 import time
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Callable
 
 from PySide6.QtCore import QTimer
@@ -26,8 +27,10 @@ from .core import (
     ACTIVE_STATUSES,
     PHASES,
     TERMINAL_STATUSES,
+    elapsed_limit_ms,
     elapsed_ms,
     empty_timer,
+    in_flow_overtime,
     task_from_title,
 )
 from .pending_task_deletion import (
@@ -76,7 +79,7 @@ class TimerInteractionPorts:
     notice: Callable[[str], None]
     task_input_text: Callable[[], str]
     clear_task_input: Callable[[], None]
-    task_item_data: Callable[[int], Any]
+    task_item_data: Callable[[Any], Any]
     invalidate_task_selector: Callable[[], None]
     render_task_selector: Callable[[dict[str, Any], bool], None]
     refresh_duration_spins: Callable[[dict[str, Any]], None]
@@ -91,6 +94,7 @@ class TimerInteractionPorts:
     # with the window in view; False while hiding, quitting or replaying.
     # Doubles without a window show every failure, so they default to True.
     task_delete_attended: Callable[[], bool] = lambda: True
+    flow_enabled: Callable[[], bool] = lambda: False
 
 
 class TimerInteractionController:
@@ -104,6 +108,7 @@ class TimerInteractionController:
         self.auto_finish_in_progress = False
         self.auto_break_not_before = 0.0
         self.provisional_auto_break_timer_ids: set[str] = set()
+        self._started_break_id: str | None = None
         # One-shot: the first reconcile after construction is the cold-start
         # load. Later reconciles are in-session refreshes and must never
         # pre-mark anything notified.
@@ -144,12 +149,29 @@ class TimerInteractionController:
     def current_timer(self) -> ControllerOutcome[dict[str, Any]]:
         return returning(self._current_timer_value())
 
+    def _silence_ended_break(self, timer: dict[str, Any] | None) -> None:
+        """Marks a break that was over before it was recorded as announced.
+
+        The alert of its focus may still play, and it goes on.
+        """
+        break_id, self._started_break_id = self._started_break_id, None
+        if break_id is None or timer is None or timer.get("id") != break_id:
+            return
+        if timer.get("status") != "completed":
+            return
+        self.notified_timer_id = break_id
+        if self.sound_active and self.alert_timer_identity == (
+            break_id, timer.get("phase"), "running"
+        ):
+            self.alert_timer_identity = break_id, timer.get("phase"), "completed"
+
     def reconcile_loaded_timer(
         self,
         previous_timer: dict[str, Any] | None,
         provisional_timer_ids: set[str],
     ) -> ControllerOutcome[None]:
         context = self._context()
+        self._silence_ended_break(context.timer)
         current_alert_identity = (
             (
                 context.timer.get("id"),
@@ -252,7 +274,7 @@ class TimerInteractionController:
             and timer.get("lastIntent", {}).get("type") != "finish"
         )
         if deadline_completed:
-            outcome = self._complete_expired_timer(context, timer)
+            outcome = self._complete_expired_timer()
             if pending_notice is None:
                 return outcome
             return done(*outcome.effects, pending_notice)
@@ -279,68 +301,67 @@ class TimerInteractionController:
         except ValueError:
             return context, timer
         note_clock_recovery()
-        if elapsed_ms(timer, now_ms) >= int(timer["plannedDurationMs"]):
+        if elapsed_ms(timer, now_ms) >= elapsed_limit_ms(timer):
             self._ports.apply_outcome(done(LoadState()))
             context = self._context()
             timer = self._current_timer_value(context)
         return context, timer
 
-    def _complete_expired_timer(
-        self,
-        context: TimerInteractionContext,
-        timer: dict[str, Any],
-    ) -> ControllerOutcome[None]:
+    def _complete_expired_timer(self) -> ControllerOutcome[None]:
         if self.auto_finish_in_progress:
             return done()
         self.auto_finish_in_progress = True
-        if context.replication_mode == "iroh":
-            try:
-                context.store.project_iroh_expiry(context.projection_now_ms)
-            except (OSError, sqlite3.Error, SharedCoreError) as error:
-                # D41: infra failure reports to Sentry; failure omits
-                # Synchronize so it is not masked as success.
-                capture_exception(error)
-                self.auto_finish_in_progress = False
-                return done(LoadState(), Render(), EmitFailure(error))
-            except ValueError as error:
-                self.auto_finish_in_progress = False
-                return done(LoadState(), Render(), EmitFailure(error))
-            self.auto_finish_in_progress = False
-            return done(LoadState(), Render(), Synchronize())
         self._ports.issue_command("finish", True)
         return done()
+
+    def _timer_in_flow(
+        self, context: TimerInteractionContext, timer: dict[str, Any]
+    ) -> bool:
+        try:
+            now_ms = context.store.effective_timer_now_ms(timer)
+        except (OSError, sqlite3.Error, SharedCoreError, ValueError):
+            now_ms = context.projection_now_ms
+        return in_flow_overtime(timer, elapsed_ms(timer, now_ms))
 
     def primary_action(self) -> ControllerOutcome[None]:
         selected_task_usable = self._complete_pending_task_delete()
         context = self._context()
-        status = self._current_timer_value(context).get("status")
+        timer = self._current_timer_value(context)
+        status = timer.get("status")
         if not selected_task_usable and status not in ACTIVE_STATUSES:
             return done()
-        if status == "running":
-            self._ports.issue_command("pause", None)
-        elif status == "paused":
-            self._ports.issue_command("resume", None)
-        elif status == "idle":
-            self._ports.issue_command("start", None)
-        elif status in TERMINAL_STATUSES:
-            context = self._claim_unfinished_completion(context)
-            if self._ports.mutation_blocked():
-                return done()
-            try:
-                context.store.queue_restart(
-                    context.timer,
-                    self._selected_phase_value(context),
-                    context.settings["durationsMs"],
-                    context.settings.get("selectedTaskId"),
-                )
-            except (OSError, sqlite3.Error, SharedCoreError) as error:
-                # D41: infra failure reports to Sentry, still notice-only.
-                capture_exception(error)
-                return done(EmitFailure(error, self.primary_action))
-            except ValueError as error:
-                return done(EmitFailure(error))
-            return done(LoadState(), Render(), Synchronize())
+        if status in ACTIVE_STATUSES and self._timer_in_flow(context, timer):
+            self._ports.issue_command("finish", None)
+            return done()
+        if status in ("running", "paused", "idle"):
+            command = {"running": "pause", "paused": "resume", "idle": "start"}[status]
+            self._ports.issue_command(command, None)
+            return done()
+        if status in TERMINAL_STATUSES:
+            return self._restart_terminal_timer(context)
         return done()
+
+    def _restart_terminal_timer(
+        self, context: TimerInteractionContext
+    ) -> ControllerOutcome[None]:
+        context = self._claim_unfinished_completion(context)
+        if self._ports.mutation_blocked():
+            return done()
+        try:
+            context.store.queue_restart(
+                context.timer,
+                self._selected_phase_value(context),
+                context.settings["durationsMs"],
+                context.settings.get("selectedTaskId"),
+                open_ended=self._ports.flow_enabled(),
+            )
+        except (OSError, sqlite3.Error, SharedCoreError) as error:
+            # D41: infra failure reports to Sentry, still notice-only.
+            capture_exception(error)
+            return done(EmitFailure(error, self.primary_action))
+        except ValueError as error:
+            return done(EmitFailure(error))
+        return done(LoadState(), Render(), Synchronize())
 
     def _claim_unfinished_completion(
         self, context: TimerInteractionContext
@@ -420,7 +441,9 @@ class TimerInteractionController:
             context.settings.get("selectedTaskId"),
             now_ms=context.projection_now_ms if automatic else None,
             automatic=automatic,
+            # A start is stamped with server time, so its finish must be too.
             use_server_clock=True,
+            open_ended=command_type == "start" and self._ports.flow_enabled(),
         )
         return not automatic or command is not None
 
@@ -483,12 +506,13 @@ class TimerInteractionController:
             return returning(False, EmitFailure(error))
         if not commands:
             return returning(False)
+        start = commands[-1]
+        self._started_break_id = start.get("timerId")
         # Only the break generated by this completion inherits the playing
         # alert. A manual restart still silences it on the next state load.
         if self.sound_active and context.timer and self.alert_timer_identity == (
             context.timer["id"], "focus", "completed"
         ):
-            start = commands[-1]
             self.alert_timer_identity = start["timerId"], start["phase"], "running"
         effects = [LoadState(), Render()]
         if sync:
@@ -512,7 +536,33 @@ class TimerInteractionController:
         context.settings["selectedPhase"] = phase
         return done(Render())
 
-    def task_selection_changed(self, index: int) -> ControllerOutcome[None]:
+    def skip_phase(self) -> ControllerOutcome[None]:
+        context = self._context()
+        return self._skip_shown(
+            self._selected_phase_value(context), (context.timer or {}).get("id")
+        )
+
+    def _skip_shown(
+        self, shown_phase: str, shown_timer_id: str | None
+    ) -> ControllerOutcome[None]:
+        if self._ports.mutation_blocked():
+            return done(Render())
+        try:
+            context = self._context()
+            context.store.skip_phase(
+                shown_phase, shown_timer_id, shown_at_ms=context.projection_now_ms
+            )
+        except (OSError, sqlite3.Error, SharedCoreError) as error:
+            # D42: same OSError/sqlite3 vs ValueError split as D41.
+            capture_exception(error)
+            # A retry skips what the user saw, not what the board holds by then.
+            retry = partial(self._skip_shown, shown_phase, shown_timer_id)
+            return done(Render(), EmitFailure(error, retry))
+        except ValueError as error:
+            return done(Render(), EmitFailure(error))
+        return done(LoadState(), Render(), Synchronize())
+
+    def task_selection_changed(self, index: Any) -> ControllerOutcome[None]:
         if self._ports.mutation_blocked():
             self._ports.invalidate_task_selector()
             timer = self._current_timer_value()
@@ -832,6 +882,14 @@ class TimerInteractionController:
             isinstance(task, dict) and task.get("id") == new_task["id"]
             for task in context.tasks
         )
+        if hasattr(store, "rename_task_with_day_plan"):
+            store.rename_task_with_day_plan(
+                old_task,
+                new_task,
+                target_exists=target_exists,
+                was_selected=was_selected,
+            )
+            return
         if target_exists:
             # Renaming onto an existing task merges into it; only the
             # selection moves.

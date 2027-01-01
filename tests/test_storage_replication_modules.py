@@ -6,17 +6,15 @@ import unittest
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import patch
 
 from pomodorough.core import task_from_title
-from pomodorough.storage import Store, utc_timestamp
+from pomodorough.storage import Store
 from pomodorough.storage_replication import ReplicationStorage
 from pomodorough.storage_replication_coordination import (
     ReplicationTransactionCoordinator,
 )
 from pomodorough.storage_replication_lifecycle import RoomWorkspaceLifecycle
 from pomodorough.storage_replication_projection import (
-    GeneratedBreakPlanner,
     ReplicatedStateProjection,
 )
 
@@ -61,23 +59,16 @@ class ReplicationStorageModuleTests(unittest.TestCase):
         self.assertIsInstance(facade, ReplicationStorage)
         self.assertIsInstance(facade._rooms, RoomWorkspaceLifecycle)
         self.assertIsInstance(facade._projection, ReplicatedStateProjection)
-        self.assertIsInstance(facade._break_planner, GeneratedBreakPlanner)
         self.assertIsInstance(
             facade._transactions,
             ReplicationTransactionCoordinator,
         )
         projection_dependencies = facade._projection._dependencies
-        transaction_dependencies = facade._transactions._dependencies
         room_dependencies = facade._rooms._dependencies
         self.assertIs(projection_dependencies.workspace, self.store._workspace_storage)
-        self.assertIs(transaction_dependencies.workspace, self.store._workspace_storage)
         self.assertIs(room_dependencies.workspace, self.store._workspace_storage)
-        self.assertIs(transaction_dependencies.records, self.store._iroh_record_storage)
-        self.assertIs(transaction_dependencies.projection, facade._projection)
-        self.assertIs(transaction_dependencies.break_planner, facade._break_planner)
         self.assertIs(room_dependencies.projection, facade._projection)
         self.assertIs(room_dependencies.transactions, facade._transactions)
-        self.assertIs(room_dependencies.device_id, transaction_dependencies.device_id)
 
         for component in (
             facade,
@@ -97,7 +88,7 @@ class ReplicationStorageModuleTests(unittest.TestCase):
         self.assertEqual(forwarded, set())
         self.assertIs(facade.create_iroh_room.__self__, facade._rooms)
         self.assertIs(
-            facade.insert_remote_iroh_records.__self__,
+            facade.upsert_iroh_peer.__self__,
             facade._transactions,
         )
         self.assertIs(
@@ -138,6 +129,7 @@ class ReplicationStorageModuleTests(unittest.TestCase):
         self.assertTrue(central["taskOperations"])
         self.store.set_meta("canonicalHead", {"wallMs": 7, "counter": 1})
         self.store.create_iroh_room(bytes(range(32)))
+        self.store.start_iroh_room_log()
         self.assertEqual(
             self.store.delivery_proof(),
             {domain: [] for domain in central},
@@ -147,8 +139,8 @@ class ReplicationStorageModuleTests(unittest.TestCase):
             "upsert", task_from_title("Room proof task"), now_ms=2_000
         )
         room = self.store.delivery_proof()
-        # Iroh mode publishes mutations to room records immediately, so
-        # the durable proof is empty while the record holds the payload.
+        # A room's event log takes each mutation immediately, so the
+        # durable proof is empty while the log holds the event.
         self.assertEqual(room, {domain: [] for domain in central})
         self.assertNotEqual(room, central)
         self.store.set_meta("canonicalHead", {"wallMs": 9, "counter": 0})
@@ -370,42 +362,6 @@ class ReplicationStorageModuleTests(unittest.TestCase):
         self.assertEqual(self.secrets.values, before)
         self.assertIsNotNone(self.store.iroh_room(room_id))
         self.assertIn(room_key, self.secrets.values)
-
-    def test_remote_timer_owner_cannot_generate_local_auto_break(self) -> None:
-        started_at_ms = 1_790_000_000_000
-        with patch("time.time", return_value=started_at_ms / 1000):
-            room_id = self.store.create_iroh_room(bytes(range(32)), now_ms=started_at_ms)
-            self.store.set_auto_start_breaks(True, now_ms=started_at_ms - 1)
-            duration_ms = self.store.load()["settings"]["durationsMs"]["focus"]
-            remote_start = {
-                "domain": "timer",
-                "deviceId": "device-remote",
-                "operation": {
-                    "id": "command-remote-start",
-                    "deviceSequence": 1,
-                    "timerId": "timer-remote",
-                    "type": "start",
-                    "phase": "focus",
-                    "plannedDurationMs": duration_ms,
-                    "occurredAt": utc_timestamp(started_at_ms),
-                    "hlcWallMs": started_at_ms,
-                    "hlcCounter": 0,
-                    "observedElapsedMs": 0,
-                },
-            }
-            self.store.insert_remote_iroh_records(room_id, [remote_start])
-            before = self.store.iroh_room(room_id)["operationCount"]
-
-            self.assertFalse(
-                self.store.project_iroh_expiry(started_at_ms + duration_ms - 1)
-            )
-            self.assertEqual(self.store.iroh_room(room_id)["operationCount"], before)
-
-            self.assertTrue(self.store.project_iroh_expiry(started_at_ms + duration_ms))
-
-            self.assertEqual(self.store.iroh_room(room_id)["operationCount"], before)
-            self.assertEqual(self.store.load()["pending"], [])
-
 
 if __name__ == "__main__":
     unittest.main()

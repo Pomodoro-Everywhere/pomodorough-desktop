@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import socket
 import threading
 import time
@@ -12,6 +13,11 @@ import pytest
 from pomodorough import network
 
 
+# Only a hang reaches this. It stays far below the 180 s callback timeout, so a
+# cancelled flow that ends within it did not end by that timeout.
+HANG_GUARD_SECONDS = 20
+# How late a slow runner may stop a flow that ends by its callback deadline.
+DEADLINE_MARGIN_SECONDS = 2
 VALID_REQUEST = (
     b"GET /callback?state=expected&code=accepted HTTP/1.1\r\n"
     b"Host: localhost\r\n\r\n"
@@ -71,12 +77,18 @@ class UnboundCallbackServer(HTTPServer):
         self.errors.append((request, client_address))
 
 
+def closed_by_server(error):
+    # macOS reports ENOTCONN when the server closed its end before the first write.
+    return isinstance(error, (BrokenPipeError, ConnectionResetError)) or error.errno == errno.ENOTCONN
+
+
 class CallbackFlow:
     def __init__(self, monkeypatch, requests, timeout, transport=None, opener=None):
         self.pairs = [socket.socketpair() for _ in requests]
         self.requests = requests
         self.entered = threading.Event()
         self.finished = threading.Event()
+        self.finished_at = None
         self.responses = []
         self.errors = []
         self.servers = []
@@ -86,7 +98,7 @@ class CallbackFlow:
         )
         self.worker = threading.Thread(target=self.authorize, daemon=True)
         for _, client in self.pairs:
-            client.settimeout(0.4)
+            client.settimeout(HANG_GUARD_SECONDS)
         monkeypatch.setattr(network, "HTTPServer", self.create_server)
 
     def create_server(self, address, handler):
@@ -102,6 +114,7 @@ class CallbackFlow:
         except Exception as error:
             self.errors.append(error)
         finally:
+            self.finished_at = time.monotonic()
             self.finished.set()
 
     def start(self, after_send: Callable[[], None] | None = None):
@@ -110,15 +123,17 @@ class CallbackFlow:
             if request:
                 try:
                     client.sendall(request)
-                except (BrokenPipeError, TimeoutError):
-                    if not self.callback_timed_out():
+                except OSError as error:
+                    if not closed_by_server(error) or not self.callback_timed_out():
                         raise
         if after_send is not None:
             after_send()
-        assert self.entered.wait(1)
+        assert self.entered.wait(HANG_GUARD_SECONDS)
 
     def callback_timed_out(self):
-        self.worker.join(0.4)
+        # A closed socket means that the flow is already ending. A write that failed for
+        # another reason must still raise, so this stays below that test's 10 s timeout.
+        self.finished.wait(3)
         return (
             len(self.errors) == 1
             and isinstance(self.errors[0], network.ApiError)
@@ -126,7 +141,7 @@ class CallbackFlow:
         )
 
     def assert_finished(self, message=None):
-        assert self.finished.wait(0.4), "Callback handling did not stop independently"
+        assert self.finished.wait(HANG_GUARD_SECONDS), "Callback handling did not stop independently"
         self.worker.join(1)
         assert not self.worker.is_alive()
         assert all(server.socket.fileno() == -1 for server in self.servers)
@@ -138,6 +153,9 @@ class CallbackFlow:
             assert len(self.errors) == 1
             assert isinstance(self.errors[0], network.ApiError)
             assert message in str(self.errors[0])
+            if "timed out" in message:
+                deadline = self.servers[-1].RequestHandlerClass.deadline
+                assert self.finished_at <= deadline + DEADLINE_MARGIN_SECONDS
 
     def close(self):
         self.transport.cancel()

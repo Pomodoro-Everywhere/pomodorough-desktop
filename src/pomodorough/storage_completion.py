@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
-from .core import PHASES, parse_timestamp_ms
+from .core import PHASES, TERMINAL_STATUSES, parse_timestamp_ms
 from .shared_core import (
     ProjectionApplyV2,
     SharedCoreDispatcher,
@@ -29,6 +30,57 @@ def reset_preview_plan_failure_count() -> None:
     """D74 test seam: reset the preview plan-failure counter."""
     global _preview_plan_failures
     _preview_plan_failures = 0
+
+
+def needs_finish(timer: dict[str, Any] | None) -> bool:
+    """Whether the timer ran out on its own and no finish was saved for it."""
+    return (
+        timer is not None
+        and timer.get("status") == "completed"
+        and (timer.get("lastIntent") or {}).get("type") != "finish"
+    )
+
+
+def presented_timer(
+    projection: ProjectionApplyV2,
+    snapshot: dict[str, Any],
+    pending_commands: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """The board timer, with an ended one kept until its clear applies.
+
+    The projection drops a retained timer once history records it.
+    """
+    projected = projection.canonical_timer
+    if projected is not None:
+        return projected
+    retained = snapshot.get("canonicalTimer")
+    if (
+        not isinstance(retained, dict)
+        or retained.get("status") not in TERMINAL_STATUSES
+    ):
+        return None
+    retained_id = retained.get("id")
+    matching_history = any(
+        item.get("timerId") == retained_id
+        for item in snapshot.get("history", [])
+        if isinstance(item, dict)
+    )
+    applied_clear = any(
+        command.get("type") == "clear"
+        and command.get("timerId") == retained_id
+        and projection.timer_outcomes.get(command.get("id"), {}).get("outcome")
+        == "applied"
+        for command in pending_commands
+    )
+    return retained if matching_history and not applied_clear else None
+
+
+@dataclass(frozen=True)
+class SkipDecision:
+    """Where a skip lands, and the ended timer it clears for every replica."""
+
+    phase: str
+    clear_timer_id: str | None
 
 
 class TimerCompletionPolicy:
@@ -142,21 +194,8 @@ class TimerCompletionPolicy:
         """Ask Core which phase an idle-board skip lands on."""
         if source_phase not in PHASES:
             return None
-        day_start, day_end = self._bounds(reference_time)
-        core = self._shared_core() or _default_shared_core()
         try:
-            state = core.dispatch("timer.completionState.v1", {
-                "kind": "skip",
-                "selection": {
-                    "phase": source_phase,
-                    "generation": "0",
-                    "explicit": False,
-                },
-                "sourcePhase": source_phase,
-                "history": [self._core_history_item(item) for item in history],
-                "referenceTime": reference_time,
-                "calendarIntervals": [{"start": day_start, "end": day_end}],
-            })
+            return self._skip(source_phase, history, reference_time, None).phase
         except SharedCoreOperationError as error:
             # Same best-effort contract as preview_selected_phase: the
             # skip button degrades to disabled instead of failing render.
@@ -164,11 +203,55 @@ class TimerCompletionPolicy:
             _preview_plan_failures += 1
             _LOGGER.debug("skip destination rejected: %s", error)
             return None
+
+    def skip(
+        self,
+        source_phase: str,
+        history: list[dict[str, Any]],
+        reference_time: str,
+        timer: dict[str, Any] | None,
+    ) -> SkipDecision:
+        """Ask Core what a skip changes while ``timer`` is on the board."""
+        if source_phase not in PHASES:
+            raise ValueError("Unsupported timer phase.")
+        try:
+            return self._skip(source_phase, history, reference_time, timer)
+        except SharedCoreOperationError as error:
+            # D68: only operation rejection is validation; load/ABI stay infra.
+            raise ValueError(str(error)) from error
+
+    def _skip(
+        self,
+        source_phase: str,
+        history: list[dict[str, Any]],
+        reference_time: str,
+        timer: dict[str, Any] | None,
+    ) -> SkipDecision:
+        day_start, day_end = self._bounds(reference_time)
+        core = self._shared_core() or _default_shared_core()
+        state = core.dispatch("timer.completionState.v1", {
+            "kind": "skip",
+            "selection": {
+                "phase": source_phase,
+                "generation": "0",
+                "explicit": False,
+            },
+            "sourcePhase": source_phase,
+            "history": [self._core_history_item(item) for item in history],
+            "referenceTime": reference_time,
+            "calendarIntervals": [{"start": day_start, "end": day_end}],
+            "canonicalTimer": timer,
+        })
         selection = state.get("selection") if isinstance(state, dict) else None
         phase = selection.get("phase") if isinstance(selection, dict) else None
         if phase not in PHASES:
             raise ValueError("Shared core returned an invalid skip destination.")
-        return phase
+        clear_timer_id = state.get("clearTimerId")
+        if clear_timer_id is not None and (
+            timer is None or clear_timer_id != timer.get("id")
+        ):
+            raise ValueError("Shared core returned an invalid skip clear.")
+        return SkipDecision(phase, clear_timer_id)
 
     @staticmethod
     def _core_history_item(item: dict[str, Any]) -> dict[str, Any]:

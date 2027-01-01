@@ -47,6 +47,38 @@ def retain_room(harness, *, seed=1, created_at=100):
     return room_id
 
 
+def empty_room_copy(room_id):
+    return {
+        "type": "event_log_delta", "roomId": room_id, "keyEpoch": 1,
+        "events": [], "snapshot": None, "historySegments": [],
+    }
+
+
+def open_log_rows(store):
+    rows = store.connection.execute(
+        "SELECT id, action_json FROM event_log_pending ORDER BY origin_seq"
+    )
+    return [(row["id"], json.loads(row["action_json"])) for row in rows]
+
+
+def shown_state(store):
+    genesis = store._projected_local_genesis()
+    return {
+        key: genesis[key]
+        for key in ("canonicalTimer", "history", "tasks", "durationsMs", "autoStartBreaks")
+    }
+
+
+def saved_room_genesis(harness, room_id):
+    """What the saved room shows, read by opening it without the controller."""
+    harness.store.set_replication_mode("iroh")
+    assert harness.store.active_iroh_room_id == room_id
+    try:
+        return shown_state(harness.store)
+    finally:
+        harness.store.set_replication_mode("offline")
+
+
 def persisted_state(store):
     return "\n".join(store.connection.iterdump())
 
@@ -97,9 +129,7 @@ def test_saved_room_reactivation_preserves_current_return_workspace(
 ):
     harness, secrets = saved_room_controller
     room_id = retain_room(harness)
-    room_workspace = harness.store.connection.execute(
-        "SELECT workspace FROM iroh_rooms WHERE room_id = ?", (room_id,)
-    ).fetchone()["workspace"]
+    room_genesis = saved_room_genesis(harness, room_id)
     harness.store.set_replication_mode(origin)
     harness.controller.mode = origin
     original = queue_local_workspace(harness.store)
@@ -109,7 +139,8 @@ def test_saved_room_reactivation_preserves_current_return_workspace(
     assert outcome.effects == (LoadState(), Render())
     assert harness.controller.mode == harness.store.replication_mode == "iroh"
     assert harness.store.active_iroh_room_id == room_id
-    assert harness.store._workspace_storage.capture() == json.loads(room_workspace)
+    assert harness.store.is_event_log_active()
+    assert shown_state(harness.store) == room_genesis
     row = harness.store.connection.execute(
         "SELECT return_workspace FROM iroh_rooms WHERE room_id = ?", (room_id,)
     ).fetchone()
@@ -156,18 +187,18 @@ def test_controller_created_room_retains_records_ids_and_workspace_owner(
     harness.controller.create_iroh_room("Controller-created room")
     assert harness.iroh.calls == [("start", room_id, True)]
     task = task_from_title("Room-only task")
-    operation = harness.store.queue_task_operation("upsert", task)
+    harness.store.queue_task_operation("upsert", task)
     harness.store.set_selected_task_id(task["id"])
-    command = harness.store.queue_command(
+    harness.store.queue_command(
         "start", None, "focus", harness.store.load()["settings"]["durationsMs"]
     )
     room_snapshot = harness.store.load()["snapshot"]
-    references = [
-        {"domain": "task", "id": operation["id"]},
-        {"domain": "timer", "id": command["id"]},
+    room_events = open_log_rows(harness.store)
+    assert [action["type"] for _, action in room_events] == [
+        "task.upsert",
+        "pref.selectedTask",
+        "timer.start",
     ]
-    records = harness.store.iroh_operations(room_id, references)
-    assert len(records) == 2
     harness.controller.replication_mode_changed("offline")
     assert harness.store._workspace_storage.capture() == original
     clear_controller_events(harness)
@@ -176,7 +207,7 @@ def test_controller_created_room_retains_records_ids_and_workspace_owner(
     assert harness.iroh.calls == [("start", room_id, False)]
     assert harness.store.load()["snapshot"] == room_snapshot
     assert harness.store.load()["snapshot"]["user"] is None
-    assert harness.store.iroh_operations(room_id, references) == records
+    assert open_log_rows(harness.store) == room_events
     assert harness.store.iroh_room_secret(room_id) == secret
     harness.controller.replication_mode_changed("offline")
     assert harness.store._workspace_storage.capture() == original
@@ -207,12 +238,30 @@ def test_saved_room_selection_matches_store_with_multiple_and_incomplete_rooms(
     harness.controller.replication_mode_changed("iroh")
     assert harness.store.active_iroh_room_id == expected
     assert harness.iroh.calls == [("start", expected, False)]
-    assert harness.store.iroh_room(pending_id)["operationCount"] == 0
+    assert harness.store.iroh_room(pending_id)["peerCount"] == 1
     assert harness.store.iroh_room_secret(pending_id) == pending_secret
     assert len(secrets.values) == 4
 
 
-@pytest.mark.parametrize("room_state", ["absent", "incomplete", "missing-genesis"])
+def test_saved_room_held_only_as_a_log_opens_again(saved_room_controller):
+    harness, _secrets = saved_room_controller
+    secret = bytes([3]) * 32
+    room_id = room_id_for_secret(secret)
+    harness.store.prepare_iroh_join(room_id, secret, "Joined", "endpoint", "ticket")
+    harness.store.join_iroh_room_log(room_id, empty_room_copy(room_id))
+    harness.controller.mode = "iroh"
+    harness.controller.replication_mode_changed("offline")
+    clear_controller_events(harness)
+
+    harness.controller.replication_mode_changed("iroh")
+
+    assert harness.store.active_iroh_room_id == room_id
+    assert harness.store.is_event_log_active()
+    assert harness.iroh.calls == [("start", room_id, False)]
+    assert harness.screens == []
+
+
+@pytest.mark.parametrize("room_state", ["absent", "incomplete"])
 def test_first_room_guidance_preserves_workspace_without_eligible_saved_room(
     saved_room_controller, room_state
 ):
@@ -222,13 +271,6 @@ def test_first_room_guidance_preserves_workspace_without_eligible_saved_room(
         harness.store.prepare_iroh_join(
             room_id_for_secret(secret), secret, "Pending", "endpoint", "ticket"
         )
-    elif room_state == "missing-genesis":
-        room_id = retain_room(harness)
-        harness.store.connection.execute(
-            "DELETE FROM iroh_records WHERE room_id = ? AND domain = 'genesis'",
-            (room_id,),
-        )
-        harness.store.connection.commit()
     before = persisted_state(harness.store)
     outcome = harness.controller.replication_mode_changed("iroh")
     assert outcome.effects == ()
@@ -277,22 +319,6 @@ def test_saved_room_secret_load_error_keeps_current_workspace(
     assert assert_failed_activation(harness, before, outcome) == (
         "Injected secret read failure"
     )
-
-
-@pytest.mark.parametrize("conflict", ['{"reason":"immutable conflict"}', "{", ""])
-def test_latest_saved_room_conflict_never_falls_back_to_older_room(
-    saved_room_controller, conflict
-):
-    harness, _secrets = saved_room_controller
-    retain_room(harness, seed=1, created_at=100)
-    latest = retain_room(harness, seed=2, created_at=200)
-    harness.store.connection.execute(
-        "UPDATE iroh_rooms SET conflict = ? WHERE room_id = ?", (conflict, latest)
-    )
-    harness.store.connection.commit()
-    before = persisted_state(harness.store)
-    outcome = harness.controller.replication_mode_changed("iroh")
-    assert "repair" in assert_failed_activation(harness, before, outcome)
 
 
 @pytest.mark.parametrize("workspace", [

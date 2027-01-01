@@ -13,6 +13,7 @@ from wcwidth import SequenceTextWrapper, iter_graphemes, wcwidth, wcswidth
 
 from .arrival_minutes_wording import arrival_minutes
 from .arrival_time_wording import arrival_ended_at
+from .break_moment import asks_back_to_it, break_suggestion, in_break
 from .core import BREAK_PHASES
 from .localization import Strings
 from .sentry_monitoring import (
@@ -110,14 +111,28 @@ def build_lines(
     message: str = "",
     *,
     strings: Strings | None = None,
+    return_task: str | None = None,
+    today_tasks: list[dict[str, Any]] | None = None,
+    later_tasks: list[dict[str, Any]] | None = None,
 ) -> list[str]:
     strings = strings or Strings()
-    lines = _timer_lines(state, width, strings)
-    lines.extend(_pending_lines(state, strings))
+    lines: list[str] = []
+    # DESIGN §10 order: finished, now, today, later.
+    if history:
+        lines.extend((strings.text("arrivals.title"), *_history_lines(history, width, strings), ""))
+    lines.extend(_timer_lines(state, width, strings))
+    lines.extend(_break_lines(state, strings, return_task))
+    lines.extend(_sync_attention_lines(state, strings))
     if message:
         lines.extend(("", message))
-    lines.extend(("", strings.text("arrivals.title")))
-    lines.extend(_history_lines(history, width, strings))
+    if today_tasks:
+        lines.extend(("", strings.text("today.section_today")))
+        lines.extend(f"  {row['title']}" for row in today_tasks)
+    if later_tasks:
+        lines.extend(("", strings.text("today.section_later")))
+        lines.extend(f"  {row['title']}" for row in later_tasks)
+    if not history and not today_tasks and not later_tasks:
+        lines.extend(("", strings.text("arrivals.title"), *_history_lines([], width, strings)))
     return lines
 
 
@@ -128,10 +143,15 @@ def _timer_lines(
     bar_width = max(10, min(48, width - 12))
     filled = round(display["progress"] * bar_width)
     progress = "#" * filled + "-" * (bar_width - filled)
+    phase_label = (
+        strings.text("phase.flow")
+        if display.get("inFlow")
+        else strings.text(f"phase.{display.get('phase', 'focus')}")
+    )
     lines = [
         strings.text("brand.name"),
         "",
-        strings.text(f"phase.{display.get('phase', 'focus')}").upper(),
+        phase_label.upper(),
         display["remaining"],
         strings.messages.get(
             f"status.rail.{state['status']}", str(state["status"]).upper()
@@ -147,18 +167,38 @@ def _timer_lines(
     return lines
 
 
-def _pending_lines(state: dict[str, Any], strings: Strings) -> list[str]:
-    lines = []
-    for key, count in (
-        ("terminal.pending_commands", state["pendingCommands"]),
-        ("terminal.pending_durations", state["pendingDurationOperations"]),
-        ("terminal.pending_auto_start", state["pendingAutoStartOperations"]),
-    ):
-        if count:
-            lines.append(strings.plural(key, count))
+def _break_lines(
+    state: dict[str, Any], strings: Strings, return_task: str | None
+) -> list[str]:
+    """DESIGN §5: one suggestion during a break, the question after it.
+
+    The terminal has no task picker, so the question offers Continue and
+    Stop for now; the task changes from the desktop window or the CLI.
+    """
+    if in_break(state) and state.get("timerId"):
+        key = break_suggestion(state["timerId"])
+        return ["", strings.text(f"break.suggestion.{key}")]
+    if not asks_back_to_it(state):
+        return []
+    keys = strings.text(
+        "tui.keys_back_task" if return_task else "tui.keys_back",
+        task=return_task or "",
+    )
+    return ["", strings.text("break.back_title"), keys]
+
+
+def _return_task_title(timer: LocalTimer) -> str | None:
+    """The selected task that space would start focus on after a break."""
+    task_id = timer.settings.get("selectedTaskId")
+    task = timer.known_tasks.get(task_id) if isinstance(task_id, str) else None
+    return task.get("title") if task else None
+
+
+def _sync_attention_lines(state: dict[str, Any], strings: Strings) -> list[str]:
+    """Quiet sync: queued changes say nothing; only a needed choice speaks."""
     if state["historyResolutionPending"]:
-        lines.append(strings.text("terminal.history_resolution_pending"))
-    return lines
+        return [strings.text("terminal.history_resolution_pending")]
+    return []
 
 
 def _history_lines(
@@ -186,7 +226,8 @@ def _history_lines(
                 phase=phase,
                 status=strings.text(wording.status_key),
                 minutes=wording.minutes,
-                pending=(strings.text("tui.pending_mark") if item.get("pending") else ""),
+                # Quiet sync: an arrival waiting to sync looks like any other.
+                pending="",
             )
         )
     return lines
@@ -196,7 +237,7 @@ def handle_key(timer: LocalTimer, key: int) -> bool:
     if key in (ord("q"), ord("Q")):
         return False
     if key == ord(" "):
-        timer.primary()
+        _primary_or_back_to_focus(timer)
     elif key in (ord("f"), ord("F")):
         timer.issue("finish")
     elif key in (ord("x"), ord("X")):
@@ -216,20 +257,42 @@ def handle_key(timer: LocalTimer, key: int) -> bool:
     return True
 
 
+def _primary_or_back_to_focus(timer: LocalTimer) -> None:
+    """After a break, space answers "Back to it?" with focus, never a break."""
+    if asks_back_to_it(timer.current_timer()) and timer.selected_phase != "focus":
+        timer.select_phase("focus")
+    timer.primary()
+
+
 def _draw(
-    screen: Any, timer: LocalTimer, message: str, strings: Strings | None = None
+    screen: Any,
+    timer: LocalTimer,
+    message: str,
+    strings: Strings | None = None,
 ) -> None:
     strings = _timer_strings(timer, strings)
     height, width = screen.getmaxyx()
     state = timer.state(auto_finish=True)
     retained = timer.retained_history(5)
+    raw_overview = timer.day_overview() if hasattr(timer, "day_overview") else None
+    overview = raw_overview if isinstance(raw_overview, dict) else {}
     screen.erase()
     if height < 12 or width < 40:
         screen.addnstr(
             0, 0, strings.text("tui.too_small"), max(1, width - 1)
         )
     else:
-        ordered = _screen_lines(state, retained, height, width, message, strings)
+        ordered = _screen_lines(
+            state,
+            retained,
+            height,
+            width,
+            message,
+            strings,
+            _return_task_title(timer),
+            today_tasks=overview.get("today"),
+            later_tasks=overview.get("later"),
+        )
         for row, line in enumerate(ordered):
             attribute = curses.A_BOLD if row in (0, 3, 4) else curses.A_NORMAL
             # Rows already fit display cells; curses limits characters, including combining marks.
@@ -237,29 +300,57 @@ def _draw(
     screen.refresh()
 
 
+def _prompt_message(
+    prompt: str | None, preview: str, message: str, strings: Strings
+) -> str:
+    if prompt is None:
+        return message
+    line = f"{strings.text('tui.prompt_label')}{prompt}"
+    return f"{line}  [{preview}]" if preview else line
+
+
 def _screen_lines(
     state: dict[str, Any], history: list[dict[str, Any]],
     height: int, width: int, message: str, strings: Strings,
+    return_task: str | None = None,
+    *,
+    today_tasks: list[dict[str, Any]] | None = None,
+    later_tasks: list[dict[str, Any]] | None = None,
 ) -> list[str]:
     primary = strings.text("tui.keys_primary")
     secondary = strings.text("tui.keys_secondary")
-    # The quit key lives in the reserved tail, so the legend leaves it out.
     legend = (primary, secondary, strings.text("tui.keys_quit"))
     core = [
         line for line in _timer_lines(state, width, strings)
         if line not in ("", *legend)
     ]
+    core += [line for line in _break_lines(state, strings, return_task) if line]
     core_wrapped = [row for line in core for row in _wrap_line(line, width)]
-    # Keep one row per timer field, but a long task cannot consume feedback space.
     reserved = _reserved_lines(message, max(0, height - len(core)), width, strings)
     content_rows = height - len(reserved)
     ordered = core_wrapped[:content_rows] + reserved
-    optional = _pending_lines(state, strings)
+    optional = _sync_attention_lines(state, strings)
     optional += _legend_lines(width, strings)
-    optional += [strings.text("arrivals.title")]
-    optional += _history_lines(history, width, strings)
+    optional += _tui_day_sections(history, today_tasks, later_tasks, width, strings)
     optional_wrapped = [row for line in optional for row in _wrap_line(line, width)]
     return ordered + optional_wrapped[:height - len(ordered)]
+
+
+def _tui_day_sections(
+    history: list[dict[str, Any]],
+    today_tasks: list[dict[str, Any]] | None,
+    later_tasks: list[dict[str, Any]] | None,
+    width: int,
+    strings: Strings,
+) -> list[str]:
+    lines = [strings.text("arrivals.title"), *_history_lines(history, width, strings)]
+    if isinstance(today_tasks, list) and today_tasks:
+        lines.append(strings.text("today.section_today"))
+        lines.extend(f"  {row['title']}" for row in today_tasks)
+    if isinstance(later_tasks, list) and later_tasks:
+        lines.append(strings.text("today.section_later"))
+        lines.extend(f"  {row['title']}" for row in later_tasks)
+    return lines
 
 
 def _legend_lines(width: int, strings: Strings) -> list[str]:
@@ -301,22 +392,52 @@ def _draw_failure(screen: Any, error: Exception, strings: Strings) -> None:
         pass
 
 
+def _handle_prompt_key(
+    timer: LocalTimer, prompt: str, key: int
+) -> tuple[str | None, str]:
+    if key == 27:
+        return None, ""
+    if key in (10, 13, curses.KEY_ENTER):
+        if prompt.strip():
+            timer.typed_start(prompt)
+        return None, ""
+    if key in (curses.KEY_BACKSPACE, 127, 8):
+        return prompt[:-1], ""
+    if 32 <= key <= 126:
+        return prompt + chr(key), ""
+    return prompt, ""
+
+
+def _prompt_preview(timer: LocalTimer, prompt: str | None) -> str:
+    if not prompt or not prompt.strip():
+        return ""
+    try:
+        _result, preview = timer.parse_typed_start(prompt)
+    except NOTICE_ERRORS:
+        return ""
+    return preview
+
+
 def _run(screen: Any, timer: LocalTimer, strings: Strings | None = None) -> None:
     strings = _timer_strings(timer, strings)
     try:
         curses.curs_set(0)
     except curses.error:
-        # Cosmetic only: terminals without cursor-visibility control run
-        # fine with a visible cursor, so stay silent.
         pass
     screen.timeout(round(INPUT_INTERVAL_SECONDS * 1000))
     message = ""
+    prompt: str | None = None
     next_capture_at = float("-inf")
     while True:
         started_at = time.monotonic()
         failed = False
         try:
-            _draw(screen, timer, message)
+            shown = (
+                _prompt_message(prompt, _prompt_preview(timer, prompt), message, strings)
+                if prompt is not None
+                else message
+            )
+            _draw(screen, timer, shown)
         except NOTICE_ERRORS + (curses.error,) as error:
             failed = True
             next_capture_at = _report_loop_failure(error, next_capture_at)
@@ -325,15 +446,18 @@ def _run(screen: Any, timer: LocalTimer, strings: Strings | None = None) -> None
         if key != -1:
             message = ""
             try:
-                if not handle_key(timer, key):
+                if prompt is not None:
+                    prompt, message = _handle_prompt_key(timer, prompt, key)
+                elif key in (ord("/"), 11):
+                    prompt = ""
+                elif not handle_key(timer, key):
                     return
             except NOTICE_ERRORS as error:
                 failed = True
+                prompt = None
                 next_capture_at = _report_loop_failure(error, next_capture_at)
                 message = str(error)
         if failed:
-            # getch may return immediately for queued keys. Bound retries
-            # without double-waiting after its timeout or delaying quit.
             time.sleep(max(0.0, INPUT_INTERVAL_SECONDS - (time.monotonic() - started_at)))
 
 

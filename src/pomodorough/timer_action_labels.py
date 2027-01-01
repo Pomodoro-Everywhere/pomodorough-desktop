@@ -11,7 +11,11 @@ from .core import PHASES
 from .localization import Strings
 
 
-def primary_label(strings: Strings, status: str, selected_phase: str) -> str:
+def primary_label(
+    strings: Strings, status: str, selected_phase: str, *, in_flow: bool = False
+) -> str:
+    if in_flow and status in ("running", "paused"):
+        return strings.text("status.finish")
     if status == "running":
         return strings.text("status.primary.pause")
     if status == "paused":
@@ -38,6 +42,7 @@ def primary_labels(strings: Strings) -> list[str]:
         *starts,
         primary_label(strings, "running", "focus"),
         primary_label(strings, "paused", "focus"),
+        primary_label(strings, "running", "focus", in_flow=True),
     ]
 
 

@@ -4,10 +4,10 @@ import json
 import sqlite3
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -16,22 +16,32 @@ from platformdirs import user_data_path
 
 from .core import (
     ACTIVE_STATUSES,
+    BREAK_PHASES,
     PHASES,
+    elapsed_limit_ms,
     elapsed_ms,
     TASK_OPERATION_TYPES,
     parse_timestamp_ms,
     project_auto_start_breaks,
     titled_task,
 )
+from .day_plan import DayPlanStorage, PlanBatch
+from .event_log_runtime import EventLogRuntime
 from .pending_task_deletion import PENDING_TASK_DELETION_KEY
+from .sealed_history import DownloadedSegments, HeldSegments
 from .secure_store import PlatformSecretStore, SecretMutationJournal
 from .shared_core import (
+    DayPlanResult,
+    LandscapeResult,
     ProjectionApplyV2,
     SharedCore as SharedCore,
     SharedCoreDispatcher,
     SharedCoreOperationError,
     apply_projection_v2,
+    history_landscape_v1,
+    timer_break_length_v1,
 )
+from .storage_canonical_reconciliation import core_history
 from .storage_projection_checkpoint import (
     ProjectionCheckpointDependencies,
     ProjectionCheckpointStorage,
@@ -43,9 +53,12 @@ from .storage_canonical import (
     valid_canonical_timer,
     valid_history_item,
 )
-from .storage_iroh_records import IrohRecordPersistence
 from .storage_generation import GenerationReservation
-from .storage_completion import TimerCompletionPolicy
+from .storage_completion import (
+    TimerCompletionPolicy,
+    needs_finish,
+    presented_timer,
+)
 
 from .storage_model import (
     ACKNOWLEDGEMENT_OUTCOMES as ACKNOWLEDGEMENT_OUTCOMES,
@@ -62,7 +75,7 @@ from .storage_model import (
     _default_shared_core as _default_shared_core,
     utc_timestamp as utc_timestamp,
 )
-from .storage_replication import ReplicationStorage, _iroh_conflict_time_ms
+from .storage_replication import ReplicationStorage
 from .storage_sync import SyncStorage, SyncStorageDependencies
 from .storage_workspace import WorkspacePersistence
 from .sentry_monitoring import capture_exception
@@ -147,6 +160,14 @@ CREATE TABLE IF NOT EXISTS projection_checkpoint (
     item_ids TEXT NOT NULL,
     items_sha256 TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS task_plans (
+    task_id TEXT PRIMARY KEY,
+    payload TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pending_task_plan_edits (
+    task_id TEXT PRIMARY KEY,
+    payload TEXT NOT NULL
+);
 """
 
 _IROH_SCHEMA_STATEMENTS = (
@@ -156,17 +177,7 @@ _IROH_SCHEMA_STATEMENTS = (
         room_name TEXT,
         return_workspace TEXT NOT NULL,
         workspace TEXT NOT NULL,
-        created_at_ms INTEGER NOT NULL,
-        conflict TEXT
-    )""",
-    """CREATE TABLE IF NOT EXISTS iroh_records (
-        room_id TEXT NOT NULL REFERENCES iroh_rooms(room_id) ON DELETE CASCADE,
-        domain TEXT NOT NULL,
-        operation_id TEXT NOT NULL,
-        device_id TEXT NOT NULL,
-        digest TEXT NOT NULL,
-        record TEXT NOT NULL,
-        PRIMARY KEY(room_id, domain, operation_id)
+        created_at_ms INTEGER NOT NULL
     )""",
     """CREATE TABLE IF NOT EXISTS iroh_peers (
         room_id TEXT NOT NULL REFERENCES iroh_rooms(room_id) ON DELETE CASCADE,
@@ -178,18 +189,6 @@ _IROH_SCHEMA_STATEMENTS = (
         last_seen_at_ms INTEGER,
         PRIMARY KEY(room_id, endpoint_id)
     )""",
-    """CREATE TABLE IF NOT EXISTS iroh_conflicts (
-        room_id TEXT NOT NULL REFERENCES iroh_rooms(room_id) ON DELETE CASCADE,
-        domain TEXT NOT NULL,
-        operation_id TEXT NOT NULL,
-        local_digest TEXT NOT NULL,
-        received_digest TEXT NOT NULL,
-        received_record TEXT,
-        detected_at_ms INTEGER NOT NULL,
-        PRIMARY KEY(room_id, domain, operation_id, received_digest)
-    )""",
-    """CREATE INDEX IF NOT EXISTS iroh_records_inventory
-        ON iroh_records(room_id, domain, operation_id)""",
     """CREATE INDEX IF NOT EXISTS iroh_peers_recent
         ON iroh_peers(room_id, last_seen_at_ms DESC)""",
 )
@@ -212,6 +211,10 @@ class _CommandQueueContext:
     timer: dict[str, Any] | None
     selected_task_id: str | None
     generates_break: bool
+    use_monotonic: bool
+    # The same instant on the current device clock. It differs from
+    # effective_now_ms when the device clock was changed after Start.
+    clock_now_ms: int
 
 
 @dataclass(frozen=True)
@@ -303,10 +306,6 @@ class Store:
             self._set_meta,
             self._normalize_settings,
         )
-        self._iroh_record_storage = IrohRecordPersistence(
-            self.connection,
-            _iroh_conflict_time_ms,
-        )
         self._sync_storage = SyncStorage(self._sync_dependencies())
         self._canonical_storage = CanonicalResponseStorage(
             self._canonical_dependencies()
@@ -314,8 +313,15 @@ class Store:
         self._replication_storage = ReplicationStorage(
             self,
             self._workspace_storage,
-            self._iroh_record_storage,
         )
+        self._day_plans = DayPlanStorage(
+            self.connection,
+            self.get_meta,
+            self._set_meta,
+            lambda: self._shared_core,
+            self._immediate_transaction,
+        )
+        self._event_log_runtime = EventLogRuntime(self)
 
     def _sync_dependencies(self) -> SyncStorageDependencies:
         return SyncStorageDependencies(
@@ -415,6 +421,7 @@ class Store:
             self._drop_legacy_task_retargets()
             for statement in _IROH_SCHEMA_STATEMENTS:
                 self.connection.execute(statement)
+            self._drop_iroh_records()
             self._migrate_iroh_peer_capabilities()
             self._migrated_iroh_capabilities = (
                 self._migrate_plaintext_iroh_capabilities(secrets)
@@ -431,6 +438,28 @@ class Store:
         self.connection.execute(
             "DELETE FROM meta WHERE key = 'taskRetargets'"
         )
+
+    def _drop_iroh_records(self) -> None:
+        """Delete the operation records that rooms kept before the event log.
+
+        A room's saved workspace already holds the state of its records. Only
+        a join that never opened its room has a workspace without any state.
+        """
+        if self.connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'iroh_records'"
+        ).fetchone() is None:
+            return
+        self.connection.execute(
+            "UPDATE iroh_rooms SET workspace = '' WHERE room_id IS NOT ? "
+            "AND NOT EXISTS (SELECT 1 FROM iroh_records AS records "
+            "WHERE records.room_id = iroh_rooms.room_id "
+            "AND records.domain = 'genesis') "
+            "AND room_id IS NOT CASE WHEN json_valid(workspace) THEN "
+            "json_extract(workspace, '$.metadata.eventLogCutover.roomId') END",
+            (self.get_meta("activeIrohRoomId"),),
+        )
+        self.connection.execute("DROP TABLE IF EXISTS iroh_conflicts")
+        self.connection.execute("DROP TABLE iroh_records")
 
     def _migrate_pending_command_dependency(self) -> None:
         columns = {
@@ -480,6 +509,15 @@ class Store:
     def sync_payload(self) -> dict[str, Any]:
         return self._sync_storage.sync_payload()
 
+    def server_supports_open_ended(self) -> bool | None:
+        value = self.get_meta("serverSupportsOpenEnded", None)
+        return value if isinstance(value, bool) else None
+
+    def set_server_supports_open_ended(self, supported: bool | None) -> None:
+        if supported is not None and not isinstance(supported, bool):
+            raise ValueError("Server openEnded capability must be a boolean or None.")
+        self.set_meta("serverSupportsOpenEnded", supported)
+
     def pending_sync(self) -> dict[str, Any] | None:
         return self._sync_storage.pending_sync()
 
@@ -487,7 +525,59 @@ class Store:
         return self._sync_storage.discard_saved_sync_claim(confirmed=confirmed)
 
     def has_sendable_sync_operations(self) -> bool:
+        if self._event_log_runtime.cutover() is not None:
+            return self._event_log_runtime.has_pending()
         return self._sync_storage.has_sendable_sync_operations()
+
+    def event_log_cutover(self) -> dict[str, Any] | None:
+        return self._event_log_runtime.cutover()
+
+    def is_event_log_active(self) -> bool:
+        return self._event_log_runtime.is_active()
+
+    def event_log_cursor(self) -> tuple[int, int]:
+        return self._event_log_runtime.stream_cursor()
+
+    def start_iroh_room_log(self, completions: Sequence[dict[str, Any]] = ()) -> None:
+        with self._immediate_transaction():
+            self._event_log_runtime.start_room_log_locked(completions)
+
+    def begin_event_log_adoption(
+        self,
+        cutover_revision: int,
+        *,
+        user: dict[str, Any] | None = None,
+        require_clean_local: bool = False,
+    ) -> None:
+        self._event_log_runtime.begin_adoption(
+            cutover_revision,
+            user=user,
+            require_clean_local=require_clean_local,
+        )
+
+    def v2_sync_payload(self) -> dict[str, Any]:
+        return self._event_log_runtime.build_sync_request()
+
+    def v2_held_segments(self) -> HeldSegments:
+        return self._event_log_runtime.held_segments()
+
+    def apply_v2_sync(
+        self,
+        response: dict[str, Any],
+        request: dict[str, Any],
+        segments: DownloadedSegments | None = None,
+    ) -> dict[str, Any]:
+        return self._event_log_runtime.apply_sync_response(response, request, segments)
+
+    def record_event_log_actions(
+        self,
+        actions: list[dict[str, Any]],
+        now_ms: int | None = None,
+    ) -> dict[str, Any]:
+        return self._event_log_runtime.record_actions(actions, now_ms=now_ms)
+
+    def v2_task_completions(self) -> list[dict[str, Any]]:
+        return self._event_log_runtime.task_completions()
 
     def pending_resolution(
         self, user_id: str | None = None
@@ -626,8 +716,19 @@ class Store:
     def discard_inactive_iroh_room(self, room_id: str) -> None:
         self._replication_storage.discard_inactive_iroh_room(room_id)
 
-    def activate_joined_iroh_room(self, room_id: str) -> None:
-        self._replication_storage.activate_joined_iroh_room(room_id)
+    def join_iroh_room_log(
+        self,
+        room_id: str,
+        delta: dict[str, Any],
+        completions: Sequence[dict[str, Any]] = (),
+    ) -> None:
+        """Opens a joined room with the event log copy its peer sent."""
+        self._replication_storage.activate_joined_iroh_room(
+            room_id,
+            lambda has_saved_state: self._event_log_runtime.join_room_log_locked(
+                delta, completions, has_saved_state=has_saved_state
+            ),
+        )
 
     def set_replication_mode(self, mode: str) -> None:
         self._replication_storage.set_replication_mode(mode)
@@ -641,20 +742,11 @@ class Store:
     def iroh_room_secret(self, room_id: str) -> bytes:
         return self._replication_storage.iroh_room_secret(room_id)
 
-    def capture_local_iroh_records(self) -> bool:
-        return self._replication_storage.capture_local_iroh_records()
-
-    def _capture_iroh_after_mutation(self) -> None:
-        self._replication_storage._capture_iroh_after_mutation()
-
-    def _capture_iroh_after_mutation_locked(self) -> None:
-        self._replication_storage._capture_iroh_after_mutation_locked()
-
     def _after_local_mutation_locked(self) -> None:
         """Run inside every local mutation transaction, after the write."""
-        self._capture_iroh_after_mutation_locked()
-        # R55-D10: Iroh capture reads the full queue first; the checkpoint
-        # never removes a row from it.
+        self._event_log_runtime.capture_local_mutation_locked()
+        # R55-D10: event log capture reads the full queue first; the
+        # checkpoint never removes a row from it.
         self._projection_checkpoint.fold_locked(self._projection_checkpoint_request)
 
     def _projection_checkpoint_request(self) -> dict[str, Any] | None:
@@ -666,7 +758,7 @@ class Store:
         """R55-D10: whether nothing will sync the pending rows yet.
 
         Signed-out and on-device profiles keep every row for a later
-        bootstrap upload or room capture, so a checkpoint may stand in for
+        bootstrap upload or room log, so a checkpoint may stand in for
         settled rows. A profile with an account, an Iroh room, a canonical
         head, or a sync, resolution or deletion cleanup in flight always
         replays the full queue.
@@ -674,7 +766,11 @@ class Store:
         try:
             # Raw metadata: this also runs during schema migration, before
             # the replication storage exists.
-            if self.get_meta("replicationMode") == "iroh" or self.canonical_head() is not None:
+            if (
+                self.get_meta("replicationMode") == "iroh"
+                or self.canonical_head() is not None
+                or self.get_meta("eventLogCutover") is not None
+            ):
                 return False
             in_flight = ("pendingSync", "pendingResolution", "accountDeletionCleanup")
             if any(self.get_meta(key) is not None for key in in_flight):
@@ -696,39 +792,6 @@ class Store:
             return True
         return row[0] == "object" and row[1] in (None, "null")
 
-    def _capture_local_iroh_records_locked(self, room_id: str) -> bool:
-        return self._replication_storage._capture_local_iroh_records_locked(room_id)
-
-    def project_iroh_expiry(self, now_ms: int | None = None) -> bool:
-        return self._replication_storage.project_iroh_expiry(now_ms)
-
-    def insert_remote_iroh_records(
-        self,
-        room_id: str,
-        records: list[dict[str, Any]],
-        advertised_digests: dict[tuple[str, str], str] | None = None,
-    ) -> bool:
-        return self._replication_storage.insert_remote_iroh_records(
-            room_id, records, advertised_digests
-        )
-
-    def iroh_inventory(
-        self, room_id: str, after: str | None, limit: int
-    ) -> tuple[list[dict[str, str]], str | None]:
-        return self._iroh_record_storage.inventory(room_id, after, limit)
-
-    def iroh_operations(
-        self, room_id: str, references: list[dict[str, str]]
-    ) -> list[dict[str, Any]]:
-        return self._iroh_record_storage.operations(room_id, references)
-
-    def missing_iroh_references(
-        self, room_id: str, remote_entries: list[dict[str, str]]
-    ) -> list[dict[str, str]]:
-        return self._replication_storage.missing_iroh_references(
-            room_id, remote_entries
-        )
-
     def upsert_iroh_peer(
         self,
         room_id: str,
@@ -749,22 +812,14 @@ class Store:
             capabilities,
         )
 
-    def iroh_peers_support(
-        self, room_id: str, capability: str
-    ) -> bool:
-        """Whether every known room peer advertises a capability."""
-        return self._replication_storage.iroh_peers_support(
-            room_id, capability
-        )
-
     def iroh_peers(self, room_id: str) -> list[dict[str, Any]]:
         return self._replication_storage.iroh_peers(room_id)
 
     def has_pending_auto_break(self) -> bool:
         return self._replication_storage.has_pending_auto_break()
 
-    def _projected_local_genesis(self) -> dict[str, Any]:
-        return self._replication_storage._projected_local_genesis()
+    def _projected_local_genesis(self, now_ms: int | None = None) -> dict[str, Any]:
+        return self._replication_storage._projected_local_genesis(now_ms)
 
     @staticmethod
     def _workspace_table_columns() -> dict[str, tuple[str, ...]]:
@@ -1263,6 +1318,7 @@ class Store:
             timer.get("anchorAt"),
             timer.get("elapsedAtAnchorMs"),
             timer.get("taskId"),
+            timer.get("openEnded") is True,
             intent.get("commandId") if isinstance(intent, dict) else None,
         )
 
@@ -1276,6 +1332,7 @@ class Store:
             timer.get("plannedDurationMs"),
             timer.get("elapsedAtAnchorMs"),
             timer.get("taskId"),
+            timer.get("openEnded") is True,
             intent.get("commandId") if isinstance(intent, dict) else None,
         )
 
@@ -1310,7 +1367,7 @@ class Store:
             }
             self._timer_time_anchor = timer_anchor
         projected_elapsed_ms = min(
-            int(timer["plannedDurationMs"]),
+            elapsed_limit_ms(timer),
             timer_anchor["elapsedMs"] + monotonic_ms - timer_anchor["monotonicMs"],
         )
         anchor_ms = parse_timestamp_ms(timer.get("anchorAt"))
@@ -1851,7 +1908,7 @@ class Store:
             command.get("deviceSequence"), "Pending timer command sequence", minimum=1
         )
         try:
-            planned_ms = self._duration_ms(
+            self._duration_ms(
                 command.get("plannedDurationMs"),
                 maximum=CANONICAL_DURATION_MAX_MS,
             )
@@ -1862,11 +1919,17 @@ class Store:
         command_type = command.get("type")
         if command_type == "retarget":
             self._validate_retarget_command(
-                command, row, sequence, planned_ms, observed_ms, task_id)
+                command, row, sequence, CANONICAL_DURATION_MAX_MS, observed_ms, task_id)
             self._operation_clock(command)
             return
+        invalid_open_ended = "openEnded" in command and (
+            command["openEnded"] is not True
+            or command_type != "start"
+            or command.get("phase") != "focus"
+        )
         if (
-            not self._valid_identity(command.get("id"))
+            invalid_open_ended
+            or not self._valid_identity(command.get("id"))
             or command["id"] != row["id"]
             or sequence != row["device_sequence"]
             or not self._valid_identity(command.get("timerId"))
@@ -1874,7 +1937,7 @@ class Store:
             or command.get("phase") not in PHASES
             or isinstance(observed_ms, bool)
             or not isinstance(observed_ms, int)
-            or not 0 <= observed_ms <= planned_ms
+            or not 0 <= observed_ms <= CANONICAL_DURATION_MAX_MS
             or command_type == "start"
             and observed_ms != 0
             or not isinstance(task_id, (str, type(None)))
@@ -1892,7 +1955,8 @@ class Store:
     ) -> None:
         """Retarget requires explicit task attribution, including null."""
         if (
-            not self._valid_identity(command.get("id"))
+            "openEnded" in command
+            or not self._valid_identity(command.get("id"))
             or command["id"] != row["id"]
             or sequence != row["device_sequence"]
             or not self._valid_identity(command.get("timerId"))
@@ -2086,12 +2150,75 @@ class Store:
             raise ValueError("Unsupported timer phase.")
         with self._immediate_transaction():
             self._ensure_no_pending_resolution()
-            settings = self._normalize_settings(self.get_meta("settings", {}))
-            settings["selectedPhase"] = phase
-            self._set_meta("settings", settings)
-            version = int(self.get_meta("selectedPhaseVersion", 0)) + 1
-            self._set_meta("selectedPhaseVersion", version)
+            self._select_phase_locked(phase)
             self._after_local_mutation_locked()
+
+    def _select_phase_locked(self, phase: str) -> None:
+        settings = self._normalize_settings(self.get_meta("settings", {}))
+        settings["selectedPhase"] = phase
+        self._set_meta("settings", settings)
+        version = int(self.get_meta("selectedPhaseVersion", 0)) + 1
+        self._set_meta("selectedPhaseVersion", version)
+
+    def skip_phase(
+        self,
+        shown_phase: str,
+        shown_timer_id: str | None,
+        now_ms: int | None = None,
+        *,
+        shown_at_ms: int = 0,
+    ) -> bool:
+        """Move on from ``shown_phase``, and clear the ended timer on the board.
+
+        The caller names the phase its Skip label was drawn for. A finish saved
+        since then has already moved the stored phase, and a skip from there
+        would go the opposite way. ``shown_at_ms`` is the time of that view. The
+        system clock can move back behind it, and the timer would run again.
+
+        A timer that ran out may still lack its finish. The skip saves it in the
+        same transaction, so it can only finish the timer the caller showed.
+
+        Returns whether a clear was queued. Nothing changes when the board no
+        longer holds ``shown_timer_id``: a peer already moved on, and a second
+        skip would undo the first.
+        """
+        use_server_clock = now_ms is None
+        now_ms = max(shown_at_ms, int(time.time() * 1000) if use_server_clock else now_ms)
+        with self._immediate_transaction():
+            self._ensure_no_pending_resolution()
+            state, projection, timer = self._board_locked(now_ms)
+            if timer is not None and timer.get("status") in ACTIVE_STATUSES:
+                raise ValueError("Timer changed before skip could be saved.")
+            if (timer or {}).get("id") != shown_timer_id:
+                return False
+            durations = self.projected_settings(state, projection)["durationsMs"]
+            if needs_finish(timer):
+                self._queue_command_transaction(
+                    "finish", timer, shown_phase, durations, None, now_ms,
+                    use_server_clock=use_server_clock,
+                )
+                state, projection, timer = self._board_locked(now_ms)
+            decision = self._completion_policy.skip(
+                shown_phase, projection.history, utc_timestamp(now_ms), timer
+            )
+            self._select_phase_locked(decision.phase)
+            if decision.clear_timer_id is None:
+                self._after_local_mutation_locked()
+                return False
+            self._queue_command_transaction(
+                "clear", timer, shown_phase, durations, None, now_ms,
+                use_server_clock=use_server_clock,
+            )
+            return True
+
+    def _board_locked(
+        self, now_ms: int
+    ) -> tuple[dict[str, Any], ProjectionApplyV2, dict[str, Any] | None]:
+        state = self.load(projection=True)
+        projection = self.timer_action_projection(state, now_ms)
+        timer = presented_timer(
+            projection, state["snapshot"], state["projectionPending"])
+        return state, projection, timer
 
     def set_auto_start_breaks(
         self, enabled: bool, now_ms: int | None = None
@@ -2155,7 +2282,7 @@ class Store:
     def _active_focus_timer_locked(self, now_ms: int) -> dict[str, Any] | None:
         try:
             state = self.load(projection=True)
-            timer = self.projected_state(now_ms=now_ms, state=state).canonical_timer
+            timer = self.timer_action_projection(state, now_ms).canonical_timer
         except ValueError:
             try:
                 snapshot = self.get_meta("snapshot", {})
@@ -2234,22 +2361,45 @@ class Store:
             observed = round(elapsed_ms(timer, now_ms))
         except (TypeError, ValueError, KeyError):
             observed = 0
-        return max(0, min(int(observed), planned_ms))
+        limit = elapsed_limit_ms(timer) or planned_ms
+        return max(0, min(int(observed), limit))
+
+    def break_length_ms(
+        self,
+        break_phase: str,
+        durations_ms: dict[str, int],
+        history: list[dict[str, Any]] | None = None,
+        *,
+        now_ms: int | None = None,
+    ) -> int:
+        if break_phase not in BREAK_PHASES:
+            return self._duration_ms(durations_ms[break_phase])
+        rows = history
+        if rows is None:
+            effective_ms = int(time.time() * 1000) if now_ms is None else now_ms
+            state = self.load(projection=True)
+            rows = self.timer_action_projection(state, effective_ms).history
+        core = self._shared_core or _default_shared_core()
+        try:
+            return timer_break_length_v1(core, break_phase, durations_ms, core_history(rows))
+        except SharedCoreOperationError as error:
+            raise ValueError(str(error)) from error
 
     def queue_command(
         self, command_type: str, timer: dict[str, Any] | None, selected_phase: str,
         durations_ms: dict[str, int], selected_task_id: str | None = None,
         now_ms: int | None = None, generate_auto_break: bool = False,
-        automatic: bool = False, use_server_clock: bool | None = None,
+        automatic: bool = False, *, open_ended: bool = False,
+        planned_duration_ms: int | None = None, use_server_clock: bool | None = None,
     ) -> dict[str, Any] | None:
-        resolved_server_clock = (
-            now_ms is None if use_server_clock is None else use_server_clock
-        )
+        if use_server_clock is None:
+            use_server_clock = now_ms is None
         physical_ms = now_ms if now_ms is not None else int(time.time() * 1000)
         with self._immediate_transaction():
             return self._queue_command_transaction(
                 command_type, timer, selected_phase, durations_ms, selected_task_id,
-                physical_ms, generate_auto_break, automatic, resolved_server_clock)
+                physical_ms, generate_auto_break, automatic, use_server_clock,
+                open_ended=open_ended, planned_duration_ms=planned_duration_ms)
 
     def _queue_command_transaction(
         self,
@@ -2262,6 +2412,9 @@ class Store:
         generate_auto_break: bool = False,
         automatic: bool = False,
         use_server_clock: bool = False,
+        *,
+        open_ended: bool = False,
+        planned_duration_ms: int | None = None,
     ) -> dict[str, Any] | None:
         context = self._prepare_command_queue(
             command_type,
@@ -2274,6 +2427,8 @@ class Store:
         )
         if context is None:
             return None
+        if use_server_clock:
+            context = self._timed_after_clock_change(context)
         command = self._queue_prepared_timer_command(
             command_type,
             context,
@@ -2281,8 +2436,10 @@ class Store:
             durations_ms,
             now_ms,
             use_server_clock,
+            open_ended=open_ended,
+            planned_duration_ms=planned_duration_ms,
         )
-        self._refresh_timer_after_queue(context.effective_now_ms, use_server_clock)
+        self._refresh_timer_after_queue(context.clock_now_ms, use_server_clock)
         return command
 
     def _prepare_command_queue(
@@ -2297,7 +2454,7 @@ class Store:
             else self.effective_timer_now_ms(timer, physical_ms=now_ms)
         )
         state = self.load(projection=True)
-        projection = self.projected_state(now_ms=effective_now_ms, state=state)
+        projection = self.timer_action_projection(state, effective_now_ms)
         settings = self.projected_settings(state, projection)
         policy = self._completion_policy.command_request(
             command_type, timer, projection.canonical_timer, automatic,
@@ -2316,21 +2473,69 @@ class Store:
         return _CommandQueueContext(
             effective_now_ms, timer, selected_task_id,
             policy.reserve_generated_break,
+            # The projected time already holds the planned end of a timer that
+            # this process watched. The monotonic clock would replace it.
+            use_monotonic=use_server_clock and not automatic,
+            clock_now_ms=effective_now_ms,
         )
 
+    def _timed_after_clock_change(self, context: _CommandQueueContext) -> _CommandQueueContext:
+        """Keep a planned finish on the clock that its unsent Start used."""
+        if context.use_monotonic:
+            return context
+        step_ms = self._device_clock_step_ms(context)
+        clock_now_ms = context.effective_now_ms + step_ms
+        planned_ms = self._trusted_now_ms(clock_now_ms, use_monotonic=False)
+        wall_ms, _ = self._logical_clock(
+            self.get_meta("hlc", {"wallMs": 0, "counter": 0}), allow_legacy_zero=True
+        )
+        trusted_now_ms = self._trusted_now_ms()
+        fits = planned_ms <= trusted_now_ms and wall_ms - planned_ms <= MAX_CLOCK_SKEW_MS
+        # Without a usable current time, the planned end is the best known time.
+        if fits or wall_ms - trusted_now_ms > MAX_CLOCK_SKEW_MS:
+            return replace(context, clock_now_ms=clock_now_ms)
+        # A later edit already used a newer clock, or the planned end does not
+        # fit the trusted clock. The timer ends now, and the break that follows
+        # starts at the same instant here and on other devices.
+        clock_now_ms = int(time.time() * 1000)
+        return replace(
+            context, effective_now_ms=clock_now_ms - step_ms,
+            clock_now_ms=clock_now_ms, use_monotonic=True,
+        )
+
+    def _device_clock_step_ms(self, context: _CommandQueueContext) -> int:
+        """How far the device clock moved since the timer's last unsent command."""
+        timer_id = context.timer.get("id") if context.timer else None
+        physical_times = self._command_physical_times()
+        for row in self.connection.execute(
+            "SELECT payload FROM pending_commands ORDER BY device_sequence DESC"
+        ):
+            command = json.loads(row["payload"])
+            physical_ms = physical_times.get(str(command.get("id", "")))
+            if command.get("timerId") != timer_id or physical_ms is None:
+                continue
+            trusted_ms = parse_timestamp_ms(command["occurredAt"])
+            # Equal times mean that no server clock was known at that command.
+            # The first sample says nothing about a device clock change.
+            if trusted_ms is None or trusted_ms == physical_ms:
+                return 0
+            offset_ms = self._trusted_now_ms(physical_ms, use_monotonic=False) - physical_ms
+            return trusted_ms - physical_ms - offset_ms
+        return 0
 
     def _queue_prepared_timer_command(
         self, command_type: str, context: _CommandQueueContext,
         selected_phase: str, durations_ms: dict[str, int], now_ms: int,
-        use_server_clock: bool,
+        use_server_clock: bool, *, open_ended: bool = False,
+        planned_duration_ms: int | None = None,
     ) -> dict[str, Any]:
         count = 2 if context.generates_break else 1
         trusted_ms, sequences, clocks = self._reserve_generation(
-            context.effective_now_ms,
+            context.clock_now_ms,
             sequence_count=count,
             clock_count=count,
             use_server_clock=use_server_clock,
-            use_monotonic=use_server_clock,
+            use_monotonic=context.use_monotonic,
         )
         command_ids = self._reserve_uuid7_ids(clocks[0][0], count)
         command = self._queue_command(
@@ -2338,10 +2543,11 @@ class Store:
             context.selected_task_id, now_ms,
             timer_now_ms=context.effective_now_ms, trusted_ms=trusted_ms,
             sequence=sequences[0], clock=clocks[0], command_id=command_ids[0],
+            open_ended=open_ended, planned_duration_ms=planned_duration_ms,
         )
         if context.generates_break:
             self._queue_generated_auto_break(
-                command, now_ms, timer_now_ms=context.effective_now_ms,
+                command, now_ms, timer_now_ms=context.clock_now_ms,
                 trusted_ms=trusted_ms, sequence=sequences[1], clock=clocks[1],
                 command_id=command_ids[1],
             )
@@ -2371,6 +2577,9 @@ class Store:
         durations_ms: dict[str, int],
         selected_task_id: str | None = None,
         now_ms: int | None = None,
+        *,
+        open_ended: bool = False,
+        planned_duration_ms: int | None = None,
     ) -> list[dict[str, Any]]:
         use_server_clock = now_ms is None
         now_ms = now_ms if now_ms is not None else int(time.time() * 1000)
@@ -2396,7 +2605,8 @@ class Store:
             cleared, started = self._queue_reserved_pair(
                 ("clear", current_timer), ("start", None), selected_phase,
                 durations_ms, selected_task_id, now_ms, effective_now_ms, trusted_ms,
-                sequences, clocks, command_ids)
+                sequences, clocks, command_ids,
+                open_ended=open_ended, planned_duration_ms=planned_duration_ms)
             self._after_local_mutation_locked()
         return [cleared, started]
 
@@ -2436,11 +2646,50 @@ class Store:
             self._after_local_mutation_locked()
         return [cancelled, cleared]
 
+    def timer_action_projection(
+        self, state: dict[str, Any], now_ms: int
+    ) -> ProjectionApplyV2:
+        """Keep local timer actions visible while their exact request awaits retry."""
+        request = self._projected_state_request(now_ms, state)
+        head = self.canonical_head()
+        domains = {"commands": "pending", "taskOperations": "pendingTasks",
+                   "selectedTaskOperations": "pendingSelectedTasks"}
+        if not head or not any(state[key] for key in domains.values()):
+            return self._apply_projection(request)
+        try:
+            retry = self.pending_sync()
+        except ValueError:
+            # A corrupt claim still blocks sync, but cannot authorize local replay.
+            retry = None
+        if not retry:
+            return self._apply_projection(request)
+        # Claiming retires delivery proof. Only presentation and validation
+        # can include this prefix; reconciliation must still use real proof.
+        proof = self.delivery_proof()
+        for domain, key in domains.items():
+            claimed = retry.get(domain, [])
+            if not claimed or request["pending"][domain]:
+                continue
+            prefix = state[key][:len(claimed)]
+            operations = state[key]
+            if domain == "commands":
+                prefix = self._sync_storage._wire_commands(prefix)
+                operations = self._sync_storage._wire_commands(state["projectionPending"])
+            elif domain == "selectedTaskOperations":
+                prefix = self._sync_storage._wire_preference_operations(
+                    prefix, "Pending selected-task operation is corrupted.")
+            if prefix != claimed:
+                continue
+            ids = proof.get(domain, []) + [item["id"] for item in claimed]
+            if self._safe_domain_queue(ids, operations, head):
+                request["pending"][domain] = [self._with_device_id(op) for op in operations]
+        return self._apply_projection(request)
+
     def _terminal_action_context(self, timer: dict[str, Any], now_ms: int,
                                  statuses: set[str], error: str, *, validate_task: bool = False
                                  ) -> tuple[dict[str, Any], str, dict[str, int], str | None]:
         state = self.load(projection=True)
-        projection = self.projected_state(now_ms=now_ms, state=state)
+        projection = self.timer_action_projection(state, now_ms)
         current = projection.canonical_timer
         if not self._is_action_timer(current, timer, statuses):
             current = self._retained_terminal_context(state, timer, statuses)
@@ -2504,12 +2753,16 @@ class Store:
                              second: tuple[str, dict[str, Any] | None], phase: str,
                              durations: dict[str, int], task_id: str | None, now_ms: int,
                              timer_now_ms: int, trusted_ms: int, sequences: list[int],
-                             clocks: list[tuple[int, int]], ids: list[str]
+                             clocks: list[tuple[int, int]], ids: list[str], *,
+                             open_ended: bool = False,
+                             planned_duration_ms: int | None = None,
                              ) -> tuple[dict[str, Any], dict[str, Any]]:
         commands = [self._queue_command(
             kind, timer, phase, durations, task_id, now_ms, timer_now_ms=timer_now_ms,
             trusted_ms=trusted_ms, sequence=sequences[index], clock=clocks[index],
-            command_id=ids[index])
+            command_id=ids[index],
+            open_ended=open_ended if kind == "start" else False,
+            planned_duration_ms=planned_duration_ms if kind == "start" else None)
             for index, (kind, timer) in enumerate((first, second))]
         return commands[0], commands[1]
 
@@ -2519,12 +2772,14 @@ class Store:
         depends_on_command_id: str | None = None, *, timer_now_ms: int | None = None,
         trusted_ms: int | None = None, sequence: int | None = None,
         clock: tuple[int, int] | None = None, command_id: str | None = None,
+        open_ended: bool = False, planned_duration_ms: int | None = None,
     ) -> dict[str, Any]:
         generation = self._command_generation(
             now_ms, timer_now_ms, trusted_ms, sequence, clock, command_id)
         return self._persist_timer_command(
             command_type, timer, selected_phase, durations_ms, selected_task_id,
-            now_ms, depends_on_command_id, *generation)
+            now_ms, depends_on_command_id, *generation,
+            open_ended=open_ended, planned_duration_ms=planned_duration_ms)
 
     def _persist_timer_command(
         self,
@@ -2537,11 +2792,13 @@ class Store:
         depends_on_command_id: str | None,
         timer_now_ms: int, trusted_ms: int, sequence: int,
         clock: tuple[int, int], command_id: str,
+        *, open_ended: bool = False, planned_duration_ms: int | None = None,
     ) -> dict[str, Any]:
         command, depends_on_command_id = self._prepare_timer_command(
             command_type, timer, selected_phase, durations_ms, selected_task_id,
             timer_now_ms, trusted_ms, sequence, clock, command_id,
             depends_on_command_id,
+            open_ended=open_ended, planned_duration_ms=planned_duration_ms,
         )
         projection_settings = self._normalize_settings(self.get_meta("settings", {}))
         self._project_timer_command(command, projection_settings)
@@ -2564,12 +2821,28 @@ class Store:
         )
         return command
 
+    def _start_duration_ms(
+        self,
+        phase: str,
+        durations_ms: dict[str, int],
+        planned_duration_ms: int | None,
+        timer_now_ms: int,
+    ) -> int:
+        if planned_duration_ms is not None:
+            return self._duration_ms(
+                planned_duration_ms, maximum=CANONICAL_DURATION_MAX_MS
+            )
+        if phase in BREAK_PHASES:
+            return self.break_length_ms(phase, durations_ms, now_ms=timer_now_ms)
+        return self._duration_ms(durations_ms[phase])
+
     def _prepare_timer_command(
         self, command_type: str, timer: dict[str, Any] | None,
         selected_phase: str, durations_ms: dict[str, int],
         selected_task_id: str | None, timer_now_ms: int, trusted_ms: int,
         sequence: int, clock: tuple[int, int], command_id: str,
-        dependency: str | None,
+        dependency: str | None, *, open_ended: bool = False,
+        planned_duration_ms: int | None = None,
     ) -> tuple[dict[str, Any], str | None]:
         if command_type not in COMMAND_TYPES or command_type == "retarget":
             raise ValueError("Unsupported timer command.")
@@ -2578,7 +2851,9 @@ class Store:
         if starting:
             phase = selected_phase if selected_phase in PHASES else "focus"
             timer_id = str(uuid.uuid4())
-            planned_ms = self._duration_ms(durations_ms[phase])
+            planned_ms = self._start_duration_ms(
+                phase, durations_ms, planned_duration_ms, timer_now_ms
+            )
             observed_ms = 0
         else:
             if not timer or not timer.get("id"):
@@ -2587,16 +2862,8 @@ class Store:
             timer_id = str(timer["id"])
             planned_ms = int(timer["plannedDurationMs"])
             observed_ms = round(elapsed_ms(timer, timer_now_ms))
-            if dependency is None:
-                for row in self.connection.execute(
-                    "SELECT depends_on_command_id, payload FROM pending_commands "
-                    "WHERE depends_on_command_id IS NOT NULL"
-                ):
-                    pending_command = json.loads(row["payload"])
-                    if pending_command.get("timerId") == timer_id:
-                        dependency = str(row["depends_on_command_id"])
-                        break
-        command = {
+            dependency = self._pending_timer_dependency(timer_id, dependency)
+        command: dict[str, Any] = {
             "id": command_id,
             "deviceSequence": sequence,
             "timerId": timer_id,
@@ -2610,12 +2877,28 @@ class Store:
         }
         if starting and phase == "focus" and selected_task_id:
             command["taskId"] = selected_task_id
+        if starting and phase == "focus" and open_ended:
+            command["openEnded"] = True
         return command, dependency
+
+    def _pending_timer_dependency(
+        self, timer_id: str, dependency: str | None
+    ) -> str | None:
+        if dependency is not None:
+            return dependency
+        for row in self.connection.execute(
+            "SELECT depends_on_command_id, payload FROM pending_commands "
+            "WHERE depends_on_command_id IS NOT NULL"
+        ):
+            if json.loads(row["payload"]).get("timerId") == timer_id:
+                return str(row["depends_on_command_id"])
+        return None
 
     def _apply_timer_command_side_effects(
         self, command: dict[str, Any], timer: dict[str, Any] | None
     ) -> None:
         if command["type"] == "start" and self.replication_mode != "iroh":
+            self._set_meta("automaticPhaseAdvance", None)
             self._set_meta(
                 "centralizedTimerOwnership",
                 {
@@ -2626,6 +2909,11 @@ class Store:
             )
         if command["type"] == "finish":
             self._apply_finish_command(command, timer)
+
+    def _expiry_advanced_phase(self, timer_id: str) -> bool:
+        """Whether this timer already advanced the phase when it expired."""
+        advance = self.get_meta("automaticPhaseAdvance", None)
+        return isinstance(advance, dict) and advance.get("timer_id") == timer_id
 
     def _apply_finish_command(
         self, command: dict[str, Any], timer: dict[str, Any] | None
@@ -2638,17 +2926,34 @@ class Store:
         advanced_phase = policy.selected_phase
         if advanced_phase is None:
             raise ValueError("SharedCore omitted completed timer phase advance.")
-        settings["selectedPhase"] = advanced_phase
-        self._set_meta("settings", settings)
-        self.connection.execute(
-            "INSERT INTO pending_phase_advances("
-            "finish_command_id, timer_id, source_phase, advanced_phase, "
-            "selected_phase_version) VALUES (?, ?, ?, ?, ?)",
-            (
-                command["id"], command["timerId"], command["phase"], advanced_phase,
-                int(self.get_meta("selectedPhaseVersion", 0)),
-            ),
+        previous_phase = settings.get("selectedPhase")
+        phase_changed = (
+            previous_phase == command["phase"] and advanced_phase != previous_phase
         )
+        if phase_changed:
+            settings["selectedPhase"] = advanced_phase
+            self._set_meta("settings", settings)
+            self._set_meta(
+                "automaticPhaseAdvance",
+                {
+                    "timer_id": command["timerId"],
+                    "source_phase": command["phase"],
+                    "advanced_phase": advanced_phase,
+                    "selected_phase_version": int(self.get_meta("selectedPhaseVersion", 0)),
+                },
+            )
+        elif not self._expiry_advanced_phase(command["timerId"]):
+            self._set_meta("automaticPhaseAdvance", None)
+        if phase_changed:
+            self.connection.execute(
+                "INSERT INTO pending_phase_advances("
+                "finish_command_id, timer_id, source_phase, advanced_phase, "
+                "selected_phase_version) VALUES (?, ?, ?, ?, ?)",
+                (
+                    command["id"], command["timerId"], command["phase"], advanced_phase,
+                    int(self.get_meta("selectedPhaseVersion", 0)),
+                ),
+            )
         if policy.queue_auto_break:
             self.connection.execute(
                 "INSERT OR IGNORE INTO pending_auto_breaks("
@@ -2768,24 +3073,51 @@ class Store:
         renamed_title: str | None = None,
     ) -> dict[str, Any]:
         use_server_clock = now_ms is None
-        now_ms = now_ms if now_ms is not None else int(time.time() * 1000)
+        stamp = now_ms if now_ms is not None else int(time.time() * 1000)
         with self._immediate_transaction():
-            self._ensure_no_pending_resolution()
-            operation = self._create_task_operation(
-                operation_type, normalized, now_ms, use_server_clock)
-            if renamed_title is not None:
-                operation["title"] = renamed_title
-            settings = self._normalize_settings(self.get_meta("settings", {}))
-            self._project_task_operation(operation, settings)
-            self.connection.execute(
-                "INSERT INTO pending_task_operations(id, payload) VALUES (?, ?)",
-                (operation["id"], json.dumps(operation, separators=(",", ":"))),
+            operation = self._queue_task_operation_locked(
+                operation_type,
+                normalized,
+                stamp,
+                use_server_clock,
+                renamed_title=renamed_title,
             )
-            self._mark_never_sent_locked("taskOperations", operation["id"])
-            self._remember_known_task(normalized)
-            self._set_meta("hlc", {"wallMs": operation["hlcWallMs"],
-                                   "counter": operation["hlcCounter"]})
             self._after_local_mutation_locked()
+        return operation
+
+    def _queue_task_operation_locked(
+        self,
+        operation_type: str,
+        normalized: dict[str, str],
+        now_ms: int,
+        use_server_clock: bool,
+        *,
+        renamed_title: str | None = None,
+        select_task: bool = False,
+    ) -> dict[str, Any]:
+        self._ensure_no_pending_resolution()
+        operation = self._create_task_operation(
+            operation_type, normalized, now_ms, use_server_clock
+        )
+        if renamed_title is not None:
+            operation["title"] = renamed_title
+        settings = self._normalize_settings(self.get_meta("settings", {}))
+        self._project_task_operation(operation, settings)
+        self.connection.execute(
+            "INSERT INTO pending_task_operations(id, payload) VALUES (?, ?)",
+            (operation["id"], json.dumps(operation, separators=(",", ":"))),
+        )
+        self._mark_never_sent_locked("taskOperations", operation["id"])
+        self._remember_known_task(normalized)
+        self._set_meta(
+            "hlc",
+            {"wallMs": operation["hlcWallMs"], "counter": operation["hlcCounter"]},
+        )
+        if select_task:
+            self._queue_selected_task_operation(
+                normalized["id"], settings, now_ms, use_server_clock=use_server_clock
+            )
+            self._queue_retarget_for_active_focus_locked(normalized["id"], now_ms)
         return operation
 
     def queue_task_operation_with_selection(
@@ -3592,6 +3924,9 @@ class Store:
                 require_canonical, now_ms,
             )
             if context is None:
+                if self.is_event_log_active():
+                    self._discard_auto_break(trigger.timer_id)
+                    continue
                 return []
             trusted_ms, sequences, clocks = self._reserve_generation(
                 now_ms, sequence_count=1, clock_count=1,
@@ -3671,10 +4006,24 @@ class Store:
             require_canonical, source_timestamp,
         )
         if not policy.generated_break_eligible:
+            if self._another_session_took_over(trigger, optimistic):
+                return _AutoBreakContext(settings, None, False)
             return None
         return _AutoBreakContext(
             settings, policy.generated_break_phase,
             policy.source_already_accepted,
+        )
+
+    @staticmethod
+    def _another_session_took_over(
+        trigger: _AutoBreakTrigger, optimistic: ProjectionApplyV2
+    ) -> bool:
+        """An ended session that another one replaced never gets a break."""
+        current = optimistic.canonical_timer
+        if current is None or current.get("id") == trigger.timer_id:
+            return False
+        return any(
+            item.get("timerId") == trigger.timer_id for item in optimistic.history
         )
 
     @staticmethod
@@ -3721,6 +4070,9 @@ class Store:
                     int(self.get_meta("selectedPhaseVersion", 0)),
                 ),
             )
+        self._event_log_runtime.capture_local_mutation_locked(
+            {command["id"]: trigger.timer_id}
+        )
         return command
 
     def reset_account_data(self) -> None:
@@ -3749,6 +4101,7 @@ class Store:
         self._set_meta("canonicalDurationsMs", None)
         self._set_meta("commandPhysicalTimes", {})
         self._set_meta("centralizedTimerOwnership", None)
+        self._set_meta("automaticPhaseAdvance", None)
         self._set_meta("pendingSync", None)
         self._set_meta("pendingResolution", None)
         settings = self._normalize_settings(self.get_meta("settings", {}))
@@ -3772,7 +4125,6 @@ class Store:
         )
 
     def _reset_iroh_account_data(self, room_id: str) -> None:
-        self._capture_local_iroh_records_locked(room_id)
         room = self.connection.execute(
             "SELECT return_workspace FROM iroh_rooms WHERE room_id = ?", (room_id,)).fetchone()
         if room is None:
@@ -3791,6 +4143,143 @@ class Store:
             ),
         )
         self._restore_workspace(current)
+        self._event_log_runtime.discard_account_log_locked()
+
+    def history_landscape(
+        self,
+        spans: list[dict[str, str]],
+        history: list[dict[str, Any]],
+    ) -> LandscapeResult:
+        core = self._shared_core or _default_shared_core()
+        cleaned = core_history(history)
+        return history_landscape_v1(core, spans=spans, history=cleaned)
+
+    def day_plan(
+        self,
+        tasks: list[dict[str, Any]],
+        done_ids: set[str] | frozenset[str] = frozenset(),
+        *,
+        today: str | None = None,
+    ) -> DayPlanResult:
+        return self._day_plans.day_plan(tasks, done_ids, today=today)
+
+    def apply_day_plan_action(
+        self,
+        action: dict[str, Any],
+        *,
+        tasks: list[dict[str, Any]] | None = None,
+        done_ids: set[str] | frozenset[str] = frozenset(),
+        today: str | None = None,
+        now_ms: int | None = None,
+        change_id: str | None = None,
+        before_plan: Any | None = None,
+    ) -> DayPlanResult:
+        def _tasks() -> list[dict[str, Any]]:
+            if tasks is not None and before_plan is None:
+                return tasks
+            effective = int(time.time() * 1000) if now_ms is None else now_ms
+            state = self.load(projection=True)
+            return self.timer_action_projection(state, effective).tasks
+
+        return self._day_plans.apply_action(
+            action,
+            tasks_provider=_tasks,
+            done_ids=done_ids,
+            today=today,
+            now_ms=now_ms,
+            change_id=change_id,
+            before_plan=before_plan,
+            after_plan=self._event_log_runtime.capture_local_mutation_locked,
+        )
+
+    def adopt_local_day_plan(
+        self,
+        planned_ids: list[str],
+        estimates: dict[str, int],
+        *,
+        tasks: list[dict[str, Any]],
+        done_ids: set[str] | frozenset[str] = frozenset(),
+        today: str | None = None,
+        now_ms: int | None = None,
+    ) -> DayPlanResult | None:
+        return self._day_plans.adopt_local_board(
+            planned_ids,
+            estimates,
+            tasks=tasks,
+            done_ids=done_ids,
+            today=today,
+            now_ms=now_ms,
+            after_plan=self._event_log_runtime.capture_local_mutation_locked,
+        )
+
+    def prepare_task_plan_batch(
+        self,
+        snapshot: dict[str, Any],
+        *,
+        local_task_ids: set[str] | frozenset[str] = frozenset(),
+    ) -> PlanBatch | None:
+        return self._day_plans.prepare_batch(snapshot, local_task_ids=local_task_ids)
+
+    def apply_task_plan_response(
+        self,
+        batch: PlanBatch,
+        response: dict[str, Any],
+        *,
+        now_ms: int | None = None,
+    ) -> bool:
+        return self._day_plans.apply_response(batch, response, now_ms=now_ms)
+
+    def pending_task_plan_count(self) -> int:
+        return self._day_plans.pending_count()
+
+    def stored_task_plans(self) -> list[dict[str, Any]]:
+        return self._day_plans.load_plans()
+
+    def pending_task_plan_edits(self) -> dict[str, dict[str, Any]]:
+        return self._day_plans.load_pending_edits()
+
+    def rename_task_with_day_plan(
+        self,
+        old_task: dict[str, str],
+        new_task: dict[str, str],
+        *,
+        target_exists: bool,
+        was_selected: bool,
+        done_ids: set[str] | frozenset[str] = frozenset(),
+        now_ms: int | None = None,
+    ) -> DayPlanResult:
+        stamp = int(time.time() * 1000) if now_ms is None else now_ms
+
+        def _do_task_ops() -> None:
+            if target_exists:
+                if was_selected:
+                    self._queue_selected_task_operation(
+                        new_task["id"],
+                        self._normalize_settings(self.get_meta("settings", {})),
+                        stamp,
+                        use_server_clock=now_ms is None,
+                    )
+                    self._queue_retarget_for_active_focus_locked(new_task["id"], stamp)
+            else:
+                normalized_new = self._normalized_task_identity(new_task)
+                self._queue_task_operation_locked(
+                    "upsert", normalized_new, stamp, now_ms is None,
+                    select_task=was_selected,
+                )
+            normalized_old = self._normalized_task_identity(old_task)
+            normalized_new = self._normalized_task_identity(new_task)
+            self._queue_task_operation_locked(
+                "rename", normalized_old, stamp, now_ms is None,
+                renamed_title=normalized_new["title"],
+            )
+            self._after_local_mutation_locked()
+
+        return self.apply_day_plan_action(
+            {"type": "rename", "taskId": old_task["id"], "newTaskId": new_task["id"]},
+            done_ids=done_ids,
+            now_ms=stamp,
+            before_plan=_do_task_ops,
+        )
 
     def _clear_account_queues(self) -> None:
         for table in ("pending_commands", "pending_task_operations",
@@ -3798,4 +4287,6 @@ class Store:
                       "pending_selected_task_operations", "pending_auto_breaks",
                       "pending_auto_break_starts", "pending_phase_advances"):
             self.connection.execute(f"DELETE FROM {table}")
+        self._day_plans.clear_all_locked()
+        self._event_log_runtime.clear_locked()
         delete_projection_checkpoint(self.connection)

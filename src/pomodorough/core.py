@@ -21,6 +21,7 @@ PHASES = {
 ACTIVE_STATUSES = {"running", "paused"}
 TERMINAL_STATUSES = {"completed", "cancelled", "superseded"}
 BREAK_PHASES = frozenset({"short_break", "long_break"})
+CANONICAL_DURATION_MAX_MS = 14_400_000
 TASK_NAMESPACE = b"pomodorough.task.v1\x00"
 _RFC3339_OFFSET = re.compile(
     r"^(?P<date>\d{4}-\d{2}-\d{2})T(?P<time>\d{2}:\d{2}:\d{2})"
@@ -294,16 +295,54 @@ def parse_timestamp_ms(value: str | None) -> int | None:
         return None
 
 
+def is_open_ended(timer: Mapping[str, Any] | None) -> bool:
+    return (
+        bool(timer)
+        and timer.get("openEnded") is True
+        and timer.get("phase") == "focus"
+    )
+
+
+def elapsed_limit_ms(timer: Mapping[str, Any] | None) -> int:
+    if not timer:
+        return 0
+    if is_open_ended(timer):
+        return CANONICAL_DURATION_MAX_MS
+    return max(0, int(timer.get("plannedDurationMs") or 0))
+
+
 def elapsed_ms(timer: dict[str, Any] | None, now_ms: int) -> int:
     if not timer:
         return 0
-    planned = max(0, int(timer.get("plannedDurationMs") or 0))
-    elapsed = min(planned, max(0, int(timer.get("elapsedAtAnchorMs") or 0)))
+    limit = elapsed_limit_ms(timer)
+    elapsed = min(limit, max(0, int(timer.get("elapsedAtAnchorMs") or 0)))
     if timer.get("status") == "running":
         anchor_ms = parse_timestamp_ms(timer.get("anchorAt"))
         if anchor_ms is not None:
             elapsed += max(0, now_ms - anchor_ms)
-    return min(planned, max(0, elapsed))
+    return min(limit, max(0, elapsed))
+
+
+def in_flow_overtime(timer: Mapping[str, Any] | None, elapsed: int) -> bool:
+    if not is_open_ended(timer):
+        return False
+    assert timer is not None
+    if timer.get("status") not in ACTIVE_STATUSES:
+        return False
+    planned = max(0, int(timer.get("plannedDurationMs") or 0))
+    return planned > 0 and elapsed >= planned
+
+
+def format_flow_overtime(overtime_ms: int) -> str:
+    total_seconds = max(0, overtime_ms // 1000)
+    minutes, seconds = divmod(total_seconds, 60)
+    return f"+{minutes:02d}:{seconds:02d}"
+
+
+def flow_lap_progress(elapsed: int, planned: int) -> float:
+    if planned <= 0 or elapsed <= planned:
+        return 0.0
+    return ((elapsed - planned) % planned) / planned
 
 
 @lru_cache(maxsize=1)

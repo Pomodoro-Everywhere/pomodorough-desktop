@@ -15,7 +15,6 @@ from typing import Any
 import pytest
 
 from pomodorough.core import rebuild_tasks, task_from_title, task_summaries_today
-from pomodorough.iroh_protocol import IrohProtocolError, _validate_task_operation
 from pomodorough.shared_core import SharedCore
 from pomodorough.storage import Store
 from test_ux_rename_controller import MemorySecretStore, _harness
@@ -128,12 +127,6 @@ def test_stored_rename_needs_a_normalized_title_for_another_identity():
     ):
         with pytest.raises(ValueError, match="Pending task operation is invalid"):
             _validate_pending(broken)
-
-
-def test_iroh_task_record_accepts_rename_with_title_only():
-    _validate_task_operation(_operation())
-    with pytest.raises(IrohProtocolError):
-        _validate_task_operation(_operation(title=None))
 
 
 def test_python_task_rebuild_removes_the_renamed_identity():

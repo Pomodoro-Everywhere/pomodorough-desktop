@@ -66,7 +66,7 @@ class CoreTests(unittest.TestCase):
         fixture_bytes = fixture_path.read_bytes()
         self.assertEqual(
             hashlib.sha256(fixture_bytes).hexdigest(),
-            "60ee91bed591a89fb728e6d252cfc47a202ca87cac3adc7f4c4bfab3de7038f3",
+            "aa14907ac47e12ae77d448874dfcddbd5ae3fdc6997fcc7514a7efdb76ad0018",
         )
         fixture = json.loads(fixture_bytes)
         self.assertEqual(fixture["version"], 2)
@@ -335,6 +335,11 @@ class CoreTests(unittest.TestCase):
                         )
                         expected_id = None if state == "absent" else "timer-00000001"
                         expected_status = None if state == "absent" else state
+                        ends_displaced = (
+                            state == "superseded"
+                            and target == "same"
+                            and command_type in {"finish", "cancel"}
+                        )
                         history_only_terminal = (
                             state in {"completed", "cancelled"}
                             and target == "foreign"
@@ -350,7 +355,7 @@ class CoreTests(unittest.TestCase):
                             if command_type == "clear":
                                 if state != "superseded":
                                     expected_id, expected_status = None, None
-                            else:
+                            elif not ends_displaced:
                                 expected_id = "timer-00000001"
                                 expected_status = {
                                     "pause": "paused",
@@ -382,6 +387,19 @@ class CoreTests(unittest.TestCase):
                                 None if history_only_terminal else setup_timer,
                             )
                             self.assertEqual(history, setup_history)
+                        elif ends_displaced:
+                            self.assertEqual(timer, setup_timer)
+                            ended = next(
+                                item for item in history
+                                if item["timerId"] == "timer-00000001"
+                            )
+                            self.assertEqual(
+                                (ended["status"], ended["commandId"]),
+                                (
+                                    "completed" if command_type == "finish" else "cancelled",
+                                    action["id"],
+                                ),
+                            )
                         elif timer is not None and not (
                             state == "superseded"
                             and command_type == "clear"
@@ -717,7 +735,7 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(history[0]["elapsedMs"], 0)
         self.assertEqual(summaries[task["id"]], {"finished": 1, "timeMs": 0})
 
-    def test_historical_finish_keeps_displaced_and_target_history(self) -> None:
+    def test_historical_finish_keeps_the_running_timer_and_target_history(self) -> None:
         current, _ = reduce_command(None, [], command("start", timer_id="timer-a"))
         historical = {
             "id": "history-z",
@@ -733,13 +751,11 @@ class CoreTests(unittest.TestCase):
 
         timer, history = reduce_command(current, [historical], latest)
 
-        self.assertEqual(timer["id"], "timer-z")
+        # Ending a session that is no longer current keeps the running one.
+        self.assertEqual((timer["id"], timer["status"]), ("timer-a", "running"))
         self.assertEqual(
             {(item["timerId"], item["status"], item["id"]) for item in history},
-            {
-                ("timer-a", "superseded", "timer-a"),
-                ("timer-z", "completed", "history-z"),
-            },
+            {("timer-z", "completed", "history-z")},
         )
         self.assertEqual({item["commandId"] for item in history}, {latest["id"]})
 

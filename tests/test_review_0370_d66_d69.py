@@ -84,6 +84,7 @@ class D66ControllerBoundaryTests(unittest.TestCase):
         self.assertIn("wasm load failed", str(outcome.effects))
 
     def test_synchronization_captures_shared_core_error(self) -> None:
+        from pomodorough.controller_outcomes import EmitFailure
         from pomodorough.synchronization_controller import (
             SynchronizationContext,
             SynchronizationController,
@@ -91,9 +92,9 @@ class D66ControllerBoundaryTests(unittest.TestCase):
 
         error = SharedCoreError("wasm load failed")
         store = Mock()
-        store.capture_local_iroh_records.side_effect = error
+        store.pending_resolution.side_effect = error
         context = SynchronizationContext(
-            store, Mock(), Mock(), Mock(), False, 0, "iroh", False, False
+            store, Mock(), Mock(), Mock(), False, 0, "centralized", False, False
         )
         ports = Mock()
         ports.context.return_value = context
@@ -106,9 +107,8 @@ class D66ControllerBoundaryTests(unittest.TestCase):
             except SharedCoreError:
                 self.fail("SharedCoreError escaped synchronization controller")
         capture.assert_called_once_with(error)
-        # R2-B3: the status bar gets the sentence for the type, not the text.
-        context.strings.text.assert_called_once_with("failure.core_unavailable")
-        ports.iroh_failure.assert_called_once_with(context.strings.text.return_value)
+        outcome = ports.apply_outcome.call_args.args[0]
+        self.assertEqual(outcome.effects, (EmitFailure(error),))
 
     def test_timer_tick_captures_shared_core_error(self) -> None:
         from pomodorough.timer_interaction_controller import (
@@ -326,6 +326,7 @@ class D69AppCloseGuardTests(unittest.TestCase):
             patch.object(app_module, "QApplication", return_value=app_mock),
             patch.object(app_module, "QIcon"),
             patch.object(app_module, "_instance_lock", return_value=lock),
+            patch.object(app_module, "listen_for_launches"),
             patch.object(app_module, "Store", return_value=store),
             patch.object(app_module, "CloudService", return_value=Mock()),
             patch.object(app_module, "_iroh_service", return_value=Mock()),

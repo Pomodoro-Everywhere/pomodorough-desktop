@@ -17,6 +17,8 @@ import textwrap
 
 import pytest
 
+from pomodorough.shared_core import SharedCore
+
 # The main thread blocks SIGCHLD, so the kernel must hand each child exit to a
 # thread that still accepts it. On macOS that is the Wasmtime Mach exception
 # thread, which the shared core starts when it builds its engine.
@@ -53,4 +55,5 @@ def test_shared_core_survives_signals_caught_on_other_threads() -> None:
         check=False,
     )
     assert result.returncode == 0, (result.returncode, result.stderr)
-    assert result.stdout.strip() == "0.61.0"
+    bundled = SharedCore().dispatch("core.version", {})["coreVersion"]
+    assert result.stdout.strip() == bundled

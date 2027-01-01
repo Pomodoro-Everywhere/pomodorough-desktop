@@ -31,9 +31,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  CORE_COMMIT: "756b476ee02d0514c36ccdd9a891f036467b88b8"
-  CORE_RELEASE_TAG: "v0.61.0"
-  CORE_SHA256: "4335c5002e2371e6ce7ccd459dc64382240a95157cf69a08fbe7bf9aa55cdf2a"
+  CORE_COMMIT: "6a7531555005fe49645ac6c2908491a460491a13"
+  CORE_RELEASE_TAG: "v0.68.0"
+  CORE_SHA256: "c3aee611965e9c50f8827b01eee8283d632555ad0d81a48bfbf6692493b0caed"
 
 jobs:
   candidate-source:

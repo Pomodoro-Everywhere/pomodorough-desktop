@@ -6,86 +6,14 @@ import unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QLabel, QSizePolicy
+from PySide6.QtWidgets import QApplication, QSizePolicy
 
-from pomodorough.arrivals_screen import ArrivalsScreen
 from pomodorough.localization import Strings
 from pomodorough.network_screen import NetworkScreen
-from pomodorough.timer_screen import TimerScreen
 from pomodorough.timer_view import ClockWidget
 from pomodorough.ui_views import MainWindowViewMixin
 
 NO_FIXED_MAX = 16777215
-
-
-def _valid_settings() -> dict:
-    return {
-        "durations": {"focus": 25, "short_break": 5, "long_break": 15},
-        "durationsMs": {
-            "focus": 25 * 60_000,
-            "short_break": 5 * 60_000,
-            "long_break": 15 * 60_000,
-        },
-        "autoStartBreaks": False,
-    }
-
-
-def _history_item(index: int) -> dict:
-    statuses = ("completed", "cancelled", "superseded")
-    return {
-        "id": f"history-{index}",
-        "taskId": None,
-        "phase": "focus",
-        "status": statuses[index % 3],
-        "plannedDurationMs": 1_500_000,
-        "completedAt": "2026-01-01T12:00:00Z",
-    }
-
-
-class ArrivalsShowAllTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
-
-    def setUp(self) -> None:
-        self.strings = Strings("en")
-
-    def test_retained_beyond_eight_all_render(self) -> None:
-        screen = ArrivalsScreen(self.strings, "device-12345678")
-        history = [_history_item(index) for index in range(12)]
-        screen.render(history, {})
-        self.assertEqual(screen.history_list.count(), 12)
-
-    def test_header_counts_match_rendered_total(self) -> None:
-        screen = ArrivalsScreen(self.strings, "device-12345678")
-        history = [_history_item(index) for index in range(12)]
-        screen.render(history, {})
-        self.assertIn("12", screen.history_count.text())
-        self.assertIn("12", screen.history_list.accessibleDescription())
-
-    def test_list_scrolls_instead_of_truncating(self) -> None:
-        screen = ArrivalsScreen(self.strings, "device-12345678")
-        self.assertNotEqual(
-            screen.history_list.verticalScrollBarPolicy(),
-            Qt.ScrollBarPolicy.ScrollBarAlwaysOff,
-        )
-
-
-class TaskSelectorHeightTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
-
-    def test_no_fixed_maximum_height(self) -> None:
-        screen = TimerScreen(Strings("en"), _valid_settings())
-        self.assertEqual(screen.task_selector_panel.maximumHeight(), NO_FIXED_MAX)
-
-    def test_focus_label_wraps(self) -> None:
-        screen = TimerScreen(Strings("en"), _valid_settings())
-        label = screen.task_selector_panel.findChild(QLabel)
-        self.assertIsNotNone(label)
-        assert label is not None
-        self.assertTrue(label.wordWrap())
 
 
 class InviteGrowableTests(unittest.TestCase):

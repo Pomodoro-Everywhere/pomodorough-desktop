@@ -7,35 +7,47 @@ import sys
 import threading
 import time
 from concurrent.futures import CancelledError, Future
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, Coroutine
 
 from PySide6.QtCore import QObject, Signal
 
+from .event_log_runtime import EventLogRuntime
+from .event_log_sync import EventLogSyncStore
 from .failure_notice import describe_failure
 from .iroh_protocol import (
-    ALPN,
-    MAX_FRAME_BODY,
-    MAX_INVENTORY,
-    MAX_OPERATION_REFS,
-    PROTOCOL_VERSION,
+    MAX_ENDPOINT_TICKET,
+    MAX_PEERS,
     IrohProtocolError,
-    ImmutableConflict,
-    RoomInvite,
-    create_invite,
-    decode_frame,
-    decode_message,
-    encode_frame,
-    encode_message,
-    parse_invite,
     valid_identifier,
 )
+from .iroh_v3_join import ROOM_KEY_EPOCH, receive_room_copy
+from .iroh_v3_routes import PeerRoutes, parse_peer_routes
+from .iroh_v3_sync import ALPN_V3, IrohV3RoomSession, RoomInviteV3, create_invite_v3
+from .iroh_v3_transport import exchange_v3_initiator, exchange_v3_responder
 from .localization import Strings
 from .sentry_monitoring import capture_exception
+from .shared_core import SharedCore
 from .storage import Store
 from .secure_store import PlatformSecretStore
-from .uuid7 import reserve_uuid7
+
+
+def _endpoint_has_relay(endpoint: Any) -> bool | None:
+    addr_fn = getattr(endpoint, "addr", None)
+    if not callable(addr_fn):
+        return None
+    addr = addr_fn()
+    relay_urls = getattr(addr, "relay_urls", None)
+    if callable(relay_urls):
+        return bool(list(relay_urls()))
+    relay_url = getattr(addr, "relay_url", None)
+    if callable(relay_url):
+        return bool(relay_url())
+    if hasattr(addr, "relay_url"):
+        return bool(addr.relay_url)
+    return None
 
 
 class EndpointKeyStore:
@@ -56,9 +68,9 @@ class EndpointKeyStore:
 class IrohService(QObject):
     MAX_PENDING_HANDSHAKES = 16
     MAX_AUTHENTICATED_CONNECTIONS = 8
+    MAX_CONCURRENT_PEER_SYNCS = 4
     HANDSHAKE_TIMEOUT = 10
-    REQUEST_TIMEOUT = 30
-    CONNECTION_IDLE_TIMEOUT = 2
+    PEER_CLOSE_TIMEOUT = 5
     status_changed = Signal(str)
     details_changed = Signal(object)
     invite_ready = Signal(str)
@@ -86,6 +98,7 @@ class IrohService(QObject):
         self._store: Store | None = None
         self._room_id: str | None = None
         self._room_secret: bytes | None = None
+        self._v3_session: IrohV3RoomSession | None = None
         self._endpoint_ticket: str | None = None
         self._accept_task: asyncio.Task[Any] | None = None
         self._periodic_task: asyncio.Task[Any] | None = None
@@ -124,7 +137,7 @@ class IrohService(QObject):
         if sys.platform == "win32":
             return "windows"
         raise IrohProtocolError(
-            "Iroh synchronization protocol v1 is unavailable on this operating system."
+            "Iroh synchronization protocol v2 is unavailable on this operating system."
         )
 
     @property
@@ -138,8 +151,11 @@ class IrohService(QObject):
             tracked=True,
         )
 
-    def join_room(self, invite: RoomInvite) -> None:
-        self._submit_join(invite.room_id, invite)
+    def join_room(
+        self, invite: RoomInviteV3, completions: Sequence[dict[str, Any]] = ()
+    ) -> None:
+        """``completions`` are the board marks of a room saved before event logs."""
+        self._submit_join(invite.room_id, invite, completions)
 
     def resume_join(self, room_id: str) -> None:
         self._submit_join(room_id, None)
@@ -150,13 +166,16 @@ class IrohService(QObject):
             self.join_pending = False
             self.join_outcome = None
 
-    def _submit_join(self, room_id: str, invite: RoomInvite | None) -> None:
+    def _submit_join(
+        self, room_id: str, invite: RoomInviteV3 | None,
+        completions: Sequence[dict[str, Any]] = (),
+    ) -> None:
         with self.workspace_lock:
             self._invalidate_join()
             self.join_pending = True
             generation = self._join_generation
             allowed, self.join_allowed = self.join_allowed, None
-            operation = self._run_join(room_id, invite, generation, allowed)
+            operation = self._run_join(room_id, invite, generation, allowed, completions)
             try:
                 future = None if self._closing else self._submit(operation, tracked=True)
             except Exception:
@@ -171,10 +190,10 @@ class IrohService(QObject):
                 self.failure.emit(self.strings.text("network.iroh_join_not_started"))
 
     async def _run_join(
-        self, room_id: str, invite: RoomInvite | None, generation: int,
-        allowed: Callable[[], bool] | None,
+        self, room_id: str, invite: RoomInviteV3 | None, generation: int,
+        allowed: Callable[[], bool] | None, completions: Sequence[dict[str, Any]] = (),
     ) -> None:
-        operation = self._join_current(room_id, invite, generation, allowed)
+        operation = self._join_current(room_id, invite, generation, allowed, completions)
         try:
             await self._serialized(operation)
         except asyncio.CancelledError:
@@ -198,8 +217,8 @@ class IrohService(QObject):
                     self.join_pending = False
 
     async def _join_current(
-        self, room_id: str, invite: RoomInvite | None, generation: int,
-        allowed: Callable[[], bool] | None,
+        self, room_id: str, invite: RoomInviteV3 | None, generation: int,
+        allowed: Callable[[], bool] | None, completions: Sequence[dict[str, Any]] = (),
     ) -> None:
         with self.workspace_lock:
             if generation != self._join_generation or self._closing:
@@ -208,7 +227,7 @@ class IrohService(QObject):
             if invite is None:
                 await self._resume_join(room_id, generation, allowed)
             else:
-                await self._join_room(invite, generation, allowed)
+                await self._join_room(invite, generation, allowed, completions)
         except asyncio.CancelledError:
             await self._stop_endpoint()
             raise
@@ -340,10 +359,12 @@ class IrohService(QObject):
             and self._room_id == room_id
             and not self._endpoint.is_closed()
         ):
-            if emit_invite:
+            if emit_invite or store.active_iroh_room_id == room_id:
                 await self._emit_invite()
             return
         await self._stop_endpoint()
+        self._v3_session = None
+        self._ensure_v3_session(room_id, room_secret)
         owner = self._generation
         opened = await self._open_room_endpoint(iroh, owner)
         if opened is None:
@@ -352,7 +373,7 @@ class IrohService(QObject):
         self._activate_room_endpoint(
             iroh, endpoint, room_id, room_secret, relay_ready
         )
-        if emit_invite:
+        if emit_invite or store.active_iroh_room_id == room_id:
             await self._emit_invite()
 
     async def _open_room_endpoint(
@@ -364,7 +385,7 @@ class IrohService(QObject):
             iroh.EndpointOptions(
                 preset=iroh.preset_n0(),
                 secret_key=endpoint_secret,
-                alpns=[ALPN],
+                alpns=[ALPN_V3],
             )
         )
         if owner != self._generation or self._closing:
@@ -372,8 +393,10 @@ class IrohService(QObject):
             return None
         try:
             try:
-                async with asyncio.timeout(5):
+                async with asyncio.timeout(8):
                     await endpoint.online()
+                    while _endpoint_has_relay(endpoint) is False:
+                        await asyncio.sleep(0.1)
             except TimeoutError:
                 relay_ready = False
             else:
@@ -393,6 +416,7 @@ class IrohService(QObject):
         self._endpoint = endpoint
         self._room_id = room_id
         self._room_secret = room_secret
+        self._ensure_v3_session(room_id, room_secret)
         self._endpoint_ticket = str(iroh.EndpointTicket.from_addr(endpoint.addr()))
         self._relay_ready = relay_ready
         self._generation += 1
@@ -434,7 +458,7 @@ class IrohService(QObject):
         self._closing = True
         await self._stop_endpoint()
 
-    async def _emit_invite(self) -> None:
+    def _emit_invite_if_ready(self) -> None:
         self._invite_requested = True
         store = self._required_store()
         room_id, secret, _ticket = self._required_context()
@@ -443,12 +467,16 @@ class IrohService(QObject):
         if room is None:
             raise IrohProtocolError("Iroh room metadata is missing.")
         self.invite_ready.emit(
-            create_invite(secret, ticket, room.get("roomName"))
+            create_invite_v3(room_id, ROOM_KEY_EPOCH, secret, ticket, room.get("roomName"))
         )
 
+    async def _emit_invite(self) -> None:
+        self._emit_invite_if_ready()
+
     async def _join_room(
-        self, invite: RoomInvite, generation: int | None = None,
+        self, invite: RoomInviteV3, generation: int | None = None,
         allowed: Callable[[], bool] | None = None,
+        completions: Sequence[dict[str, Any]] = (),
     ) -> None:
         import iroh
 
@@ -457,24 +485,42 @@ class IrohService(QObject):
         origin = (store.replication_mode, store.active_iroh_room_id)
         try:
             await self._start_room(invite.room_id, emit_invite=False)
-            endpoint = self._required_endpoint()
             parsed = iroh.EndpointTicket.from_string(invite.endpoint_ticket)
             if str(parsed.endpoint_addr().id()) != invite.endpoint_id:
                 raise IrohProtocolError("Invite endpoint ticket identity changed.")
-            async with asyncio.timeout(30):
-                connection = await endpoint.connect(parsed.endpoint_addr(), ALPN)
-            if str(connection.remote_id()) != invite.endpoint_id:
-                connection.close(1, b"ticket identity mismatch")
-                raise IrohProtocolError("Connected endpoint does not match invite ticket.")
-            await self._exchange(connection)
-            self._complete_join(invite.room_id, generation, allowed, origin)
+            copy = await self._receive_room_copy(
+                parsed.endpoint_addr(), invite, invite.endpoint_id
+            )
+            self._complete_join(
+                invite.room_id, generation, allowed, origin, copy, completions
+            )
         except Exception:
             await self._stop_endpoint()
             raise
 
+    async def _receive_room_copy(
+        self, address: Any, invite: RoomInviteV3, peer_id: str
+    ) -> dict[str, Any]:
+        core = getattr(self._required_store(), "_shared_core", None) or SharedCore()
+        async with asyncio.timeout(30):
+            connection = await self._required_endpoint().connect(address, ALPN_V3)
+        if str(connection.remote_id()) != peer_id:
+            connection.close(1, b"ticket identity mismatch")
+            raise IrohProtocolError("Connected endpoint does not match invite ticket.")
+        try:
+            async with asyncio.timeout(30):
+                stream = await connection.open_bi()
+                return await receive_room_copy(
+                    stream, invite, peer_id, self.device_id, core.dispatch,
+                    lock=self.workspace_lock, peer_routes=self._peer_routes(),
+                )
+        finally:
+            connection.close(0, b"done")
+
     def _complete_join(
         self, room_id: str, generation: int, allowed: Callable[[], bool] | None,
-        origin: tuple[str, str | None],
+        origin: tuple[str, str | None], copy: dict[str, Any],
+        completions: Sequence[dict[str, Any]] = (),
     ) -> None:
         with self.workspace_lock:
             if generation != self._join_generation or self._closing:
@@ -483,12 +529,21 @@ class IrohService(QObject):
             if ((allowed is not None and not allowed())
                     or origin != (store.replication_mode, store.active_iroh_room_id)):
                 raise IrohProtocolError("Iroh room join was superseded.")
-            store.activate_joined_iroh_room(room_id)
+            store.join_iroh_room_log(room_id, copy, completions)
+            self._v3_session = None
             self.join_pending = False
             self.join_outcome = "joined"
             self.projection_changed.emit()
             self.joined.emit()
             self._emit_details()
+            if (
+                self._endpoint is not None
+                and callable(getattr(self._endpoint, "addr", None))
+                and self._room_id == room_id
+                and self._room_secret is not None
+                and self._endpoint_ticket is not None
+            ):
+                self._emit_invite_if_ready()
 
     async def _resume_join(
         self, room_id: str, generation: int | None = None,
@@ -499,6 +554,7 @@ class IrohService(QObject):
         origin = (store.replication_mode, store.active_iroh_room_id)
         await self._start_room(room_id, emit_invite=False)
         peers = store.iroh_peers(room_id)
+        secret = store.iroh_room_secret(room_id)
         if not peers:
             raise IrohProtocolError("Incomplete Iroh room has no saved peer route.")
         import iroh
@@ -507,14 +563,13 @@ class IrohService(QObject):
         for peer in peers:
             try:
                 ticket = iroh.EndpointTicket.from_string(peer["endpointTicket"])
-                async with asyncio.timeout(30):
-                    connection = await self._required_endpoint().connect(
-                        ticket.endpoint_addr(), ALPN
-                    )
-                if str(connection.remote_id()) != peer["endpointId"]:
-                    raise IrohProtocolError("Connected peer identity changed.")
-                await self._exchange(connection)
-                self._complete_join(room_id, generation, allowed, origin)
+                saved = RoomInviteV3(
+                    room_id, ROOM_KEY_EPOCH, peer["endpointTicket"], secret
+                )
+                copy = await self._receive_room_copy(
+                    ticket.endpoint_addr(), saved, peer["endpointId"]
+                )
+                self._complete_join(room_id, generation, allowed, origin, copy)
                 return
             except Exception as error:
                 last_error = error
@@ -563,7 +618,7 @@ class IrohService(QObject):
         try:
             async with asyncio.timeout(self.HANDSHAKE_TIMEOUT):
                 connection = await (await incoming.accept()).connect()
-            if generation != self._generation or connection.alpn() != ALPN:
+            if generation != self._generation or connection.alpn() != ALPN_V3:
                 connection.close(1, b"wrong protocol")
                 return
             if self._authenticated_connections >= self.MAX_AUTHENTICATED_CONNECTIONS:
@@ -571,7 +626,7 @@ class IrohService(QObject):
                 return
             self._authenticated_connections += 1
             try:
-                await self._handle_incoming(connection, generation)
+                await self._handle_incoming_v3(connection)
             finally:
                 self._authenticated_connections -= 1
         except asyncio.CancelledError:
@@ -597,95 +652,162 @@ class IrohService(QObject):
                     # hides peer-visible join breakage, so report it.
                     capture_exception(error)
 
-    async def _handle_incoming(self, connection: Any, generation: int) -> None:
-        secret = self._required_context()[1]
-        async with asyncio.timeout(self.HANDSHAKE_TIMEOUT):
-            hello_stream = await connection.accept_bi()
-        hello = await self._read_message(hello_stream.recv(), secret, 32 * 1024)
-        if hello["kind"] != "hello":
-            connection.close(1, b"hello required")
-            return
-        self._validate_hello(hello, str(connection.remote_id()))
-        self._save_peer(hello, str(connection.remote_id()))
-        await self._write_message(
-            self._local_hello(hello["requestId"]), hello_stream.send(), secret
+    def set_v3_session(self, session: IrohV3RoomSession | None) -> None:
+        self._v3_session = session
+
+    def _ensure_v3_session(self, room_id: str, room_secret: bytes) -> IrohV3RoomSession | None:
+        if self._v3_session is not None and self._v3_session.room_id == room_id:
+            return self._v3_session
+        store = self._store
+        if store is None or not hasattr(store, "connection"):
+            return self._v3_session
+        if store.replication_mode != "iroh" or store.active_iroh_room_id != room_id:
+            return None
+        marker = EventLogRuntime(store).cutover()
+        if not (isinstance(marker, dict) and marker.get("active") is True and marker.get("roomId") == room_id):
+            return None
+        core = getattr(store, "_shared_core", None) or SharedCore()
+        peers = [peer["endpointId"] for peer in store.iroh_peers(room_id)]
+        log_store = EventLogSyncStore(store.connection, self.device_id, core.dispatch)
+        self._v3_session = IrohV3RoomSession(
+            log_store, core.dispatch, room_secret, room_id=room_id, active_peer_ids=peers,
+            peer_routes=self._peer_routes(),
         )
-        await self._exchange_after_hello(connection, generation)
+        return self._v3_session
 
-    async def _serve_requests(self, connection: Any, generation: int) -> None:
-        while generation == self._generation and connection.close_reason() is None:
-            try:
-                async with asyncio.timeout(self.CONNECTION_IDLE_TIMEOUT):
-                    stream = await connection.accept_bi()
-                await self._handle_request(stream)
-            except asyncio.CancelledError:
-                raise
-            except TimeoutError:
-                return
-            except Exception:
-                # D25 triage: serving untrusted peer requests; expected
-                # protocol errors already become error responses inside
-                # _handle_request, so survivors are peer disconnects and
-                # store/encode races. Capturing every disconnect would spam
-                # Sentry; aggregate health surfaces via WAITING FOR PEERS /
-                # ready status, so close and stay silent.
-                # D28 re-triage: still silent by intent (peer-driven close
-                # is the common case, not an app bug); no sampled capture
-                # because even 1% would be peer-PII noise without signal.
-                # D30 sampled-capture decision: re-affirmed silent, no
-                # sampled capture.
-                connection.close(0, b"connection ended")
-                return
+    def _peer_routes(self) -> PeerRoutes:
+        return PeerRoutes(self._local_routes, self._save_peer_routes)
 
-    async def _handle_request(self, stream: Any) -> None:
-        room_id, secret, _ticket = self._required_context()
-        try:
-            request = await self._read_message(stream.recv(), secret)
-        except IrohProtocolError:
-            await stream.recv().stop(1)
-            await stream.send().reset(1)
+    def _local_routes(self) -> dict[str, Any]:
+        return {
+            "endpointTicket": self._current_endpoint_ticket(),
+            "peers": self._gossip_peers(self._required_context()[0]),
+        }
+
+    def _save_peer_routes(self, peer_id: str, hello: dict[str, Any]) -> None:
+        """Keeps the way back to a peer, and the ways to the peers it knows."""
+        routes = parse_peer_routes(hello)
+        if routes is None:
             return
+        if self._ticket_endpoint_id(routes["endpointTicket"]) != peer_id:
+            raise IrohProtocolError("Peer hello ticket does not match Iroh identity.")
+        self._save_peer(routes, peer_id)
+        self._merge_gossip_peers(routes["peers"])
+
+    def _reconcile_v3_projection_locked(self, accepted: int) -> bool:
+        if accepted > 0:
+            self._v3_projection_dirty = True
+        if not getattr(self, "_v3_projection_dirty", False):
+            return False
+        store = self._store
+        if store is None:
+            return False
+        EventLogRuntime(store).install_current_projection()
+        self._v3_projection_dirty = False
+        return True
+
+    def _active_v3_session(self, peer_id: str) -> IrohV3RoomSession | None:
+        session = self._v3_session
+        if session is None and self._room_id and self._room_secret:
+            session = self._ensure_v3_session(self._room_id, self._room_secret)
+        if session is not None and peer_id not in session.membership.get("revokedPeerIds", ()):
+            active = set(session.membership.get("activePeerIds") or ())
+            if peer_id not in active:
+                session.membership["activePeerIds"] = sorted(active | {peer_id})
+        return session
+
+    async def _handle_incoming_v3(self, connection: Any) -> None:
+        peer_id = str(connection.remote_id())
+        session = self._active_v3_session(peer_id)
+        if session is None:
+            connection.close(1, b"v3 session unavailable")
+            return
+        changed = False
+
+        def on_applied(accepted: int) -> None:
+            nonlocal changed
+            changed = self._reconcile_v3_projection_locked(accepted) or changed
+
         try:
-            if request["roomId"] != room_id:
-                response = self._error(request, "wrong_room", "Request names a different room.")
-            elif request["kind"] == "inventory":
-                entries, cursor = self._required_store().iroh_inventory(
-                    room_id, request["after"], request["limit"]
-                )
-                response = self._envelope(
-                    request["requestId"],
-                    "inventoryResult",
-                    entries=entries,
-                    next=cursor,
-                )
-            elif request["kind"] == "operations":
-                try:
-                    records = self._required_store().iroh_operations(
-                        room_id, request["refs"]
+            try:
+                async with asyncio.timeout(self.HANDSHAKE_TIMEOUT):
+                    stream = await connection.accept_bi()
+                async with asyncio.timeout(30):
+                    await exchange_v3_responder(
+                        stream, session, peer_id, lock=self.workspace_lock, on_applied=on_applied
                     )
-                except KeyError:
-                    response = self._error(
-                        request, "not_found", "Requested operation was not found."
-                    )
-                else:
-                    response = self._envelope(
-                        request["requestId"],
-                        "operationsResult",
-                        records=records,
-                    )
-            else:
-                response = self._error(
-                    request,
-                    "invalid_request",
-                    "Only inventory and operations requests are allowed after hello.",
+            finally:
+                if changed:
+                    self.projection_changed.emit()
+            await self._wait_for_peer_close(connection)
+        finally:
+            connection.close(0, b"done")
+
+    async def _wait_for_peer_close(self, connection: Any) -> None:
+        """Lets the peer read the end of the stream: closing at once can drop it."""
+        with suppress(TimeoutError):
+            async with asyncio.timeout(self.PEER_CLOSE_TIMEOUT):
+                await connection.closed()
+
+    async def _sync_peer_v3(self, endpoint_addr: Any, expected_peer_id: str) -> bool:
+        session = self._active_v3_session(expected_peer_id)
+        if session is None or self._endpoint is None:
+            return False
+        try:
+            async with asyncio.timeout(30):
+                connection = await self._endpoint.connect(endpoint_addr, ALPN_V3)
+        except Exception:  # noqa: BLE001 - the peer is offline or its app is too old
+            return False
+        if str(connection.remote_id()) != expected_peer_id:
+            connection.close(1, b"peer identity mismatch")
+            raise IrohProtocolError("Connected peer identity changed.")
+        changed = False
+
+        def on_applied(accepted: int) -> None:
+            nonlocal changed
+            changed = self._reconcile_v3_projection_locked(accepted) or changed
+
+        try:
+            async with asyncio.timeout(30):
+                stream = await connection.open_bi()
+                await exchange_v3_initiator(
+                    stream, session, expected_peer_id, lock=self.workspace_lock, on_applied=on_applied
                 )
-        except ImmutableConflict:
-            response = self._error(
-                request, "immutable_conflict", "Room requires immutable-ID repair."
-            )
-        except ValueError as error:
-            response = self._error(request, "invalid_request", str(error))
-        await self._write_message(response, stream.send(), secret)
+            return True
+        finally:
+            if changed:
+                self.projection_changed.emit()
+            connection.close(0, b"done")
+
+    def _gossip_peers(
+        self, room_id: str, *, exclude_endpoint_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        gossip: list[dict[str, Any]] = []
+        for peer in self._required_store().iroh_peers(room_id):
+            endpoint_id = peer.get("endpointId")
+            ticket = peer.get("endpointTicket")
+            device_id = peer.get("deviceId")
+            if (
+                not isinstance(endpoint_id, str)
+                or not endpoint_id
+                or endpoint_id == exclude_endpoint_id
+                or not isinstance(ticket, str)
+                or not 1 <= len(ticket.encode("utf-8")) <= MAX_ENDPOINT_TICKET
+                or not valid_identifier(device_id)
+            ):
+                continue
+            entry: dict[str, Any] = {
+                "endpointId": endpoint_id,
+                "endpointTicket": ticket,
+                "deviceId": device_id,
+            }
+            display_name = peer.get("displayName")
+            if isinstance(display_name, str) and 1 <= len(display_name) <= 64:
+                entry["displayName"] = display_name
+            gossip.append(entry)
+            if len(gossip) >= MAX_PEERS:
+                break
+        return gossip
 
     async def _periodic_sync(self, generation: int) -> None:
         delay = 2.0
@@ -695,15 +817,34 @@ class IrohService(QObject):
             delay = 15.0 if success else min(60.0, delay * 2)
             await asyncio.sleep(min(60.0, delay + random.uniform(0, delay * 0.2)))
 
+    async def _sync_single_peer(
+        self, peer: dict[str, Any], iroh: Any, semaphore: asyncio.Semaphore
+    ) -> bool:
+        async with semaphore:
+            if self._endpoint is None or self._room_id is None:
+                return False
+            try:
+                ticket = iroh.EndpointTicket.from_string(peer["endpointTicket"])
+                if str(ticket.endpoint_addr().id()) != peer["endpointId"]:
+                    raise IrohProtocolError("Saved peer ticket identity changed.")
+                self.status_changed.emit(
+                    f"EXCHANGING · {ticket.endpoint_addr().id().fmt_short().upper()}"
+                )
+                return await self._sync_peer_v3(
+                    ticket.endpoint_addr(), peer["endpointId"]
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - per-peer transient failure.
+                # Reasoned silence (D30 sampled-capture decision: silent, no
+                # sampled capture): peers flap offline, time out, or serve
+                # stale tickets; one bad peer must not block the rest or
+                # spam Sentry every sync tick. Aggregate outcome surfaces
+                # via WAITING FOR PEERS / ready status below.
+                return False
+
     async def _sync_known_peers(self) -> bool:
         if self._endpoint is None or self._room_id is None:
-            return False
-        try:
-            self._required_store().capture_local_iroh_records()
-        except ImmutableConflict:
-            await self._stop_endpoint()
-            self.status_changed.emit("REPAIR REQUIRED")
-            self._emit_details()
             return False
         peers = self._required_store().iroh_peers(self._room_id)
         if not peers:
@@ -712,33 +853,19 @@ class IrohService(QObject):
             return True
         import iroh
 
+        semaphore = asyncio.Semaphore(self.MAX_CONCURRENT_PEER_SYNCS)
+        tasks = [
+            asyncio.create_task(self._sync_single_peer(peer, iroh, semaphore))
+            for peer in peers
+        ]
         synchronized = False
-        for peer in peers:
-            try:
-                ticket = iroh.EndpointTicket.from_string(peer["endpointTicket"])
-                if str(ticket.endpoint_addr().id()) != peer["endpointId"]:
-                    raise IrohProtocolError("Saved peer ticket identity changed.")
-                self.status_changed.emit(
-                    f"EXCHANGING · {ticket.endpoint_addr().id().fmt_short().upper()}"
-                )
-                async with asyncio.timeout(30):
-                    connection = await self._endpoint.connect(ticket.endpoint_addr(), ALPN)
-                if str(connection.remote_id()) != peer["endpointId"]:
-                    raise IrohProtocolError("Connected peer identity changed.")
-                await self._exchange(connection)
-                synchronized = True
-            except ImmutableConflict:
-                await self._stop_endpoint()
-                self.status_changed.emit("REPAIR REQUIRED")
-                self._emit_details()
-                return False
-            except Exception:  # noqa: BLE001 - per-peer transient failure.
-                # Reasoned silence (D30 sampled-capture decision: silent, no
-                # sampled capture): peers flap offline, time out, or serve
-                # stale tickets; one bad peer must not block the rest or
-                # spam Sentry every sync tick. Aggregate outcome surfaces
-                # via WAITING FOR PEERS / ready status below.
-                continue
+        try:
+            for done in asyncio.as_completed(tasks):
+                if await done:
+                    synchronized = True
+        except BaseException:
+            await self._cancel_peer_tasks(tasks)
+            raise
         if synchronized:
             self._emit_ready_status()
         else:
@@ -746,155 +873,12 @@ class IrohService(QObject):
         self._emit_details()
         return synchronized
 
-    async def _perform_hello(self, connection: Any) -> None:
-        request_id = self._request_id()
-        response = await self._request(
-            connection, self._local_hello(request_id)
-        )
-        if response["kind"] != "hello" or response["requestId"] != request_id:
-            raise IrohProtocolError("Peer did not return matching hello.")
-        self._validate_hello(response, str(connection.remote_id()))
-        self._save_peer(response, str(connection.remote_id()))
-
-    async def _pull_until_converged(self, connection: Any) -> None:
-        room_id = self._required_context()[0]
-        store = self._required_store()
-        while True:
-            changed = False
-            cursor = None
-            while True:
-                inventory = await self._request(
-                    connection,
-                    self._envelope(
-                        self._request_id(),
-                        "inventory",
-                        after=cursor,
-                        limit=MAX_INVENTORY,
-                    ),
-                )
-                if inventory["kind"] != "inventoryResult":
-                    raise IrohProtocolError("Peer returned wrong inventory response.")
-                missing = store.missing_iroh_references(
-                    room_id, inventory["entries"]
-                )
-                for start in range(0, len(missing), MAX_OPERATION_REFS):
-                    references = missing[start : start + MAX_OPERATION_REFS]
-                    advertised = {
-                        (entry["domain"], entry["id"]): entry["digest"]
-                        for entry in inventory["entries"]
-                        if (entry["domain"], entry["id"])
-                        in {(item["domain"], item["id"]) for item in references}
-                    }
-                    if await self._fetch_records(
-                        connection, store, room_id, references, advertised
-                    ):
-                        changed = True
-                        self.projection_changed.emit()
-                next_cursor = inventory["next"]
-                if next_cursor is not None and (
-                    next_cursor == cursor
-                    or not inventory["entries"]
-                    or next_cursor
-                    != inventory["entries"][-1]["domain"]
-                    + "\0"
-                    + inventory["entries"][-1]["id"]
-                ):
-                    raise IrohProtocolError("Peer inventory cursor did not advance correctly.")
-                cursor = next_cursor
-                if cursor is None:
-                    break
-            if not changed:
-                break
-
-    async def _fetch_records(
-        self,
-        connection: Any,
-        store: Store,
-        room_id: str,
-        references: list[dict[str, str]],
-        advertised_digests: dict[tuple[str, str], str],
-    ) -> bool:
-        result = await self._request(
-            connection,
-            self._envelope(self._request_id(), "operations", refs=references),
-        )
-        if result["kind"] != "operationsResult":
-            raise IrohProtocolError("Peer returned wrong operations response.")
-        returned = {
-            (
-                record["domain"],
-                "genesis"
-                if record["domain"] == "genesis"
-                else record["operation"]["id"],
-            )
-            for record in result["records"]
-        }
-        expected = {(item["domain"], item["id"]) for item in references}
-        if len(result["records"]) != len(references) or returned != expected:
-            raise IrohProtocolError(
-                "Peer returned a partial or unrequested operation set."
-            )
-        return store.insert_remote_iroh_records(
-            room_id, result["records"], advertised_digests
-        )
-
-    async def _request(self, connection: Any, message: dict[str, Any]) -> dict[str, Any]:
-        secret = self._required_context()[1]
-        async with asyncio.timeout(30):
-            stream = await connection.open_bi()
-            await self._write_message(message, stream.send(), secret)
-            response = await self._read_message(
-                stream.recv(),
-                secret,
-                32 * 1024 if message["kind"] == "hello" else MAX_FRAME_BODY,
-            )
-        if response["requestId"] != message["requestId"]:
-            raise IrohProtocolError("Peer response request ID does not match.")
-        if response["roomId"] != message["roomId"]:
-            raise IrohProtocolError("Peer response names a different room.")
-        if response["kind"] == "error":
-            if response["code"] == "immutable_conflict":
-                raise ImmutableConflict(response["message"])
-            raise IrohProtocolError(response["message"])
-        return response
-
-    async def _read_message(
-        self, stream: Any, secret: bytes, maximum: int = MAX_FRAME_BODY
-    ) -> dict[str, Any]:
-        async with asyncio.timeout(self.REQUEST_TIMEOUT):
-            frame = await stream.read_to_end(maximum + 36)
-        return decode_message(decode_frame(frame, secret))
-
-    async def _write_message(
-        self, message: dict[str, Any], stream: Any, secret: bytes
-    ) -> None:
-        async with asyncio.timeout(30):
-            await stream.write_all(encode_frame(encode_message(message), secret))
-            await stream.finish()
-
-    def _local_hello(self, request_id: str) -> dict[str, Any]:
-        return self._envelope(
-            request_id,
-            "hello",
-            deviceId=self.device_id,
-            endpointTicket=self._current_endpoint_ticket(),
-            platform=self._platform_name(),
-            capabilities=["retarget-v1"],
-        )
-
-    def _validate_hello(self, hello: dict[str, Any], remote_id: str) -> None:
-        import iroh
-
-        room_id = self._required_context()[0]
-        if (
-            hello["kind"] != "hello"
-            or hello["roomId"] != room_id
-            or not valid_identifier(hello["deviceId"])
-        ):
-            raise IrohProtocolError("Peer hello is invalid or names another room.")
-        ticket = iroh.EndpointTicket.from_string(hello["endpointTicket"])
-        if str(ticket.endpoint_addr().id()) != remote_id:
-            raise IrohProtocolError("Peer hello ticket does not match Iroh identity.")
+    @staticmethod
+    async def _cancel_peer_tasks(tasks: list[asyncio.Task[bool]]) -> None:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     def _save_peer(self, hello: dict[str, Any], remote_id: str) -> None:
         capabilities = hello.get("capabilities")
@@ -908,33 +892,6 @@ class IrohService(QObject):
             capabilities if isinstance(capabilities, list) else None,
         )
         self._emit_details()
-
-    def _envelope(
-        self, request_id: str, kind: str, **fields: Any
-    ) -> dict[str, Any]:
-        return {
-            "protocolVersion": PROTOCOL_VERSION,
-            "roomId": self._required_context()[0],
-            "requestId": request_id,
-            "kind": kind,
-            **fields,
-        }
-
-    def _error(
-        self, request: dict[str, Any], code: str, message: str
-    ) -> dict[str, Any]:
-        encoded = message.encode("utf-8", errors="replace")[:1024]
-        safe_message = encoded.decode("utf-8", errors="ignore")
-        return self._envelope(
-            request["requestId"],
-            "error",
-            code=code,
-            message=safe_message,
-            retryable=code == "internal",
-        )
-
-    def _request_id(self) -> str:
-        return reserve_uuid7(int(time.time() * 1000), 1, None)[0]
 
     def _emit_details(self) -> None:
         if self._room_id is None or self._store is None:
@@ -968,8 +925,12 @@ class IrohService(QObject):
         return ticket
 
     async def _refresh_online_route(self, generation: int) -> None:
-        if self._relay_ready or self._endpoint is None:
+        if self._endpoint is None:
             return
+        if self._relay_ready:
+            if _endpoint_has_relay(self._endpoint) is not False:
+                return
+            self._relay_ready = False
         try:
             async with asyncio.timeout(2):
                 await self._endpoint.online()
@@ -977,10 +938,17 @@ class IrohService(QObject):
             return
         if generation != self._generation or self._endpoint is None:
             return
+        if _endpoint_has_relay(self._endpoint) is False:
+            return
         self._relay_ready = True
         self._current_endpoint_ticket()
         self._emit_ready_status()
-        if self._invite_requested:
+        active_room = (
+            self._store is not None
+            and self._room_id is not None
+            and self._store.active_iroh_room_id == self._room_id
+        )
+        if self._invite_requested or active_room:
             await self._emit_invite()
 
     def _emit_ready_status(self) -> None:
@@ -991,34 +959,76 @@ class IrohService(QObject):
             f"{route} · {self._endpoint.id().fmt_short().upper()}"
         )
 
-    async def _exchange(self, connection: Any) -> None:
+    @staticmethod
+    def _ticket_endpoint_id(ticket: str) -> str | None:
         try:
-            await self._perform_hello(connection)
-            await self._exchange_after_hello(connection, self._generation)
-        finally:
-            connection.close(0, b"sync complete")
+            import iroh
 
-    async def _exchange_after_hello(self, connection: Any, generation: int) -> None:
-        serving = asyncio.create_task(self._serve_requests(connection, generation))
-        try:
-            await self._pull_until_converged(connection)
-            await serving
-        finally:
-            serving.cancel()
-            await asyncio.gather(serving, return_exceptions=True)
+            return str(iroh.EndpointTicket.from_string(ticket).endpoint_addr().id())
+        except Exception:
+            return None
+
+    def _merge_gossip_peers(self, peers: list[dict[str, Any]]) -> bool:
+        room_id = self._required_context()[0]
+        store = self._required_store()
+        self_id = str(self._required_endpoint().id())
+        existing = {peer["endpointId"]: peer for peer in store.iroh_peers(room_id)}
+        changed = False
+        for entry in peers[:MAX_PEERS]:
+            endpoint_id = entry["endpointId"]
+            ticket = entry["endpointTicket"]
+            if endpoint_id == self_id or self._ticket_endpoint_id(ticket) != endpoint_id:
+                continue
+            saved = existing.get(endpoint_id)
+            if saved is not None:
+                if saved.get("lastSeenAtMs") is not None or saved["endpointTicket"] == ticket:
+                    continue
+                last_seen = None
+                capabilities = saved.get("capabilities")
+            else:
+                if len(existing) >= MAX_PEERS:
+                    continue
+                last_seen = None
+                capabilities = None
+            try:
+                store.upsert_iroh_peer(
+                    room_id,
+                    endpoint_id,
+                    ticket,
+                    entry["deviceId"],
+                    entry.get("displayName"),
+                    last_seen,
+                    capabilities,
+                )
+            except ValueError:
+                continue
+            existing[endpoint_id] = {
+                "endpointId": endpoint_id,
+                "endpointTicket": ticket,
+                "lastSeenAtMs": last_seen,
+                "capabilities": capabilities,
+            }
+            changed = True
+        if changed:
+            self._emit_details()
+        return changed
 
     async def _serialized(self, coroutine: Coroutine[Any, Any, Any]) -> Any:
         lock = self._session_lock
         if lock is None:
             coroutine.close()
             raise IrohProtocolError("Iroh event loop is not ready.")
-        async with lock:
-            return await coroutine
+        started = False
+        try:
+            async with lock:
+                started = True
+                return await coroutine
+        finally:
+            if not started:
+                coroutine.close()
 
 
 __all__ = [
     "EndpointKeyStore",
     "IrohService",
-    "RoomInvite",
-    "parse_invite",
 ]

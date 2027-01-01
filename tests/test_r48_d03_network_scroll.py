@@ -165,14 +165,27 @@ def _standalone(app: QApplication, locale: str, width: int, height: int, **rende
         _process(app)
 
 
+def _assert_embedded_scrollable(window: MainWindow) -> None:
+    assert window.network_screen._scroll is None
+    assert window.settings_screen.widgetResizable()
+    assert (
+        window.settings_screen.verticalScrollBarPolicy()
+        != Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+    )
+    if window.settings_screen.widget().sizeHint().height() > window.settings_screen.viewport().height():
+        assert window.settings_screen.verticalScrollBar().maximum() > 0
+
+
 def test_default_640x360_has_scroll_and_no_overlap(app, tmp_path):
     with _main_window(app, tmp_path, "en", 640, 360) as window:
         screen = window.network_screen
-        _assert_scrollable(screen)
+        _assert_embedded_scrollable(window)
         assert _content_overlaps(screen) == []
         assert _window_overlaps(window, screen) == []
         assert not screen.replication_mode_combo.visibleRegion().isEmpty()
-        screen._scroll.verticalScrollBar().setValue(screen._scroll.verticalScrollBar().maximum())
+        window.settings_screen.verticalScrollBar().setValue(
+            window.settings_screen.verticalScrollBar().maximum()
+        )
         _process(app)
         assert not screen.network_details.visibleRegion().isEmpty()
 
@@ -180,7 +193,7 @@ def test_default_640x360_has_scroll_and_no_overlap(app, tmp_path):
 def test_minimum_600x340_no_overlap(app, tmp_path):
     with _main_window(app, tmp_path, "en", 600, 340) as window:
         screen = window.network_screen
-        _assert_scrollable(screen)
+        _assert_embedded_scrollable(window)
         assert _content_overlaps(screen) == []
         assert _window_overlaps(window, screen) == []
         _assert_focus_reaches(app, screen)
@@ -198,7 +211,7 @@ def test_rtl_no_overlap_and_direction(app, tmp_path):
     with _main_window(app, tmp_path, "ar-XB", 640, 360) as window:
         assert window.layoutDirection() == Qt.LayoutDirection.RightToLeft
         screen = window.network_screen
-        _assert_scrollable(screen)
+        _assert_embedded_scrollable(window)
         assert _content_overlaps(screen) == []
         assert _window_overlaps(window, screen) == []
         _assert_focus_reaches(app, screen)
@@ -230,8 +243,8 @@ def test_enabled_no_room_create_join_reachable(app):
 
 
 def test_enabled_room_refresh_sync_leave_reachable(app):
-    room = {"roomId": "abcdef1234567890", "roomName": "Room", "peerCount": 2, "operationCount": 5}
-    details = {"peerCount": 2, "operationCount": 5}
+    room = {"roomId": "abcdef1234567890", "roomName": "Room", "peerCount": 2}
+    details = {"peerCount": 2}
     kwargs = {"room": room, "iroh_details": details, "available": True, "invite": "TICKET-abc"}
     with _standalone(app, "en", 640, 360, **kwargs) as (screen, _window):
         assert screen.refresh_invite_button.isEnabled()

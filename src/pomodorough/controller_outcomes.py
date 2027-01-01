@@ -63,6 +63,13 @@ class EmitNotice:
     message: str
 
 
+@dataclass(frozen=True, slots=True)
+class NoteRefusedChanges:
+    """The server refused queued changes for good; the reasons are its words."""
+
+    reasons: tuple[str, ...]
+
+
 class TaskChange(Enum):
     ADD = "add"
     DELETE = "delete"
@@ -108,6 +115,7 @@ ControllerEffect = (
     | ActivatePersistedResolution
     | StopSound
     | EmitNotice
+    | NoteRefusedChanges
     | EmitTaskFailure
     | EmitFailure
     | ShowStatus

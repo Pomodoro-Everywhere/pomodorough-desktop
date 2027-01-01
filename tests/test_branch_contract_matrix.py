@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-import copy
+import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
-from iroh_protocol_cases import genesis_record
 
 from pomodorough.core import (
     elapsed_ms,
@@ -16,12 +15,12 @@ from pomodorough.core import (
     rebuild_tasks,
     task_from_title,
 )
-from pomodorough.iroh_protocol import IrohProtocolError, validate_record
 from pomodorough.storage import MAX_SAFE_INTEGER, Store
 from pomodorough.storage_canonical_reconciliation import (
     validated_reconciliation_dependencies,
     validated_reconciliation_id_sets,
 )
+from pomodorough.storage_canonical_validation import valid_canonical_timer, valid_history_item
 from pomodorough.uuid7 import UUID7_RANDOM_MAX, reserve_uuid7, uuid7_from_parts
 
 
@@ -69,6 +68,41 @@ class PureBranchMatrixTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             Store._operation_clock({"occurredAt": "bad", "hlcWallMs": 1, "hlcCounter": 0})
 
+    def test_only_a_focus_may_be_open_ended_and_run_past_its_plan(self) -> None:
+        timer = {
+            "id": "timer", "phase": "focus", "status": "running", "plannedDurationMs": 1_500_000,
+            "elapsedAtAnchorMs": 2_000_000, "anchorAt": "2026-07-21T12:00:00Z",
+            "startedAt": "2026-07-21T11:00:00Z", "openEnded": True,
+        }
+        item = {
+            "id": "history", "timerId": "timer", "phase": "focus", "status": "completed",
+            "plannedDurationMs": 1_500_000, "elapsedMs": 2_000_000, "startedAt": "2026-07-21T11:00:00Z", "endedAt": "2026-07-21T12:00:00Z",
+            "openEnded": True,
+        }
+        self.assertTrue(valid_canonical_timer(timer, Store._duration_ms))
+        self.assertTrue(valid_history_item(item, Store._duration_ms))
+        timer["elapsedAtAnchorMs"] = item["elapsedMs"] = 0
+        for change in ({"openEnded": False}, {"openEnded": 1}, {"phase": "short_break"}):
+            with self.subTest(change=change):
+                self.assertFalse(valid_canonical_timer({**timer, **change}, Store._duration_ms))
+                self.assertFalse(valid_history_item({**item, **change}, Store._duration_ms))
+
+    def test_canonical_timer_rejects_a_malformed_last_intent(self) -> None:
+        intent = {"type": "start", "commandId": "command", "occurredAt": "2026-07-21T12:00:00Z"}
+        timer = {
+            "id": "timer", "phase": "focus", "status": "running", "plannedDurationMs": 1_500_000,
+            "elapsedAtAnchorMs": 0, "anchorAt": "2026-07-21T12:00:00Z",
+        }
+        for valid in (None, intent):
+            self.assertTrue(valid_canonical_timer({**timer, "lastIntent": valid}, Store._duration_ms))
+        malformed = (
+            "bad", {}, {**intent, "type": "unknown"}, {**intent, "commandId": ""}, {**intent, "commandId": 1},
+            {**intent, "occurredAt": "bad"}, {**intent, "occurredAt": None}, {**intent, "occurredAt": 1},
+        )
+        for value in malformed:
+            with self.subTest(value=value):
+                self.assertFalse(valid_canonical_timer({**timer, "lastIntent": value}, Store._duration_ms))
+
     def test_reconciliation_id_sets_reject_bad_types_duplicates_and_unavailable_ids(self) -> None:
         canonical = {"acknowledgements": []}
         local = {"a": {}, "b": {}}
@@ -98,25 +132,6 @@ class PureBranchMatrixTests(unittest.TestCase):
                 validated_reconciliation_dependencies(value, commands, invalid)
         valid = [{"operationId": "b", "dependsOnOperationId": "a", "generatedBreak": True, "sourceDayStart": "2025-01-01", "sourceDayEnd": "2025-01-02"}]
         self.assertEqual(validated_reconciliation_dependencies(valid, commands, invalid), valid)
-
-    def test_genesis_timer_intent_history_task_and_record_size_fail_closed(self) -> None:
-        base = genesis_record()
-        mutations = (
-            lambda operation: operation.update(canonicalTimer={"id": "bad"}),
-            lambda operation: operation.update(canonicalTimer={"id": "timer-identity-0001", "phase": "focus", "status": "idle", "plannedDurationMs": 1_500_000, "elapsedAtAnchorMs": 0, "anchorAt": None, "lastIntent": "bad"}),
-            lambda operation: operation.update(tasks=[{"id": "task-identity-0001"}]),
-            lambda operation: operation.update(selectedTaskId="bad"),
-        )
-        for mutate in mutations:
-            record = copy.deepcopy(base)
-            mutate(record["operation"])
-            with self.subTest(record=record), self.assertRaises(IrohProtocolError):
-                validate_record(record)
-        huge = copy.deepcopy(base)
-        huge["operation"]["tasks"] = [{"id": "task-" + "x" * 70_000, "title": "x" * 70_000}]
-        with self.assertRaises(IrohProtocolError):
-            validate_record(huge)
-
 
 class StoreBranchMatrixTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -150,6 +165,57 @@ class StoreBranchMatrixTests(unittest.TestCase):
             Store._validate_pending_clock_coverage(([{"hlcWallMs": 2, "hlcCounter": 0}],), (1, 0), True)
         with self.assertRaises(ValueError):
             self.store._reserve_generation(100, sequence_count=-1)
+
+    def test_a_stored_duration_change_must_match_its_row_and_bounds(self) -> None:
+        self.store.queue_duration_operation("focus", 1_800_000)
+        row = self.store.connection.execute("SELECT id, payload FROM pending_duration_operations").fetchone()
+        operation = json.loads(row["payload"])
+        self.store._preflight_pending_queues()
+        for change in (
+            {"durationMs": 59_999}, {"durationMs": "1800000"}, {"id": ""}, {"id": "another"},
+            {"phase": "unknown"}, {"phase": "short_break"},
+        ):
+            self.store.connection.execute(
+                "UPDATE pending_duration_operations SET payload = ? WHERE id = ?",
+                (json.dumps({**operation, **change}), row["id"]),
+            )
+            with self.subTest(change=change), self.assertRaisesRegex(
+                ValueError, "Pending duration operation is invalid"
+            ):
+                self.store._preflight_pending_queues()
+
+    def test_a_stored_duration_change_needs_a_known_phase(self) -> None:
+        self.store.queue_duration_operation("focus", 1_800_000)
+        row = self.store.connection.execute("SELECT id, payload FROM pending_duration_operations").fetchone()
+        operation = json.loads(row["payload"])
+        missing = {key: value for key, value in operation.items() if key != "phase"}
+        for phase, payload in (("focus", missing), ("unknown", {**operation, "phase": "unknown"})):
+            self.store.connection.execute(
+                "UPDATE pending_duration_operations SET phase = ?, payload = ? WHERE id = ?",
+                (phase, json.dumps(payload), row["id"]),
+            )
+            with self.subTest(phase=phase), self.assertRaisesRegex(
+                ValueError, "Pending duration operation is invalid"
+            ):
+                self.store._preflight_pending_queues()
+
+    def test_a_stored_task_change_must_match_its_row_and_title(self) -> None:
+        operation = self.store.queue_task_operation("upsert", task_from_title("Alpha task"))
+        self.store._preflight_pending_queues()
+        untitled = {"id": operation["id"], "taskId": operation["taskId"], "type": "unknown"}
+        for change in (
+            untitled, {"title": "Different title"}, {"title": ""}, {"taskId": "another"}, {"taskId": ""},
+            {"id": "another"}, {"id": ""}, {"type": "unknown"}, {"type": "delete"}, {"type": "rename"},
+            {"type": "rename", "title": "\nNew title"}, {"type": "rename", "title": "New title", "taskId": ""},
+        ):
+            self.store.connection.execute(
+                "UPDATE pending_task_operations SET payload = ? WHERE id = ?",
+                (json.dumps(change if change is untitled else {**operation, **change}), operation["id"]),
+            )
+            with self.subTest(change=change), self.assertRaisesRegex(
+                ValueError, "Pending task operation is invalid"
+            ):
+                self.store._preflight_pending_queues()
 
     def test_projection_contract_guards_invalid_shapes(self) -> None:
         base = {"canonicalTimer": None, "history": [], "tasks": [], "durationsMs": {"focus": 1_500_000, "shortBreak": 300_000, "longBreak": 900_000}, "autoStartBreaks": False, "selectedTaskId": None}
@@ -215,7 +281,7 @@ class ReplicationStorageBranchMatrixTests(unittest.TestCase):
             self.rooms.prepare_join("bad", bytes(32), None, "peer", "ticket")
         self.assertEqual(self.rooms.room_secret(room_id), bytes(32))
 
-    def test_existing_join_checks_secret_conflict_and_reuses_valid_room(self) -> None:
+    def test_existing_join_checks_secret_and_reuses_valid_room(self) -> None:
         secret = bytes(range(32))
         room_id = self.rooms.create_room(secret)
         self.rooms.prepare_join(room_id, secret, None, "peer-a", "ticket-a")
@@ -224,35 +290,21 @@ class ReplicationStorageBranchMatrixTests(unittest.TestCase):
             self.rooms._validate_existing_join_locked(
                 room_id, bytes(reversed(range(32)))
             )
-        self.store.connection.execute(
-            "UPDATE iroh_rooms SET conflict = '{}' WHERE room_id = ?", (room_id,)
-        )
-        self.store.connection.commit()
-        with self.assertRaisesRegex(ValueError, "repair"):
-            self.rooms.prepare_join(room_id, secret, None, "peer", "ticket")
 
-    def test_discard_and_activation_fail_closed_for_active_conflict_and_missing_genesis(self) -> None:
+    def test_discard_and_activation_fail_closed_for_active_and_missing_rooms(self) -> None:
         room_id = self.rooms.create_room(bytes(32))
+        self.transactions.upsert_peer(room_id, "peer-a", "ticket-a", None, None)
         with self.assertRaisesRegex(ValueError, "Active"):
             self.rooms.discard_inactive_room(room_id)
         self.rooms.set_mode("offline")
-        self.store.connection.execute(
-            "UPDATE iroh_rooms SET conflict = '{}' WHERE room_id = ?", (room_id,)
-        )
-        self.store.connection.commit()
-        self.rooms.discard_inactive_room(room_id)
-        self.assertIsNotNone(self.rooms.room(room_id))
-        self.store.connection.execute(
-            "UPDATE iroh_rooms SET conflict = NULL WHERE room_id = ?", (room_id,)
-        )
-        self.store.connection.execute(
-            "DELETE FROM iroh_records WHERE room_id = ?", (room_id,)
-        )
-        self.store.connection.commit()
-        with self.assertRaisesRegex(ValueError, "no valid genesis"):
-            self.rooms.activate_joined_room(room_id)
         self.rooms.discard_inactive_room(room_id)
         self.assertIsNone(self.rooms.room(room_id))
+        self.assertEqual(self.secrets.values, {})
+        join_log = Mock()
+        with self.assertRaisesRegex(ValueError, "Joined Iroh room"):
+            self.rooms.activate_joined_room(room_id, join_log)
+        join_log.assert_not_called()
+        self.assertEqual(self.store.replication_mode, "offline")
 
     def test_mode_and_secret_guards_cover_missing_and_corrupt_state(self) -> None:
         with self.assertRaises(ValueError):
@@ -270,24 +322,26 @@ class ReplicationStorageBranchMatrixTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unavailable"):
             self.rooms.room_secret(room_id)
 
-    def test_transaction_boundaries_reject_empty_batches_missing_rooms_and_bad_peers(self) -> None:
-        self.store._set_meta("replicationMode", "offline")
-        self.store.connection.commit()
-        self.assertFalse(self.transactions.capture_local_records())
-        self.assertFalse(self.transactions.project_expiry(100))
-        with self.assertRaisesRegex(ValueError, "must not be empty"):
-            self.transactions.insert_remote_records("room", [])
-        with patch.object(
-            self.transactions._dependencies.projection,
-            "project_room",
-            return_value=Mock(),
-        ), self.assertRaisesRegex(ValueError, "workspace is missing"):
-            self.transactions._refresh_workspace("missing")
-        self.store.connection.rollback()
+    def test_peers_with_missing_or_empty_details_are_rejected(self) -> None:
         cases = (("", "ticket", None), ("peer", "", None), ("peer", "ticket", ""))
         for endpoint, ticket, name in cases:
             with self.subTest(endpoint=endpoint, ticket=ticket, name=name), self.assertRaises(ValueError):
                 self.transactions.upsert_peer("room", endpoint, ticket, None, name)
+
+    def test_peer_capabilities_round_trip_and_reject_duplicates(self) -> None:
+        room_id = self.rooms.create_room(bytes(32))
+        self.transactions.upsert_peer(
+            room_id, "peer-a", "ticket-a", None, None, capabilities=["sync-v3"]
+        )
+        self.assertEqual(
+            self.transactions.peers(room_id)[0]["capabilities"], ["sync-v3"]
+        )
+        with self.assertRaisesRegex(ValueError, "capabilities are invalid"):
+            self.transactions.upsert_peer(
+                room_id, "peer-b", "ticket-b", None, None,
+                capabilities=["sync-v3", "sync-v3"],
+            )
+        self.assertEqual(len(self.transactions.peers(room_id)), 1)
 
     def test_peer_capabilities_fail_closed_when_missing_or_not_utf8(self) -> None:
         room_id = self.rooms.create_room(bytes(32))

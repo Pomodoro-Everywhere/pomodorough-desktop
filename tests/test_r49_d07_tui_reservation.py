@@ -113,7 +113,7 @@ def test_error_overflow_is_bounded_and_keeps_localized_quit(fallback, locale, er
 
 @pytest.mark.parametrize("title", MAXIMUM_TITLES, ids=["words", "unbroken", "wide"])
 @pytest.mark.parametrize("locale", ["en", "ar-XB"])
-def test_roomy_screen_keeps_pending_history_full_help_and_title(
+def test_roomy_screen_keeps_pending_history_full_help_and_title_but_no_sync_count(
     running_timer, title, locale,
 ):
     _start_task(running_timer, title)
@@ -128,7 +128,8 @@ def test_roomy_screen_keeps_pending_history_full_help_and_title(
     frame = screen.frames[-1]
     _assert_feedback_and_quit(frame, strings)
     assert title.replace(" ", "") in "".join(screen.frame).replace(" ", "")
-    assert strings.plural("terminal.pending_commands", 1) in frame
+    # DESIGN 4: healthy sync is quiet, so the queued change shows no count.
+    assert strings.plural("terminal.pending_commands", 1) not in frame
     assert strings.text("terminal.history_resolution_pending") in frame
     assert strings.text("tui.keys_primary") in frame
     assert strings.text("tui.keys_secondary") in frame

@@ -17,7 +17,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 from pomodorough.localization import Strings
 from pomodorough.network_screen import NetworkScreen
-from test_r52_d06_task_header_wrap import _process, _tasks_window
+from window_test_helpers import _process, _tasks_window
 
 LOCALES = ["en", "ar-XB"]
 ROOM = {"roomId": "room-12345678", "roomName": "Platform 9", "peerCount": 1}
@@ -127,11 +127,11 @@ def test_forward_tab_reaches_the_later_controls_without_a_room(app, locale):
         stops = _tab_stops_after_invite_field(app, screen)
         expected = [
             "join_room_button",
-            "invite_output",
             "privacy_policy_button",
             "delete_account_button",
         ]
         assert stops[: len(expected)] == expected
+        assert not screen.invite_output.isVisible()
         assert screen.invite_input.toPlainText() == ""
 
 
@@ -198,6 +198,7 @@ def test_window_tab_order_passes_through_the_invite_field(app, tmp_path, locale)
         window.activateWindow()
         _process(app)
         stops = _tab_stops_after_invite_field(app, screen)
-        assert stops[:2] == ["join_room_button", "invite_output"]
+        assert stops[:2] == ["join_room_button", "privacy_policy_button"]
         assert "delete_account_button" in stops
+        assert not screen.invite_output.isVisible()
         assert screen.invite_input.toPlainText() == ""

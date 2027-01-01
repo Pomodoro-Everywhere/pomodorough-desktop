@@ -305,6 +305,10 @@ def startup_process(root, phase):
 
         def request(method, url, *_args, **_kwargs):
             assert method == "POST" and url == API + "/api/v1/auth/logout"
+            if phase == "crash":
+                # The process dies before the server answers. An answer here would
+                # settle the sign-out and leave the restarted process nothing to send.
+                threading.Event().wait()
             requests.append(url)
             return {}
 

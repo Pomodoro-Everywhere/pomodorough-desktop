@@ -11,10 +11,9 @@ from unittest.mock import Mock, patch
 from pomodorough.controller_outcomes import (
     EmitFailure,
     EmitTaskFailure,
-    LoadState,
-    Synchronize,
 )
-from pomodorough.iroh_protocol import IrohProtocolError, RoomInvite
+from pomodorough.iroh_protocol import IrohProtocolError
+from pomodorough.iroh_v3_sync import RoomInviteV3
 from notice_effects import notice_texts
 from pomodorough.replication_controller import (
     ReplicationContext,
@@ -66,15 +65,18 @@ class _Store:
             raise self.failure
         return "room-created"
 
+    def is_event_log_active(self) -> bool:
+        return False
+
+    def start_iroh_room_log(self, completions: list) -> None:
+        if self.failure is not None:
+            raise self.failure
+
     def prepare_iroh_join(self, *args: object) -> None:
         if self.failure is not None:
             raise self.failure
 
     def leave_iroh_room(self) -> None:
-        if self.failure is not None:
-            raise self.failure
-
-    def capture_local_iroh_records(self) -> None:
         if self.failure is not None:
             raise self.failure
 
@@ -89,7 +91,7 @@ class _Iroh:
     def stop(self) -> None:
         pass
 
-    def join_room(self, invite: object) -> None:
+    def join_room(self, invite: object, completions: list) -> None:
         pass
 
     def sync_now(self) -> None:
@@ -114,6 +116,7 @@ class ReplicationHarness:
             invite_text=lambda: "invite",
             clear_invite_input=lambda: None,
             iroh_failure=lambda message: None,
+            room_completions=lambda room_id: [],
         )
         self.controller = ReplicationController(self.ports)
 
@@ -127,11 +130,11 @@ class ReplicationHarness:
         )
 
 
-def _invite() -> RoomInvite:
-    return RoomInvite(
+def _invite() -> RoomInviteV3:
+    return RoomInviteV3(
         room_id="room-1",
+        key_epoch=1,
         endpoint_ticket="ticket",
-        endpoint_id="endpoint",
         room_secret=bytes(range(32)),
         room_name="Room",
     )
@@ -212,8 +215,11 @@ class ReplicationD41Tests(unittest.TestCase):
         def run(error: Exception):
             harness.store.failure = error
             with patch(
-                "pomodorough.replication_controller.parse_invite",
+                "pomodorough.replication_controller.parse_room_invite",
                 return_value=_invite(),
+            ), patch(
+                "pomodorough.iroh_v3_sync._ticket_endpoint_id",
+                return_value="endpoint",
             ):
                 return harness.controller.join_iroh_room("inv"), []
 
@@ -227,7 +233,7 @@ class ReplicationD41Tests(unittest.TestCase):
             "pomodorough.replication_controller.capture_exception",
         ) as capture:
             with patch(
-                "pomodorough.replication_controller.parse_invite",
+                "pomodorough.replication_controller.parse_room_invite",
                 side_effect=IrohProtocolError("bad invite"),
             ):
                 outcome = harness.controller.join_iroh_room("bad")
@@ -263,16 +269,6 @@ class ReplicationD41Tests(unittest.TestCase):
         self._check_infra(run)
         self._check_validation(run)
 
-    def test_sync_now_splits_infra_and_validation(self) -> None:
-        harness = ReplicationHarness()
-
-        def run(error: Exception):
-            harness.store.failure = error
-            return harness.controller.sync_iroh_now(), []
-
-        self._check_infra(run)
-        self._check_validation(run)
-
 
 DURATIONS = {"focus": 1_500_000, "shortBreak": 300_000, "longBreak": 900_000}
 
@@ -291,6 +287,7 @@ def _timer(status: str) -> dict:
 class TimerHarness:
     def __init__(self, status: str = "idle") -> None:
         self.store = Mock()
+        self.store.is_event_log_active.return_value = False
         self.store.has_pending_auto_break.return_value = False
         self.store.process_auto_break.return_value = []
         self.cloud = SimpleNamespace(authenticated=False, busy=False)
@@ -356,48 +353,6 @@ class TimerD41Tests(unittest.TestCase):
             [error],
         )
         self.assertEqual(_notice_messages(outcome), [])
-
-    def test_expired_iroh_projection_splits_and_unmasks(self) -> None:
-        for error in INFRA_ERRORS:
-            harness = TimerHarness("completed")
-            harness.replication_mode = "iroh"
-            harness.store.project_iroh_expiry.side_effect = error
-            with patch(
-                "pomodorough.timer_interaction_controller.capture_exception",
-            ) as capture:
-                outcome = harness.controller.tick()
-            capture.assert_called_once()
-            self.assertIs(capture.call_args[0][0], error)
-            self._assert_infra(outcome, error)
-            self.assertFalse(
-                any(isinstance(e, Synchronize) for e in outcome.effects),
-                "failure must not claim Synchronize success",
-            )
-            self.assertFalse(harness.controller.auto_finish_in_progress)
-        harness = TimerHarness("completed")
-        harness.replication_mode = "iroh"
-        harness.store.project_iroh_expiry.side_effect = ValueError("bad expiry")
-        with patch(
-            "pomodorough.timer_interaction_controller.capture_exception",
-        ) as capture:
-            outcome = harness.controller.tick()
-        capture.assert_not_called()
-        self.assertIn("bad expiry", _notice_messages(outcome))
-        self.assertFalse(
-            any(isinstance(e, Synchronize) for e in outcome.effects),
-        )
-
-    def test_expired_iroh_success_still_synchronizes(self) -> None:
-        harness = TimerHarness("completed")
-        harness.replication_mode = "iroh"
-        harness.store.project_iroh_expiry.side_effect = None
-        outcome = harness.controller.tick()
-        self.assertTrue(
-            any(isinstance(e, Synchronize) for e in outcome.effects),
-        )
-        self.assertTrue(
-            any(isinstance(e, LoadState) for e in outcome.effects),
-        )
 
     def test_primary_action_restart_splits(self) -> None:
         for error in INFRA_ERRORS:

@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from PySide6.QtCore import QEvent, QObject, Qt, Signal
+from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -20,7 +21,7 @@ from PySide6.QtWidgets import (
 
 from .ui_motion import reveal
 from .eliding_combo import ElidingComboBox
-from .font_families import MONO_CSS
+from .font_families import BRAND_CSS
 from .localization import Strings
 from .railway_palette import control_border, signal_accent
 from .reflow_row import ReflowRow
@@ -85,26 +86,39 @@ class NetworkScreen(QFrame):
     sync_now_requested = Signal()
     leave_room_requested = Signal()
 
-    def __init__(self, strings: Strings, replication_mode: str) -> None:
+    def __init__(
+        self,
+        strings: Strings,
+        replication_mode: str,
+        *,
+        embedded: bool = False,
+    ) -> None:
         super().__init__()
         self.strings = strings
+        self._embedded = embedded
         # First-room guidance inputs. They are kept so the guidance can
         # answer a route request at once, before the next render.
         self._rendered_mode = replication_mode
         self._first_room_missing = False
         self._iroh_route_requested = False
         self._render_signature: tuple[Any, ...] | None = None
+        self._available_width: int | None = None
         self.setObjectName("ticket")
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
-        self._scroll = QScrollArea(self)
-        self._scroll.setWidgetResizable(True)
-        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
-        # DSK-04: the page is no Tab stop; focus goes to its controls.
-        self._scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        outer.addWidget(self._scroll, 1)
-        self._content = QWidget(self._scroll)
+        self._scroll: QScrollArea | None = None
+        if embedded:
+            self._content = QWidget(self)
+            outer.addWidget(self._content, 1)
+        else:
+            self._scroll = QScrollArea(self)
+            self._scroll.setWidgetResizable(True)
+            self._scroll.setFrameShape(QFrame.Shape.NoFrame)
+            # DSK-04: the page is no Tab stop; focus goes to its controls.
+            self._scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            outer.addWidget(self._scroll, 1)
+            self._content = QWidget(self._scroll)
         layout = QVBoxLayout(self._content)
         layout.setContentsMargins(18, 16, 18, 18)
         layout.setSpacing(10)
@@ -113,10 +127,11 @@ class NetworkScreen(QFrame):
         self._build_notices(layout)
         layout.addWidget(self._build_iroh_panel())
         self._build_footer(layout)
-        self._scroll.setWidget(self._content)
-        self._connect_focus_scroll()
-        # DSK-13: rows reflow when the page width or the font changes.
-        self._scroll.viewport().installEventFilter(self)
+        if self._scroll is not None:
+            self._scroll.setWidget(self._content)
+            self._connect_focus_scroll()
+            # DSK-13: rows reflow when the page width or the font changes.
+            self._scroll.viewport().installEventFilter(self)
         self._content.installEventFilter(self)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
@@ -124,15 +139,26 @@ class NetworkScreen(QFrame):
             self._reflow_rows()
         return super().eventFilter(watched, event)
 
+    def set_available_width(self, width: int) -> None:
+        self._available_width = max(0, width)
+        self._reflow_rows()
+
     def _reflow_rows(self) -> None:
         margins = self._content.layout().contentsMargins()
-        width = self._scroll.viewport().width() - margins.left() - margins.right()
+        if self._scroll is not None:
+            host_width = self._scroll.viewport().width()
+        elif self._available_width is not None:
+            host_width = self._available_width
+        else:
+            host_width = self._content.width()
+        width = host_width - margins.left() - margins.right()
         self._fit_route_selector(width)
         for row in (self._header_row, self._mode_row, self._account_row):
             row.fit(width)
-        panel_width = width - _panel_inset(self.iroh_panel)
-        self._room_actions_row.fit(panel_width)
-        self._fit_room_buttons(panel_width)
+        if self.iroh_panel.isVisible():
+            panel_width = width - _panel_inset(self.iroh_panel)
+            self._room_actions_row.fit(panel_width)
+            self._fit_room_buttons(panel_width)
 
     def _fit_room_buttons(self, width: int) -> None:
         # The grid shares its editor column across all three rows. Reserve
@@ -143,9 +169,12 @@ class NetworkScreen(QFrame):
             self.join_room_button,
             self.copy_invite_button,
         )
+        visible_rows = [
+            row for row, button in enumerate(buttons) if not button.isHidden()
+        ] or [0]
         editor_width = max(
             grid.itemAtPosition(row, 0).minimumSize().width()
-            for row in range(len(buttons))
+            for row in visible_rows
         )
         budget = max(0, width - editor_width - grid.horizontalSpacing())
         for button in buttons:
@@ -173,7 +202,7 @@ class NetworkScreen(QFrame):
             pass
 
     def _ensure_focus_visible(self, _old: object, now: object) -> None:
-        if now is None or not isinstance(now, QWidget):
+        if now is None or not isinstance(now, QWidget) or self._scroll is None:
             return
         try:
             if not self.isAncestorOf(now):
@@ -188,10 +217,14 @@ class NetworkScreen(QFrame):
         title = QLabel(self.strings.text("network.title"))
         title.setObjectName("sectionTitle")
         title.setWordWrap(True)
+        self._header_title = title
         heading.addWidget(title)
         self.save_status = QLabel()
         self.save_status.setWordWrap(True)
         heading.addWidget(self.save_status)
+        if self._embedded:
+            title.hide()
+            self.save_status.hide()
         header.addLayout(heading)
         header.addStretch()
         self.network_status = QLabel(self.strings.text("network.not_connected"))
@@ -230,6 +263,8 @@ class NetworkScreen(QFrame):
         # The Iroh route is refused until a room exists and the selector
         # snaps back. The guidance then explains the refusal on any route.
         self._iroh_route_requested = mode == "iroh"
+        if self._iroh_route_requested:
+            self.iroh_panel.setVisible(True)
         self._render_signature = None
         self._render_first_room_guidance()
         self.replication_mode_requested.emit(mode)
@@ -433,8 +468,6 @@ class NetworkScreen(QFrame):
                 room_dict.get("roomId"),
                 room_dict.get("roomName"),
                 room_dict.get("peerCount"),
-                room_dict.get("operationCount"),
-                bool(room_dict.get("conflict")),
             )
             if room_dict is not None
             else (room is not None)
@@ -444,8 +477,6 @@ class NetworkScreen(QFrame):
             iroh_status,
             bool(details.get("joinPending")),
             details.get("peerCount"),
-            details.get("operationCount"),
-            bool(details.get("conflict")),
             invite,
             room_key,
             available,
@@ -458,7 +489,8 @@ class NetworkScreen(QFrame):
     def set_save_status(self, message: str) -> None:
         if self.save_status.text() != message:
             self.save_status.setText(message)
-            reveal(self.save_status)
+            if not self._embedded:
+                reveal(self.save_status)
 
     def render(
         self,
@@ -544,7 +576,14 @@ class NetworkScreen(QFrame):
         if room is not None:
             self._iroh_route_requested = False
         self._render_first_room_guidance()
+        show_iroh = (
+            replication_mode == "iroh"
+            or self._iroh_route_requested
+            or joining
+        )
+        self.iroh_panel.setVisible(show_iroh)
         self.iroh_panel.setEnabled(available or joining)
+        self._set_room_controls_visibility(active=active, joining=joining)
         self.create_room_button.setEnabled(available and not active and not joining)
         self.join_room_button.setEnabled(available and not active and not joining)
         self.refresh_invite_button.setEnabled(available and active and not joining)
@@ -556,6 +595,16 @@ class NetworkScreen(QFrame):
         self._explain_disabled_room_controls(available, unavailable_reason, joining)
         if self.invite_output.toPlainText() != invite:
             self.invite_output.setPlainText(invite)
+
+    def _set_room_controls_visibility(self, *, active: bool, joining: bool) -> None:
+        for widget in (
+            self.invite_output,
+            self.copy_invite_button,
+            self.refresh_invite_button,
+            self.sync_iroh_button,
+        ):
+            widget.setVisible(active)
+        self.leave_room_button.setVisible(active or joining)
 
     def _render_first_room_guidance(self) -> None:
         """Show how to reach the Iroh route while no usable room exists.
@@ -624,19 +673,9 @@ class NetworkScreen(QFrame):
         peer_count = _coerce_count(
             iroh_details.get("peerCount", room.get("peerCount", 0))
         )
-        operation_count = _coerce_count(
-            iroh_details.get("operationCount", room.get("operationCount", 0))
-        )
-        conflict = iroh_details.get("conflict", room.get("conflict"))
-        self.leave_room_button.setText(
-            self.strings.text(
-                "network.leave_rotate_room" if conflict else "network.leave_room"
-            )
-        )
+        self.leave_room_button.setText(self.strings.text("network.leave_room"))
         self.leave_room_button.setAccessibleName(
-            self.strings.text("network.leave_conflicted_accessible")
-            if conflict
-            else self.strings.text("network.leave_accessible")
+            self.strings.text("network.leave_accessible")
         )
         raw_name = room.get("roomName")
         name = (
@@ -649,22 +688,19 @@ class NetworkScreen(QFrame):
             name=name.upper(),
             room_id=_short_room_id(room),
             peers=peer_count,
-            records=operation_count,
         )
-        if conflict:
-            details += self.strings.text("network.repair_required")
         self.network_details.setText(details)
 
     @staticmethod
-    def stylesheet() -> str:
+    def stylesheet(palette: QPalette | None = None) -> str:
         scale = _app_font_scale()
         sheet = """
         QFrame#networkPanel { background: palette(base); border: 2px solid @border; }
-        QLabel#privacyNotice { color: palette(text); background: palette(alternate-base); border-left: 4px solid @signal; padding: 8px; font-family: @mono; font-size: 9px; }
+        QLabel#privacyNotice { color: palette(text); background: palette(alternate-base); border-left: 4px solid @signal; padding: 8px; font-family: @brand; font-size: 9px; }
         """
-        palette = QApplication.palette()
+        palette = palette or QApplication.palette()
         return (
-            sheet.replace("@mono", MONO_CSS)
+            sheet.replace("@brand", BRAND_CSS)
             .replace("@signal", signal_accent(palette))
             .replace("@border", control_border(palette))
             .replace("font-size: 9px", f"font-size: {6.75 * scale:.1f}pt")

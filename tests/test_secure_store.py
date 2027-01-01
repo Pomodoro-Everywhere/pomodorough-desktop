@@ -124,6 +124,33 @@ class PlatformSecretStoreTests(unittest.TestCase):
         ):
             self.store.save("endpoint-key", b"secret")
 
+    def test_silent_clear_requires_confirmed_absence(self) -> None:
+        missing = subprocess.CompletedProcess([], 1, "", "")
+        with (
+            linux_secret_store(self.root),
+            patch("pomodorough.secure_store.shutil.which", return_value="/bin/secret-tool"),
+            patch("pomodorough.secure_store.subprocess.run", side_effect=[missing, missing]) as run,
+        ):
+            self.store.delete("endpoint-key")
+        clear, lookup = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(clear[:2], ["secret-tool", "clear"])
+        self.assertEqual(lookup, ["secret-tool", "lookup", *clear[2:]])
+
+    def test_silent_clear_rejects_retained_or_inaccessible_value(self) -> None:
+        for lookup in (
+            subprocess.CompletedProcess([], 0, "eA==", ""),
+            subprocess.CompletedProcess([], 1, "", "locked"),
+        ):
+            with (
+                linux_secret_store(self.root),
+                patch("pomodorough.secure_store.shutil.which", return_value="/bin/secret-tool"),
+                patch("pomodorough.secure_store.subprocess.run", side_effect=[
+                    subprocess.CompletedProcess([], 1, "", ""), lookup,
+                ]),
+                self.assertRaises(SecureStoreError),
+            ):
+                self.store.delete("endpoint-key")
+
     def test_rejected_delete_preserves_platform_error(self) -> None:
         response = subprocess.CompletedProcess([], 1, "", "keyring is locked")
         with (
