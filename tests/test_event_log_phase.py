@@ -242,6 +242,35 @@ def test_a_log_the_server_compacted_after_an_ended_late_break_keeps_it_ended(sto
     assert store.load()["snapshot"]["canonicalTimer"] == shown
 
 
+@patch("time.monotonic_ns", lambda: int(time.time() * 1_000_000_000))
+def test_a_log_the_server_compacted_after_the_end_leaves_the_own_focus_to_this_device(stores) -> None:
+    store, _peer = stores
+    store.begin_event_log_adoption(0, user={"id": "first"})
+    _sync_account(store, START_MS)
+    store.set_auto_start_breaks(True, now_ms=START_MS + 1)
+    later_ms = _run_out(store, "focus", START_MS + 1_000) + 60_000
+    _sync_account(store, START_MS + 2_000)
+    _advance_to(later_ms)
+    _log_epoch, last_seq = store._event_log_runtime.stream_cursor()
+    edits = [
+        {
+            "id": f"edit-{number}", "deviceId": "peer", "originSeq": number, "seq": last_seq + number,
+            "atMs": later_ms, "action": {"type": "pref.selectedTask", "taskId": None},
+        }
+        for number in (1, 2)
+    ]
+    _sync_account(store, later_ms, headSeq=last_seq + 2, events=edits)
+
+    _sync_account(store, later_ms + 1_000, compactedSeq=last_seq + 1)
+
+    assert store.load()["snapshot"]["canonicalTimer"]["status"] == "running"
+    _tick(store, later_ms + 1_000)
+    _tick(store, later_ms + 3_000)
+    shown = store.load()["snapshot"]["canonicalTimer"]
+    assert (shown["phase"], shown["status"]) == ("short_break", "running")
+    assert [row["phase"] for row in store.load()["snapshot"]["history"]] == ["focus"]
+
+
 def test_the_break_a_sync_started_first_is_not_started_again(stores) -> None:
     local, peer = stores
     room_id = _shared_room(local, peer)

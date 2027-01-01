@@ -433,6 +433,7 @@ class EventLogRuntime:
         log_store: EventLogSyncStore,
         response: dict[str, Any],
     ) -> tuple[dict[str, Any], bool]:
+        response = self._page_keeping_own_session(response)
         staging = self._store.get_meta("eventLogHealingStaging", None)
         if isinstance(staging, dict):
             return self._apply_healing_page_locked(log_store, staging, response)
@@ -443,6 +444,20 @@ class EventLogRuntime:
             has_fingerprint=bool(response.get("fingerprint")),
         )
         return outcome, healed
+
+    def _page_keeping_own_session(self, response: dict[str, Any]) -> dict[str, Any]:
+        """Folds nothing while a session this device started is running.
+
+        A fold over later events stores the session as completed. This device could then no longer
+        finish it. A later page folds the same events.
+        """
+        timer = self._shown_timer()
+        if timer.get("status") == "running" and timer.get("startedByDeviceId") == self._store.device_id:
+            return {**response, "compactedSeq": None}
+        return response
+
+    def _shown_timer(self) -> dict[str, Any]:
+        return (self._store.get_meta("snapshot", {}) or {}).get("canonicalTimer") or {}
 
     def _apply_healing_page_locked(
         self,
@@ -790,7 +805,7 @@ class EventLogRuntime:
             return projection
         # An automatic break that was over when it was recorded is already finished. After its focus
         # is folded into the snapshot, the log at the break's start would show it running again.
-        shown = (self._store.get_meta("snapshot", {}) or {}).get("canonicalTimer") or {}
+        shown = self._shown_timer()
         if shown.get("id") == timer.get("id") and shown.get("status") == "completed":
             return projection
         # A compaction may be later than the end, so its time must not count here.
