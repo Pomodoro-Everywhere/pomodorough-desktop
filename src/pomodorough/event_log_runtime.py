@@ -788,6 +788,11 @@ class EventLogRuntime:
             or set_going_ms is None
         ):
             return projection
+        # An automatic break that was over when it was recorded is already finished. After its focus
+        # is folded into the snapshot, the log at the break's start would show it running again.
+        shown = (self._store.get_meta("snapshot", {}) or {}).get("canonicalTimer") or {}
+        if shown.get("id") == timer.get("id") and shown.get("status") == "completed":
+            return projection
         # A compaction may be later than the end, so its time must not count here.
         return self._log_store().reduce(set_going_ms)
 
