@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -19,6 +20,7 @@ from pomodorough.storage_canonical_reconciliation import (
     validated_reconciliation_dependencies,
     validated_reconciliation_id_sets,
 )
+from pomodorough.storage_canonical_validation import valid_canonical_timer, valid_history_item
 from pomodorough.uuid7 import UUID7_RANDOM_MAX, reserve_uuid7, uuid7_from_parts
 
 
@@ -65,6 +67,25 @@ class PureBranchMatrixTests(unittest.TestCase):
             Store._logical_clock("bad")
         with self.assertRaises(ValueError):
             Store._operation_clock({"occurredAt": "bad", "hlcWallMs": 1, "hlcCounter": 0})
+
+    def test_only_a_focus_may_be_open_ended_and_run_past_its_plan(self) -> None:
+        timer = {
+            "id": "timer", "phase": "focus", "status": "running", "plannedDurationMs": 1_500_000,
+            "elapsedAtAnchorMs": 2_000_000, "anchorAt": "2026-07-21T12:00:00Z",
+            "startedAt": "2026-07-21T11:00:00Z", "openEnded": True,
+        }
+        item = {
+            "id": "history", "timerId": "timer", "phase": "focus", "status": "completed",
+            "plannedDurationMs": 1_500_000, "elapsedMs": 2_000_000, "startedAt": "2026-07-21T11:00:00Z", "endedAt": "2026-07-21T12:00:00Z",
+            "openEnded": True,
+        }
+        self.assertTrue(valid_canonical_timer(timer, Store._duration_ms))
+        self.assertTrue(valid_history_item(item, Store._duration_ms))
+        timer["elapsedAtAnchorMs"] = item["elapsedMs"] = 0
+        for change in ({"openEnded": False}, {"openEnded": 1}, {"phase": "short_break"}):
+            with self.subTest(change=change):
+                self.assertFalse(valid_canonical_timer({**timer, **change}, Store._duration_ms))
+                self.assertFalse(valid_history_item({**item, **change}, Store._duration_ms))
 
     def test_reconciliation_id_sets_reject_bad_types_duplicates_and_unavailable_ids(self) -> None:
         canonical = {"acknowledgements": []}
@@ -128,6 +149,24 @@ class StoreBranchMatrixTests(unittest.TestCase):
             Store._validate_pending_clock_coverage(([{"hlcWallMs": 2, "hlcCounter": 0}],), (1, 0), True)
         with self.assertRaises(ValueError):
             self.store._reserve_generation(100, sequence_count=-1)
+
+    def test_a_stored_duration_change_must_match_its_row_and_bounds(self) -> None:
+        self.store.queue_duration_operation("focus", 1_800_000)
+        row = self.store.connection.execute("SELECT id, payload FROM pending_duration_operations").fetchone()
+        operation = json.loads(row["payload"])
+        self.store._preflight_pending_queues()
+        for change in (
+            {"durationMs": 59_999}, {"durationMs": "1800000"}, {"id": ""}, {"id": "another"},
+            {"phase": "unknown"}, {"phase": "short_break"},
+        ):
+            self.store.connection.execute(
+                "UPDATE pending_duration_operations SET payload = ? WHERE id = ?",
+                (json.dumps({**operation, **change}), row["id"]),
+            )
+            with self.subTest(change=change), self.assertRaisesRegex(
+                ValueError, "Pending duration operation is invalid"
+            ):
+                self.store._preflight_pending_queues()
 
     def test_projection_contract_guards_invalid_shapes(self) -> None:
         base = {"canonicalTimer": None, "history": [], "tasks": [], "durationsMs": {"focus": 1_500_000, "shortBreak": 300_000, "longBreak": 900_000}, "autoStartBreaks": False, "selectedTaskId": None}
