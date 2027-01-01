@@ -6,7 +6,7 @@ import re
 import sqlite3
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .core import PHASES, parse_timestamp_ms, task_from_title
@@ -625,7 +625,14 @@ class EventLogRuntime:
         self._store._set_meta("settings", settings)
         self._store._set_meta("automaticPhaseAdvance", None)
 
-    def capture_local_mutation_locked(self) -> None:
+    def capture_local_mutation_locked(
+        self, after_timer_ids: Mapping[str, str] | None = None
+    ) -> None:
+        """Moves the queued edits to the log.
+
+        ``after_timer_ids`` names, by start command, the focus each break follows
+        when the finish of that focus already left the queue.
+        """
         marker = self.cutover()
         if marker is None:
             return
@@ -634,6 +641,9 @@ class EventLogRuntime:
         actions = _collect_legacy_actions(self._store.connection)
         if not actions:
             return
+        for command_id, action in actions:
+            if after_timer_ids and command_id in after_timer_ids:
+                action["afterTimerId"] = after_timer_ids[command_id]
         self._clear_legacy_queues_locked()
         self._record_actions_locked(actions, self._trusted_now_ms())
 
