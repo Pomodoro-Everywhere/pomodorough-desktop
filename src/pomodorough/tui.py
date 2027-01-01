@@ -46,7 +46,9 @@ def _display_width(text: str) -> int:
 
 
 class _TerminalTextWrapper(SequenceTextWrapper):
-    def _width(self, text: str) -> int:
+    # wcwidth 0.9.7 passes the line width as limit. It may only shorten the
+    # measurement, so the full width stays correct.
+    def _width(self, text: str, limit: int | None = None) -> int:
         return _display_width(text)
 
 

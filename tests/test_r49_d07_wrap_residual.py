@@ -46,3 +46,9 @@ def test_tab_expands_before_measurement():
     rows = tui._wrap_line("a\tb" * 20, 40)
     assert "\t" not in "".join(rows)
     assert all(wcswidth(row) <= 39 for row in rows)
+
+
+def test_wrapper_measures_with_and_without_a_limit():
+    wrapper = tui._TerminalTextWrapper(width=3, control_codes="strict")
+    assert wrapper._width("界" * 5) == 10
+    assert wrapper._width("界" * 5, 3) == 10
