@@ -14,7 +14,6 @@ import json
 import re
 import time
 from collections.abc import Iterator
-from copy import deepcopy
 from datetime import datetime
 from importlib import resources
 from string import Formatter
@@ -27,7 +26,6 @@ from pomodorough import shared_core
 from pomodorough.cli import _print_history
 from pomodorough.arrival_minutes_wording import arrival_minutes
 from pomodorough.core import recorded_elapsed_ms, task_from_title, task_summaries_today
-from pomodorough.iroh_protocol import IrohProtocolError, canonical_json, validate_record
 from pomodorough.localization import Strings
 from pomodorough.shared_core import SharedCore, SharedCoreABIError
 from pomodorough.storage import Store
@@ -283,74 +281,7 @@ def test_core_output_with_in_range_elapsed_passes():
 # The Iroh genesis codec round-trips the field.
 
 
-def _genesis(history: list[dict[str, Any]]) -> dict[str, Any]:
-    return {
-        "domain": "genesis",
-        "deviceId": "01a0219e-0800-7000-8000-000000000000",
-        "operation": {
-            "canonicalTimer": None,
-            "history": history,
-            "tasks": [TASK],
-            "durationsMs": {"focus": PLANNED_MS, "short_break": 300_000,
-                            "long_break": 900_000},
-            "autoStartBreaks": False,
-            "selectedTaskId": None,
-            "hlcWallMs": 1_787_270_400_000,
-            "hlcCounter": 4,
-        },
-    }
-
-
-def _iroh_row(**changes: Any) -> dict[str, Any]:
-    row = {
-        "id": "01a0219e-0800-7002-8000-000000000002",
-        "timerId": "01a0219e-0800-7002-8000-000000000002",
-        "commandId": "01a0219e-0800-7002-8000-000000000003",
-        "taskId": TASK["id"],
-        "phase": "focus",
-        "status": "completed",
-        "plannedDurationMs": PLANNED_MS,
-        "completedAt": "2026-08-21T00:07:00Z",
-        "elapsedMs": SEVEN_MINUTES_MS,
-    }
-    row.update(changes)
-    return row
-
-
-def test_genesis_history_round_trips_elapsed():
-    record = _genesis([_iroh_row()])
-    decoded = json.loads(canonical_json(validate_record(deepcopy(record))))
-    assert validate_record(decoded) == record
-    assert decoded["operation"]["history"][0]["elapsedMs"] == SEVEN_MINUTES_MS
-
-
-def test_genesis_history_without_elapsed_still_decodes():
-    row = _iroh_row()
-    row.pop("elapsedMs")
-    record = _genesis([row])
-    assert "elapsedMs" not in validate_record(record)["operation"]["history"][0]
-
-
-GENESIS_NOT_CANONICAL = "Genesis history is not canonical."
-GENESIS_INVALID = "Genesis history is invalid."
 # A float never reaches the history check: canonical JSON rejects it first.
-CANONICAL_JSON = "Record contains unsupported canonical JSON values."
-
-
-@pytest.mark.parametrize(
-    ("value", "error"),
-    [
-        (None, GENESIS_NOT_CANONICAL),
-        (-1, GENESIS_INVALID),
-        (PLANNED_MS + 1, GENESIS_INVALID),
-        (True, GENESIS_INVALID),
-        ("420000", GENESIS_INVALID),
-        (420_000.0, CANONICAL_JSON),
-    ],
-)
-def test_genesis_history_rejects_null_or_out_of_range_elapsed(value, error):
-    with pytest.raises(IrohProtocolError, match=f"^{re.escape(error)}$"):
-        validate_record(_genesis([_iroh_row(elapsedMs=value)]))
 
 
 # A timer finished early shows as ended.

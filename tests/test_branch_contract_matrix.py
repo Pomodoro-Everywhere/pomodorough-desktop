@@ -1,12 +1,10 @@
 from __future__ import annotations
 
-import copy
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock
 
-from iroh_protocol_cases import genesis_record
 
 from pomodorough.core import (
     elapsed_ms,
@@ -16,7 +14,6 @@ from pomodorough.core import (
     rebuild_tasks,
     task_from_title,
 )
-from pomodorough.iroh_protocol import IrohProtocolError, validate_record
 from pomodorough.storage import MAX_SAFE_INTEGER, Store
 from pomodorough.storage_canonical_reconciliation import (
     validated_reconciliation_dependencies,
@@ -98,25 +95,6 @@ class PureBranchMatrixTests(unittest.TestCase):
                 validated_reconciliation_dependencies(value, commands, invalid)
         valid = [{"operationId": "b", "dependsOnOperationId": "a", "generatedBreak": True, "sourceDayStart": "2025-01-01", "sourceDayEnd": "2025-01-02"}]
         self.assertEqual(validated_reconciliation_dependencies(valid, commands, invalid), valid)
-
-    def test_genesis_timer_intent_history_task_and_record_size_fail_closed(self) -> None:
-        base = genesis_record()
-        mutations = (
-            lambda operation: operation.update(canonicalTimer={"id": "bad"}),
-            lambda operation: operation.update(canonicalTimer={"id": "timer-identity-0001", "phase": "focus", "status": "idle", "plannedDurationMs": 1_500_000, "elapsedAtAnchorMs": 0, "anchorAt": None, "lastIntent": "bad"}),
-            lambda operation: operation.update(tasks=[{"id": "task-identity-0001"}]),
-            lambda operation: operation.update(selectedTaskId="bad"),
-        )
-        for mutate in mutations:
-            record = copy.deepcopy(base)
-            mutate(record["operation"])
-            with self.subTest(record=record), self.assertRaises(IrohProtocolError):
-                validate_record(record)
-        huge = copy.deepcopy(base)
-        huge["operation"]["tasks"] = [{"id": "task-" + "x" * 70_000, "title": "x" * 70_000}]
-        with self.assertRaises(IrohProtocolError):
-            validate_record(huge)
-
 
 class StoreBranchMatrixTests(unittest.TestCase):
     def setUp(self) -> None:

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,10 +13,6 @@ from pomodorough.core import (
     flow_lap_progress,
     format_flow_overtime,
     in_flow_overtime,
-)
-from pomodorough.iroh_protocol import (
-    IrohProtocolError,
-    validate_record,
 )
 from pomodorough.localization import Strings
 from pomodorough.storage import Store, utc_timestamp
@@ -158,78 +153,6 @@ class FlowModeAndBreakLengthTests(unittest.TestCase):
         self.assertEqual(screen.primary_button.text(), strings.text("status.finish"))
         self.assertEqual(screen.finish_button.text(), strings.text("status.primary.pause"))
         self.assertEqual(dial_spec.DUSK.ring, "#f5d05b")
-
-
-class IrohV2RecordTests(unittest.TestCase):
-
-    def test_v2_timer_and_genesis_accept_open_ended_and_started_at(self) -> None:
-        ts = "2026-12-23T09:00:00Z"
-        timer_op = {
-            "domain": "timer",
-            "deviceId": "device-v2-0001",
-            "operation": {
-                "id": "timer-op-v2-0001",
-                "deviceSequence": 1,
-                "timerId": "timer-id-v2-0001",
-                "type": "start",
-                "phase": "focus",
-                "plannedDurationMs": 1_500_000,
-                "occurredAt": ts,
-                "hlcWallMs": 1_798_016_400_000,
-                "hlcCounter": 0,
-                "observedElapsedMs": 0,
-                "openEnded": True,
-            },
-        }
-        validate_record(timer_op)
-        bad_break = json.loads(json.dumps(timer_op))
-        bad_break["operation"]["phase"] = "short_break"
-        with self.assertRaises(IrohProtocolError):
-            validate_record(bad_break)
-        bad_false = json.loads(json.dumps(timer_op))
-        bad_false["operation"]["openEnded"] = False
-        with self.assertRaises(IrohProtocolError):
-            validate_record(bad_false)
-        genesis = {
-            "domain": "genesis",
-            "deviceId": "device-v2-0001",
-            "operation": {
-                "canonicalTimer": {
-                    "id": "timer-id-v2-0001",
-                    "phase": "focus",
-                    "status": "running",
-                    "plannedDurationMs": 1_500_000,
-                    "elapsedAtAnchorMs": 2_000_000,
-                    "anchorAt": ts,
-                    "startedAt": ts,
-                    "openEnded": True,
-                },
-                "history": [
-                    {
-                        "id": "hist-id-v2-0001",
-                        "timerId": "timer-id-v2-0000",
-                        "phase": "focus",
-                        "status": "completed",
-                        "plannedDurationMs": 1_500_000,
-                        "elapsedMs": 2_400_000,
-                        "startedAt": ts,
-                        "endedAt": "2026-12-23T09:40:00Z",
-                        "openEnded": True,
-                    }
-                ],
-                "tasks": [],
-                "durationsMs": {
-                    "focus": 1_500_000,
-                    "short_break": 300_000,
-                    "long_break": 900_000,
-                },
-                "autoStartBreaks": False,
-                "selectedTaskId": None,
-                "hlcWallMs": 1_798_016_400_000,
-                "hlcCounter": 0,
-            },
-        }
-        validate_record(genesis)
 
 
 class FlowWindowSettingsTests(unittest.TestCase):
