@@ -8,7 +8,7 @@ This client keeps deterministic timer, projection, task identity, clock, bootstr
 - `storage.py` composes persistence responsibilities. Workspace, record, projection, replication lifecycle, and replication coordination live in their named modules.
 - SQLite transactions cover database state. External secure-store mutations use `SecretMutationJournal` compensation around the complete commit boundary.
 - Responsibility controllers own orchestration and emit typed outcomes; screens own widgets and presentation signals. Keep the application composition root small.
-- `iroh_network.py` owns transport lifecycle and protocol I/O, while `iroh_protocol.py` owns wire validation and limits.
+- `iroh_network.py` owns transport lifecycle and protocol I/O, `iroh_protocol.py` owns room identity, identifier checks and size limits, and `iroh_v3_sync.py` owns the invite codec.
 - Release workflows must rebuild the exact pinned Core on the declared host, verify the embedded hash, scan raw and unpacked artifacts for the compromised credential, attest assets, verify the draft, and publish last.
 
 Preserve SQLite schemas, serialized fields, queue durability, retry/reconciliation semantics, missing/null/value distinctions, signal ordering, localization coverage, and public CLI/TUI/GUI behavior.

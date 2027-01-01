@@ -4,31 +4,18 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from iroh_protocol_cases import auto_start_record, changed
 
 from pomodorough.iroh_protocol import (
     IrohProtocolError,
     _ticket_endpoint_id,
     b64url_decode,
-    canonical_json,
     room_id_for_secret,
     valid_identifier,
     valid_room_id,
-    validate_record,
 )
-from pomodorough.storage import MAX_SAFE_INTEGER
 
 
 class NegativeUnitTests(unittest.TestCase):
-    def test_canonical_json_rejects_nonportable_values(self) -> None:
-        for value in (
-            1.5,
-            MAX_SAFE_INTEGER + 1,
-            {1: "non-string key"},
-            {"bad": "\ud800"},
-        ):
-            with self.subTest(value=value), self.assertRaises(IrohProtocolError):
-                canonical_json(value)
 
     def test_base64url_rejects_noncanonical_and_malformed_inputs(self) -> None:
         for value in (None, "", "a", "a=", "+w", "%%%%", "é"):
@@ -53,25 +40,6 @@ class NegativeUnitTests(unittest.TestCase):
                 IrohProtocolError, "exactly 32"
             ):
                 room_id_for_secret(value)  # type: ignore[arg-type]
-
-    def test_record_wrapper_fails_closed_before_domain_validation(self) -> None:
-        base = auto_start_record()
-        cases = []
-        for mutation in (
-            lambda value: value.update(extra=True),
-            lambda value: value.pop("deviceId"),
-            lambda value: value.update(domain="unknown"),
-            lambda value: value.update(deviceId="short"),
-            lambda value: value.update(operation=[]),
-        ):
-            value = changed(base)
-            mutation(value)
-            cases.append(value)
-        cases.append([])
-
-        for value in cases:
-            with self.subTest(value=value), self.assertRaises(IrohProtocolError):
-                validate_record(value)
 
     def test_default_ticket_parser_classifies_missing_and_malformed_native_runtime(
         self,
@@ -99,29 +67,6 @@ class NegativeUnitTests(unittest.TestCase):
             self.assertRaisesRegex(IrohProtocolError, "malformed"),
         ):
             _ticket_endpoint_id("endpoint-ticket")
-
-    def test_auto_start_record_rejects_invalid_clock_enabled_and_shape(self) -> None:
-        base = auto_start_record()
-        mutations = (
-            lambda operation: operation.update(enabled=1),
-            lambda operation: operation.update(hlcWallMs=True),
-            lambda operation: operation.update(hlcWallMs=-1),
-            lambda operation: operation.update(hlcCounter=MAX_SAFE_INTEGER + 1),
-            lambda operation: operation.update(occurredAt="not-a-timestamp"),
-            lambda operation: operation.update(hlcWallMs=0, hlcCounter=1),
-            lambda operation: operation.update(
-                occurredAt="1970-01-01T00:00:00.000Z", hlcWallMs=0, hlcCounter=1
-            ),
-            lambda operation: operation.update(extra=True),
-        )
-        for mutation in mutations:
-            value = changed(base)
-            mutation(value["operation"])
-            with self.subTest(operation=value["operation"]), self.assertRaises(
-                IrohProtocolError
-            ):
-                validate_record(value)
-
 
 if __name__ == "__main__":
     unittest.main()
