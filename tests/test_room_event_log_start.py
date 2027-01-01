@@ -1,4 +1,4 @@
-"""A room moves from its record log to its own event log without losing state."""
+"""A room gets its own event log without losing state."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from test_room_event_log_scope import (
     ROOM_TASK,
     SECRET,
     _account_log,
+    _empty_room_copy,
     _open_log,
     _task_titles,
     store,
@@ -97,11 +98,10 @@ def test_room_shows_the_same_state_on_its_own_log(store: Store, room: str) -> No
     assert _shown(store) == before
 
 
-def test_edits_not_yet_recorded_move_into_the_checkpoint(store: Store, room: str) -> None:
+def test_edits_before_the_log_move_into_the_checkpoint(store: Store, room: str) -> None:
     late = task_from_title("Typed before a crash")
-    with patch.object(store._replication_storage, "_capture_iroh_after_mutation"):
-        store.queue_task_operation("upsert", late, now_ms=NOW_MS + 79_000)
-        _plan(store, late["id"], NOW_MS + 79_001)
+    store.queue_task_operation("upsert", late, now_ms=NOW_MS + 79_000)
+    _plan(store, late["id"], NOW_MS + 79_001)
     assert _collect_legacy_actions(store.connection)
     before = _shown(store)
     assert late["id"] in before["plans"]
@@ -148,24 +148,20 @@ def test_estimate_of_a_planned_task_is_kept(store: Store, room: str) -> None:
     assert _shown(store)["plans"][ROOM_TASK["id"]][2] == 3
 
 
-@pytest.mark.parametrize("with_records", [True, False])
-@pytest.mark.parametrize("reopen", ["select_mode", "activate_joined"])
+@pytest.mark.parametrize("reopen", ["select_mode", "join_again"])
 def test_room_keeps_its_log_when_opened_again(
-    store: Store, room: str, reopen: str, with_records: bool
+    store: Store, room: str, reopen: str
 ) -> None:
     store.start_iroh_room_log()
     store.queue_task_operation("upsert", task_from_title("Later"), now_ms=NOW_MS + 80_001)
     shown, log = _shown(store), _open_log(store)
     store.set_replication_mode("centralized")
     assert _task_titles(store) == {"Account task"}
-    if not with_records:
-        with store._immediate_transaction():
-            store.connection.execute("DELETE FROM iroh_records")
 
     if reopen == "select_mode":
         store.set_replication_mode("iroh")
     else:
-        store.activate_joined_iroh_room(room)
+        store.join_iroh_room_log(room, _empty_room_copy(room))
 
     assert store.is_event_log_active()
     assert (_shown(store), _open_log(store)) == (shown, log)
@@ -179,22 +175,6 @@ def test_second_start_changes_nothing(store: Store, room: str) -> None:
     store.start_iroh_room_log()
 
     assert (_shown(store), _open_log(store)) == (shown, log)
-
-
-def test_log_ends_a_conflict_between_old_records(store: Store, room: str) -> None:
-    with store._immediate_transaction():
-        store.connection.execute(
-            "UPDATE iroh_rooms SET conflict = ? WHERE room_id = ?", ('{"id":"x"}', room)
-        )
-    shown = _shown(store)
-
-    store.start_iroh_room_log()
-
-    assert _shown(store) == shown
-    assert store.iroh_room(room)["conflict"] is None
-    store.set_replication_mode("offline")
-    store.set_replication_mode("iroh")
-    assert store.active_iroh_room_id == room
 
 
 def test_start_needs_an_open_room(store: Store) -> None:

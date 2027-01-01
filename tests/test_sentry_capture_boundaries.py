@@ -28,13 +28,11 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 from pomodorough import oauth_production_signoff
-from pomodorough.core import task_from_title
 from pomodorough.iroh_network import EndpointKeyStore, IrohService
 from pomodorough.iroh_protocol import room_id_for_secret, valid_room_id
 from pomodorough.network import TokenStore
 from pomodorough.secure_store import SecureStoreError
 from pomodorough.storage import Store
-from pomodorough.storage_replication_projection import ReplicatedStateProjection
 
 
 class _MemorySecretStore:
@@ -228,7 +226,6 @@ class ExpectedSilenceTests(unittest.TestCase):
                     service._room_id = "room-identifier"
                     service._endpoint = SimpleNamespace(connect=AsyncMock())
                     service._store = SimpleNamespace(
-                        capture_local_iroh_records=Mock(),
                         iroh_peers=Mock(
                             return_value=[{
                                 "endpointTicket": "ticket",
@@ -376,45 +373,6 @@ class PendingUuid7SkipTests(unittest.TestCase):
                 store.close()
             self.assertIn(command["id"], identifiers)
             self.assertNotIn(legacy, identifiers)
-
-
-class ProjectionUnknownTitleSilenceTests(unittest.TestCase):
-    def _inputs(
-        self, title: str, task_id: str
-    ) -> tuple[dict, dict, list, dict]:
-        projection = ReplicatedStateProjection.__new__(ReplicatedStateProjection)
-        genesis: dict = {"tasks": [], "hlcWallMs": 1, "hlcCounter": 0}
-        records = [{
-            "domain": "task",
-            "deviceId": "device-a",
-            "operation": {
-                "id": "op-1",
-                "type": "upsert",
-                "title": title,
-                "taskId": task_id,
-                "hlcWallMs": 2,
-                "hlcCounter": 0,
-            },
-        }]
-        with patch.object(
-            ReplicatedStateProjection,
-            "_validated_room_records",
-            return_value=(records, genesis),
-        ):
-            return projection._projection_inputs("room-1")
-
-    def test_blank_foreign_title_skips_only_the_shortcut(self) -> None:
-        _genesis, pending, _clocks, known_tasks = self._inputs("", "task-1")
-        self.assertEqual(len(pending["taskOperations"]), 1)
-        self.assertEqual(known_tasks, {})
-
-    def test_valid_title_still_populates_known_tasks(self) -> None:
-        task = task_from_title("Hello")
-        _genesis, pending, _clocks, known_tasks = self._inputs(
-            "Hello", task["id"]
-        )
-        self.assertEqual(len(pending["taskOperations"]), 1)
-        self.assertEqual(known_tasks, {task["id"]: task})
 
 
 class RoomIdValidatorSilenceTests(unittest.TestCase):

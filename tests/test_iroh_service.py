@@ -13,7 +13,6 @@ from unittest.mock import ANY, AsyncMock, Mock, patch
 from PySide6.QtCore import Qt
 
 from pomodorough.iroh_network import IrohService
-from pomodorough.iroh_protocol import ImmutableConflict
 from pomodorough.iroh_v3_sync import ALPN_V3
 
 
@@ -262,7 +261,6 @@ class IrohNativeBoundaryTests(unittest.TestCase):
         session = SimpleNamespace(membership={})
         self.service.set_v3_session(session)
         store = SimpleNamespace(
-            capture_local_iroh_records=Mock(),
             iroh_peers=Mock(
                 return_value=[
                     {"endpointTicket": "ticket", "endpointId": "peer-1"}
@@ -297,24 +295,6 @@ class IrohNativeBoundaryTests(unittest.TestCase):
                 connection.close.assert_called_with(1, b"peer identity mismatch")
 
         asyncio.run(scenario())
-
-    def test_sync_conflict_stops_route_and_requires_repair(self) -> None:
-        store = SimpleNamespace(
-            capture_local_iroh_records=Mock(
-                side_effect=ImmutableConflict("immutable collision")
-            )
-        )
-        self.service._store = store
-        self.service._endpoint = FakeEndpoint()
-        self.service._stop_endpoint = AsyncMock()
-        self.service._emit_details = Mock()
-        statuses: list[str] = []
-        self.service.status_changed.connect(statuses.append)
-
-        self.assertFalse(asyncio.run(self.service._sync_known_peers()))
-        self.service._stop_endpoint.assert_awaited_once_with()
-        self.service._emit_details.assert_called_once_with()
-        self.assertEqual(statuses, ["REPAIR REQUIRED"])
 
     def test_route_refresh_reissues_invite_only_after_current_route_is_online(self) -> None:
         async def scenario() -> None:

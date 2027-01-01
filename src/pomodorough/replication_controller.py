@@ -289,18 +289,11 @@ class ReplicationController:
         if connection is None:
             return False
         room = connection.execute(
-            "SELECT room_id, conflict FROM iroh_rooms WHERE EXISTS "
-            "(SELECT 1 FROM iroh_records AS records WHERE records.room_id = "
-            "iroh_rooms.room_id AND records.domain = 'genesis' AND "
-            "records.operation_id = 'genesis') OR room_id = "
-            "CASE WHEN json_valid(workspace) THEN "
-            "json_extract(workspace, '$.metadata.eventLogCutover.roomId') END "
+            "SELECT room_id FROM iroh_rooms WHERE workspace != '' "
             "ORDER BY created_at_ms DESC LIMIT 1"
         ).fetchone()
         if room is None:
             return False
-        if room["conflict"] is not None:
-            raise ValueError("Saved Iroh room requires repair before activation.")
         room_id = str(room["room_id"])
         if room_id_for_secret(store.iroh_room_secret(room_id)) != room_id:
             raise ValueError("Saved Iroh room secret does not match room identity.")
@@ -514,14 +507,6 @@ class ReplicationController:
     def sync_iroh_now(self) -> ControllerOutcome[None]:
         context = self._context()
         if context.iroh is not None:
-            try:
-                context.store.capture_local_iroh_records()
-            except (OSError, sqlite3.Error, SharedCoreError) as error:
-                # D41: infra failure reports to Sentry, still notice-only.
-                capture_exception(error)
-                return done(EmitFailure(error, self.sync_iroh_now))
-            except ValueError as error:
-                return done(EmitFailure(error))
             context.iroh.sync_now()
         return done()
 

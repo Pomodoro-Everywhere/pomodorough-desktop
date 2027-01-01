@@ -9,7 +9,7 @@ from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
 from pomodorough.iroh_network import IrohService
-from pomodorough.iroh_protocol import ImmutableConflict, IrohProtocolError
+from pomodorough.iroh_protocol import IrohProtocolError
 from pomodorough.iroh_v3_sync import ALPN_V3
 
 ROOM_COPY = {"roomId": "room-identifier", "keyEpoch": 1, "events": []}
@@ -128,17 +128,11 @@ class AsyncServiceTests(unittest.IsolatedAsyncioTestCase):
         await self.service._accept_incoming(incoming, self.service._generation)
         incoming.ignore.assert_awaited_once()
 
-    async def test_sync_known_peers_handles_absence_conflict_empty_and_failed_peer(self) -> None:
+    async def test_sync_known_peers_handles_absence_empty_and_failed_peer(self) -> None:
         self.service._endpoint = None
         self.assertFalse(await self.service._sync_known_peers())
         self.service._endpoint = SimpleNamespace(connect=AsyncMock())
-        self.store.capture_local_iroh_records.side_effect = ImmutableConflict("conflict")
-        self.service._stop_endpoint = AsyncMock()
         self.service._emit_details = Mock()
-        self.assertFalse(await self.service._sync_known_peers())
-        self.service._stop_endpoint.assert_awaited_once()
-
-        self.store.capture_local_iroh_records.side_effect = None
         self.store.iroh_peers.return_value = []
         self.assertTrue(await self.service._sync_known_peers())
         self.store.iroh_peers.return_value = [{"endpointTicket": "ticket", "endpointId": "expected"}]

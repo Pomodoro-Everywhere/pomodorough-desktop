@@ -21,7 +21,6 @@ from .iroh_protocol import (
     MAX_ENDPOINT_TICKET,
     MAX_PEERS,
     IrohProtocolError,
-    ImmutableConflict,
     valid_identifier,
 )
 from .iroh_v3_join import ROOM_KEY_EPOCH, receive_room_copy
@@ -834,7 +833,7 @@ class IrohService(QObject):
                 return await self._sync_peer_v3(
                     ticket.endpoint_addr(), peer["endpointId"]
                 )
-            except (ImmutableConflict, asyncio.CancelledError):
+            except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - per-peer transient failure.
                 # Reasoned silence (D30 sampled-capture decision: silent, no
@@ -846,13 +845,6 @@ class IrohService(QObject):
 
     async def _sync_known_peers(self) -> bool:
         if self._endpoint is None or self._room_id is None:
-            return False
-        try:
-            self._required_store().capture_local_iroh_records()
-        except ImmutableConflict:
-            await self._stop_endpoint()
-            self.status_changed.emit("REPAIR REQUIRED")
-            self._emit_details()
             return False
         peers = self._required_store().iroh_peers(self._room_id)
         if not peers:
@@ -871,12 +863,6 @@ class IrohService(QObject):
             for done in asyncio.as_completed(tasks):
                 if await done:
                     synchronized = True
-        except ImmutableConflict:
-            await self._cancel_peer_tasks(tasks)
-            await self._stop_endpoint()
-            self.status_changed.emit("REPAIR REQUIRED")
-            self._emit_details()
-            return False
         except BaseException:
             await self._cancel_peer_tasks(tasks)
             raise

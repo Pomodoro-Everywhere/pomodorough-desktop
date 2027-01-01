@@ -52,7 +52,6 @@ from .storage_canonical import (
     valid_canonical_timer,
     valid_history_item,
 )
-from .storage_iroh_records import IrohRecordPersistence
 from .storage_generation import GenerationReservation
 from .storage_completion import (
     TimerCompletionPolicy,
@@ -75,7 +74,7 @@ from .storage_model import (
     _default_shared_core as _default_shared_core,
     utc_timestamp as utc_timestamp,
 )
-from .storage_replication import ReplicationStorage, _iroh_conflict_time_ms
+from .storage_replication import ReplicationStorage
 from .storage_sync import SyncStorage, SyncStorageDependencies
 from .storage_workspace import WorkspacePersistence
 from .sentry_monitoring import capture_exception
@@ -177,17 +176,7 @@ _IROH_SCHEMA_STATEMENTS = (
         room_name TEXT,
         return_workspace TEXT NOT NULL,
         workspace TEXT NOT NULL,
-        created_at_ms INTEGER NOT NULL,
-        conflict TEXT
-    )""",
-    """CREATE TABLE IF NOT EXISTS iroh_records (
-        room_id TEXT NOT NULL REFERENCES iroh_rooms(room_id) ON DELETE CASCADE,
-        domain TEXT NOT NULL,
-        operation_id TEXT NOT NULL,
-        device_id TEXT NOT NULL,
-        digest TEXT NOT NULL,
-        record TEXT NOT NULL,
-        PRIMARY KEY(room_id, domain, operation_id)
+        created_at_ms INTEGER NOT NULL
     )""",
     """CREATE TABLE IF NOT EXISTS iroh_peers (
         room_id TEXT NOT NULL REFERENCES iroh_rooms(room_id) ON DELETE CASCADE,
@@ -199,18 +188,6 @@ _IROH_SCHEMA_STATEMENTS = (
         last_seen_at_ms INTEGER,
         PRIMARY KEY(room_id, endpoint_id)
     )""",
-    """CREATE TABLE IF NOT EXISTS iroh_conflicts (
-        room_id TEXT NOT NULL REFERENCES iroh_rooms(room_id) ON DELETE CASCADE,
-        domain TEXT NOT NULL,
-        operation_id TEXT NOT NULL,
-        local_digest TEXT NOT NULL,
-        received_digest TEXT NOT NULL,
-        received_record TEXT,
-        detected_at_ms INTEGER NOT NULL,
-        PRIMARY KEY(room_id, domain, operation_id, received_digest)
-    )""",
-    """CREATE INDEX IF NOT EXISTS iroh_records_inventory
-        ON iroh_records(room_id, domain, operation_id)""",
     """CREATE INDEX IF NOT EXISTS iroh_peers_recent
         ON iroh_peers(room_id, last_seen_at_ms DESC)""",
 )
@@ -328,10 +305,6 @@ class Store:
             self._set_meta,
             self._normalize_settings,
         )
-        self._iroh_record_storage = IrohRecordPersistence(
-            self.connection,
-            _iroh_conflict_time_ms,
-        )
         self._sync_storage = SyncStorage(self._sync_dependencies())
         self._canonical_storage = CanonicalResponseStorage(
             self._canonical_dependencies()
@@ -339,7 +312,6 @@ class Store:
         self._replication_storage = ReplicationStorage(
             self,
             self._workspace_storage,
-            self._iroh_record_storage,
         )
         self._day_plans = DayPlanStorage(
             self.connection,
@@ -448,6 +420,7 @@ class Store:
             self._drop_legacy_task_retargets()
             for statement in _IROH_SCHEMA_STATEMENTS:
                 self.connection.execute(statement)
+            self._drop_iroh_records()
             self._migrate_iroh_peer_capabilities()
             self._migrated_iroh_capabilities = (
                 self._migrate_plaintext_iroh_capabilities(secrets)
@@ -464,6 +437,28 @@ class Store:
         self.connection.execute(
             "DELETE FROM meta WHERE key = 'taskRetargets'"
         )
+
+    def _drop_iroh_records(self) -> None:
+        """Delete the operation records that rooms kept before the event log.
+
+        A room's saved workspace already holds the state of its records. Only
+        a join that never opened its room has a workspace without any state.
+        """
+        if self.connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'iroh_records'"
+        ).fetchone() is None:
+            return
+        self.connection.execute(
+            "UPDATE iroh_rooms SET workspace = '' WHERE room_id IS NOT ? "
+            "AND NOT EXISTS (SELECT 1 FROM iroh_records AS records "
+            "WHERE records.room_id = iroh_rooms.room_id "
+            "AND records.domain = 'genesis') "
+            "AND room_id IS NOT CASE WHEN json_valid(workspace) THEN "
+            "json_extract(workspace, '$.metadata.eventLogCutover.roomId') END",
+            (self.get_meta("activeIrohRoomId"),),
+        )
+        self.connection.execute("DROP TABLE IF EXISTS iroh_conflicts")
+        self.connection.execute("DROP TABLE iroh_records")
 
     def _migrate_pending_command_dependency(self) -> None:
         columns = {
@@ -716,9 +711,6 @@ class Store:
     def discard_inactive_iroh_room(self, room_id: str) -> None:
         self._replication_storage.discard_inactive_iroh_room(room_id)
 
-    def activate_joined_iroh_room(self, room_id: str) -> None:
-        self._replication_storage.activate_joined_iroh_room(room_id)
-
     def join_iroh_room_log(
         self,
         room_id: str,
@@ -727,7 +719,10 @@ class Store:
     ) -> None:
         """Opens a joined room with the event log copy its peer sent."""
         self._replication_storage.activate_joined_iroh_room(
-            room_id, lambda: self._event_log_runtime.join_room_log_locked(delta, completions)
+            room_id,
+            lambda has_saved_state: self._event_log_runtime.join_room_log_locked(
+                delta, completions, has_saved_state=has_saved_state
+            ),
         )
 
     def set_replication_mode(self, mode: str) -> None:
@@ -742,21 +737,11 @@ class Store:
     def iroh_room_secret(self, room_id: str) -> bytes:
         return self._replication_storage.iroh_room_secret(room_id)
 
-    def capture_local_iroh_records(self) -> bool:
-        return self._replication_storage.capture_local_iroh_records()
-
-    def _capture_iroh_after_mutation(self) -> None:
-        self._replication_storage._capture_iroh_after_mutation()
-
-    def _capture_iroh_after_mutation_locked(self) -> None:
-        self._replication_storage._capture_iroh_after_mutation_locked()
-
     def _after_local_mutation_locked(self) -> None:
         """Run inside every local mutation transaction, after the write."""
         self._event_log_runtime.capture_local_mutation_locked()
-        self._capture_iroh_after_mutation_locked()
-        # R55-D10: Iroh capture reads the full queue first; the checkpoint
-        # never removes a row from it.
+        # R55-D10: event log capture reads the full queue first; the
+        # checkpoint never removes a row from it.
         self._projection_checkpoint.fold_locked(self._projection_checkpoint_request)
 
     def _projection_checkpoint_request(self) -> dict[str, Any] | None:
@@ -768,7 +753,7 @@ class Store:
         """R55-D10: whether nothing will sync the pending rows yet.
 
         Signed-out and on-device profiles keep every row for a later
-        bootstrap upload or room capture, so a checkpoint may stand in for
+        bootstrap upload or room log, so a checkpoint may stand in for
         settled rows. A profile with an account, an Iroh room, a canonical
         head, or a sync, resolution or deletion cleanup in flight always
         replays the full queue.
@@ -802,19 +787,6 @@ class Store:
             return True
         return row[0] == "object" and row[1] in (None, "null")
 
-    def _capture_local_iroh_records_locked(self, room_id: str) -> bool:
-        return self._replication_storage._capture_local_iroh_records_locked(room_id)
-
-    def insert_remote_iroh_records(
-        self,
-        room_id: str,
-        records: list[dict[str, Any]],
-        advertised_digests: dict[tuple[str, str], str] | None = None,
-    ) -> bool:
-        return self._replication_storage.insert_remote_iroh_records(
-            room_id, records, advertised_digests
-        )
-
     def upsert_iroh_peer(
         self,
         room_id: str,
@@ -833,14 +805,6 @@ class Store:
             display_name,
             last_seen_at_ms,
             capabilities,
-        )
-
-    def iroh_peers_support(
-        self, room_id: str, capability: str
-    ) -> bool:
-        """Whether every known room peer advertises a capability."""
-        return self._replication_storage.iroh_peers_support(
-            room_id, capability
         )
 
     def iroh_peers(self, room_id: str) -> list[dict[str, Any]]:
@@ -4154,7 +4118,6 @@ class Store:
         )
 
     def _reset_iroh_account_data(self, room_id: str) -> None:
-        self._capture_local_iroh_records_locked(room_id)
         room = self.connection.execute(
             "SELECT return_workspace FROM iroh_rooms WHERE room_id = ?", (room_id,)).fetchone()
         if room is None:
@@ -4211,7 +4174,7 @@ class Store:
             state = self.load(projection=True)
             return self.timer_action_projection(state, effective).tasks
 
-        result = self._day_plans.apply_action(
+        return self._day_plans.apply_action(
             action,
             tasks_provider=_tasks,
             done_ids=done_ids,
@@ -4221,9 +4184,6 @@ class Store:
             before_plan=before_plan,
             after_plan=self._event_log_runtime.capture_local_mutation_locked,
         )
-        if self.replication_mode == "iroh":
-            self._replication_storage._capture_iroh_after_mutation()
-        return result
 
     def adopt_local_day_plan(
         self,
@@ -4235,7 +4195,7 @@ class Store:
         today: str | None = None,
         now_ms: int | None = None,
     ) -> DayPlanResult | None:
-        result = self._day_plans.adopt_local_board(
+        return self._day_plans.adopt_local_board(
             planned_ids,
             estimates,
             tasks=tasks,
@@ -4244,9 +4204,6 @@ class Store:
             now_ms=now_ms,
             after_plan=self._event_log_runtime.capture_local_mutation_locked,
         )
-        if result is not None and self.replication_mode == "iroh":
-            self._replication_storage._capture_iroh_after_mutation()
-        return result
 
     def prepare_task_plan_batch(
         self,

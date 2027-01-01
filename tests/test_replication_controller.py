@@ -95,11 +95,6 @@ class FakeStore:
         self.calls.append(("leave",))
         self.active_iroh_room_id = None
 
-    def capture_local_iroh_records(self) -> None:
-        if self.failure is not None:
-            raise self.failure
-        self.calls.append(("capture",))
-
 
 class FakeIroh:
     def __init__(self) -> None:
@@ -437,13 +432,7 @@ class ReplicationControllerTests(unittest.TestCase):
         harness.controller.refresh_iroh_invite()
         self.assertEqual(iroh.calls[-1], ("refresh",))
         harness.controller.sync_iroh_now()
-        self.assertEqual(harness.store.calls[-1], ("capture",))
         self.assertEqual(iroh.calls[-1], ("sync",))
-
-        harness.store.failure = ValueError("capture failed")
-        failed = harness.controller.sync_iroh_now()
-        self.assertEqual(failed.effects[0], EmitFailure(harness.store.failure))
-        harness.store.failure = None
 
         harness.controller.iroh_details_changed({"peers": 2})
         self.assertEqual(harness.controller.iroh_details, {"peers": 2})

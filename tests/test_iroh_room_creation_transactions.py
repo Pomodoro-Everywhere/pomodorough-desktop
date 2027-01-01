@@ -40,7 +40,8 @@ def commit_operation(writer, domain):
     return LocalTimer(writer).issue("start")
 
 
-def assert_projected_operation(snapshot, operation, domain):
+def assert_projected_operation(store, operation, domain):
+    snapshot = store._projected_local_genesis()
     if domain == "task":
         assert snapshot["tasks"] == [
             {"id": operation["taskId"], "title": operation["title"]}
@@ -58,7 +59,7 @@ def assert_durable_workspaces(connections, original, operation, domain):
     reopened = Store(creator.path, iroh_secret_store=secrets)
     try:
         assert reopened.active_iroh_room_id == ROOM_ID
-        assert_projected_operation(reopened.load()["snapshot"], operation, domain)
+        assert_projected_operation(reopened, operation, domain)
         reopened.leave_iroh_room()
         assert reopened._workspace_storage.capture() == original
         assert reopened.load()["snapshot"]["user"] == {"id": "original-account"}
@@ -69,7 +70,7 @@ def assert_durable_workspaces(connections, original, operation, domain):
         assert reopened.replication_mode == "offline"
         assert reopened._workspace_storage.capture() == original
         reopened.set_replication_mode("iroh")
-        assert_projected_operation(reopened.load()["snapshot"], operation, domain)
+        assert_projected_operation(reopened, operation, domain)
     finally:
         reopened.close()
 
@@ -95,9 +96,8 @@ def test_commit_before_room_transaction_survives_both_workspaces(
         dependencies, immediate_transaction=commit_before_begin
     ))
     assert creator.create_iroh_room(ROOM_SECRET) == ROOM_ID
-    snapshot = writer.load()["snapshot"]
-    assert snapshot["user"] is None
-    assert_projected_operation(snapshot, committed["operation"], domain)
+    assert writer.load()["snapshot"]["user"] is None
+    assert_projected_operation(writer, committed["operation"], domain)
     row = writer.connection.execute(
         "SELECT return_workspace FROM iroh_rooms WHERE room_id = ?", (ROOM_ID,)
     ).fetchone()
@@ -149,7 +149,7 @@ def test_writers_excluded_until_room_commit_then_owned_by_room(
     }] == ["BEGIN IMMEDIATE", "COMMIT"]
     operation = commit_operation(writer, domain)
     assert not writer.connection.in_transaction
-    assert_projected_operation(creator.load()["snapshot"], operation, domain)
+    assert_projected_operation(creator, operation, domain)
     assert_durable_workspaces(connections, original_workspace, operation, domain)
 
 
@@ -199,7 +199,6 @@ def test_creation_failure_rolls_back_database_and_secret(
     assert writer.replication_mode == "centralized"
     assert writer.active_iroh_room_id is None
     assert writer.connection.execute("SELECT COUNT(*) FROM iroh_rooms").fetchone()[0] == 0
-    assert writer.connection.execute("SELECT COUNT(*) FROM iroh_records").fetchone()[0] == 0
     assert secrets.values == original_secrets
     assert creator.create_iroh_room(ROOM_SECRET) == ROOM_ID
     assert_durable_workspaces(

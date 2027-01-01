@@ -15,7 +15,6 @@ from pomodorough.storage_replication_coordination import (
 )
 from pomodorough.storage_replication_lifecycle import RoomWorkspaceLifecycle
 from pomodorough.storage_replication_projection import (
-    GeneratedBreakPlanner,
     ReplicatedStateProjection,
 )
 
@@ -60,23 +59,16 @@ class ReplicationStorageModuleTests(unittest.TestCase):
         self.assertIsInstance(facade, ReplicationStorage)
         self.assertIsInstance(facade._rooms, RoomWorkspaceLifecycle)
         self.assertIsInstance(facade._projection, ReplicatedStateProjection)
-        self.assertIsInstance(facade._break_planner, GeneratedBreakPlanner)
         self.assertIsInstance(
             facade._transactions,
             ReplicationTransactionCoordinator,
         )
         projection_dependencies = facade._projection._dependencies
-        transaction_dependencies = facade._transactions._dependencies
         room_dependencies = facade._rooms._dependencies
         self.assertIs(projection_dependencies.workspace, self.store._workspace_storage)
-        self.assertIs(transaction_dependencies.workspace, self.store._workspace_storage)
         self.assertIs(room_dependencies.workspace, self.store._workspace_storage)
-        self.assertIs(transaction_dependencies.records, self.store._iroh_record_storage)
-        self.assertIs(transaction_dependencies.projection, facade._projection)
-        self.assertIs(transaction_dependencies.break_planner, facade._break_planner)
         self.assertIs(room_dependencies.projection, facade._projection)
         self.assertIs(room_dependencies.transactions, facade._transactions)
-        self.assertIs(room_dependencies.device_id, transaction_dependencies.device_id)
 
         for component in (
             facade,
@@ -96,7 +88,7 @@ class ReplicationStorageModuleTests(unittest.TestCase):
         self.assertEqual(forwarded, set())
         self.assertIs(facade.create_iroh_room.__self__, facade._rooms)
         self.assertIs(
-            facade.insert_remote_iroh_records.__self__,
+            facade.upsert_iroh_peer.__self__,
             facade._transactions,
         )
         self.assertIs(
@@ -137,6 +129,7 @@ class ReplicationStorageModuleTests(unittest.TestCase):
         self.assertTrue(central["taskOperations"])
         self.store.set_meta("canonicalHead", {"wallMs": 7, "counter": 1})
         self.store.create_iroh_room(bytes(range(32)))
+        self.store.start_iroh_room_log()
         self.assertEqual(
             self.store.delivery_proof(),
             {domain: [] for domain in central},
@@ -146,8 +139,8 @@ class ReplicationStorageModuleTests(unittest.TestCase):
             "upsert", task_from_title("Room proof task"), now_ms=2_000
         )
         room = self.store.delivery_proof()
-        # Iroh mode publishes mutations to room records immediately, so
-        # the durable proof is empty while the record holds the payload.
+        # A room's event log takes each mutation immediately, so the
+        # durable proof is empty while the log holds the event.
         self.assertEqual(room, {domain: [] for domain in central})
         self.assertNotEqual(room, central)
         self.store.set_meta("canonicalHead", {"wallMs": 9, "counter": 0})

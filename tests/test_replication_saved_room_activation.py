@@ -238,7 +238,7 @@ def test_saved_room_selection_matches_store_with_multiple_and_incomplete_rooms(
     harness.controller.replication_mode_changed("iroh")
     assert harness.store.active_iroh_room_id == expected
     assert harness.iroh.calls == [("start", expected, False)]
-    assert harness.store.iroh_room(pending_id)["operationCount"] == 0
+    assert harness.store.iroh_room(pending_id)["peerCount"] == 1
     assert harness.store.iroh_room_secret(pending_id) == pending_secret
     assert len(secrets.values) == 4
 
@@ -261,7 +261,7 @@ def test_saved_room_held_only_as_a_log_opens_again(saved_room_controller):
     assert harness.screens == []
 
 
-@pytest.mark.parametrize("room_state", ["absent", "incomplete", "missing-genesis"])
+@pytest.mark.parametrize("room_state", ["absent", "incomplete"])
 def test_first_room_guidance_preserves_workspace_without_eligible_saved_room(
     saved_room_controller, room_state
 ):
@@ -271,13 +271,6 @@ def test_first_room_guidance_preserves_workspace_without_eligible_saved_room(
         harness.store.prepare_iroh_join(
             room_id_for_secret(secret), secret, "Pending", "endpoint", "ticket"
         )
-    elif room_state == "missing-genesis":
-        room_id = retain_room(harness)
-        harness.store.connection.execute(
-            "DELETE FROM iroh_records WHERE room_id = ? AND domain = 'genesis'",
-            (room_id,),
-        )
-        harness.store.connection.commit()
     before = persisted_state(harness.store)
     outcome = harness.controller.replication_mode_changed("iroh")
     assert outcome.effects == ()
@@ -326,22 +319,6 @@ def test_saved_room_secret_load_error_keeps_current_workspace(
     assert assert_failed_activation(harness, before, outcome) == (
         "Injected secret read failure"
     )
-
-
-@pytest.mark.parametrize("conflict", ['{"reason":"immutable conflict"}', "{", ""])
-def test_latest_saved_room_conflict_never_falls_back_to_older_room(
-    saved_room_controller, conflict
-):
-    harness, _secrets = saved_room_controller
-    retain_room(harness, seed=1, created_at=100)
-    latest = retain_room(harness, seed=2, created_at=200)
-    harness.store.connection.execute(
-        "UPDATE iroh_rooms SET conflict = ? WHERE room_id = ?", (conflict, latest)
-    )
-    harness.store.connection.commit()
-    before = persisted_state(harness.store)
-    outcome = harness.controller.replication_mode_changed("iroh")
-    assert "repair" in assert_failed_activation(harness, before, outcome)
 
 
 @pytest.mark.parametrize("workspace", [

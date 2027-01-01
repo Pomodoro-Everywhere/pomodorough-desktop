@@ -103,22 +103,6 @@ class D49TuiSplitTests(unittest.TestCase):
 
 
 class D49SyncSplitTests(unittest.TestCase):
-    def test_sync_iroh_splits_infra_and_validation(self) -> None:
-        harness = _sync_harness(mode="iroh")
-        for error in (OSError("io"), sqlite3.Error("db")):
-            harness.store.capture_local_iroh_records.side_effect = error
-            with patch(
-                "pomodorough.synchronization_controller.capture_exception",
-            ) as capture:
-                harness.controller.sync()
-            capture.assert_called_once()
-        harness.store.capture_local_iroh_records.side_effect = ValueError("bad")
-        with patch(
-            "pomodorough.synchronization_controller.capture_exception",
-        ) as capture:
-            harness.controller.sync()
-        capture.assert_not_called()
-
     def test_apply_sync_infra_captures_and_fails(self) -> None:
         harness = _sync_harness()
         harness.controller.sync_request = {"commands": []}

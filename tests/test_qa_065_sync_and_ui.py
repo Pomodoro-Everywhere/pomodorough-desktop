@@ -24,7 +24,6 @@ from pomodorough.core import task_from_title
 from pomodorough.iroh_network import EndpointKeyStore, IrohService
 from pomodorough.iroh_protocol import (
     MAX_PEERS,
-    ImmutableConflict,
     room_id_for_secret,
 )
 from pomodorough.localization import Strings
@@ -344,7 +343,7 @@ class S4RemoteIrohPhaseAdvanceTests(unittest.TestCase):
         exchange(self.linux, self.windows, self.room_id)
         self.assertEqual(self.windows.load()["settings"]["selectedPhase"], "short_break")
 
-    def test_s3_immutable_conflict_cancels_stalled_sibling_immediately(self) -> None:
+    def test_s3_unexpected_failure_cancels_stalled_sibling_immediately(self) -> None:
         service = IrohService(
             Path(self.tmp.name) / "linux.sqlite3",
             "device-12345678",
@@ -354,21 +353,16 @@ class S4RemoteIrohPhaseAdvanceTests(unittest.TestCase):
         service._room_id = self.room_id
         service._room_secret = self.secret
         service._endpoint = SimpleNamespace(is_closed=lambda: False)
-        self.linux.upsert_iroh_peer(self.room_id, "ep-conflict", "t1", "device-11111111", "C", 1)
+        self.linux.upsert_iroh_peer(self.room_id, "ep-failing", "t1", "device-11111111", "C", 1)
         self.linux.upsert_iroh_peer(self.room_id, "ep-stalled", "t2", "device-22222222", "S", 1)
 
         sibling_cancelled = False
-        statuses: list[str] = []
-        service.status_changed.connect(statuses.append)
-
-        async def fake_stop() -> None:
-            service._endpoint = None
 
         async def fake_sync_single(peer: dict[str, Any], _iroh: Any, _sem: Any) -> bool:
             nonlocal sibling_cancelled
-            if peer["endpointId"] == "ep-conflict":
+            if peer["endpointId"] == "ep-failing":
                 await asyncio.sleep(0.01)
-                raise ImmutableConflict("conflict")
+                raise RuntimeError("unexpected")
             try:
                 await asyncio.sleep(10)
             except asyncio.CancelledError:
@@ -376,13 +370,11 @@ class S4RemoteIrohPhaseAdvanceTests(unittest.TestCase):
                 raise
             return True
 
-        service._stop_endpoint = fake_stop  # type: ignore[method-assign]
         service._sync_single_peer = fake_sync_single  # type: ignore[method-assign]
         with patch.dict("sys.modules", {"iroh": SimpleNamespace()}):
-            result = asyncio.run(service._sync_known_peers())
-        self.assertFalse(result)
+            with self.assertRaisesRegex(RuntimeError, "unexpected"):
+                asyncio.run(service._sync_known_peers())
         self.assertTrue(sibling_cancelled)
-        self.assertIn("REPAIR REQUIRED", statuses)
 
 
 class S5S6U3U6U9UiTests(unittest.TestCase):
@@ -512,7 +504,7 @@ class S5S6U3U6U9UiTests(unittest.TestCase):
         screen.render(
             replication_mode="iroh",
             iroh_status="READY FOR PEERS",
-            iroh_details={"peerCount": 1, "operationCount": 2},
+            iroh_details={"peerCount": 1},
             invite="pomodorough1.example",
             room={"roomId": "room-12345678", "roomName": "Studio", "peerCount": 1},
             available=True,

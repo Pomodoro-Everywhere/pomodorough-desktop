@@ -8,7 +8,6 @@ from pomodorough.storage import Store
 from pomodorough.storage_generation import GenerationReservation
 from pomodorough.storage_completion import TimerCompletionPolicy
 from pomodorough.storage_canonical import CanonicalResponseStorage
-from pomodorough.storage_iroh_records import IrohRecordPersistence
 from pomodorough.storage_replication import ReplicationStorage
 from pomodorough.storage_sync import SyncStorage
 from pomodorough.storage_workspace import WorkspacePersistence
@@ -28,7 +27,6 @@ class StorageArchitectureTests(unittest.TestCase):
         self.assertEqual(Store.__bases__, (object,))
         self.assertIsInstance(self.store._workspace_storage, WorkspacePersistence)
         self.assertIsInstance(self.store._canonical_storage, CanonicalResponseStorage)
-        self.assertIsInstance(self.store._iroh_record_storage, IrohRecordPersistence)
         self.assertIsInstance(self.store._sync_storage, SyncStorage)
         self.assertIsInstance(self.store._replication_storage, ReplicationStorage)
         self.assertIsInstance(self.store._generation_storage, GenerationReservation)
@@ -47,15 +45,12 @@ class StorageArchitectureTests(unittest.TestCase):
         for responsibility in (
             WorkspacePersistence,
             CanonicalResponseStorage,
-            IrohRecordPersistence,
             SyncStorage,
             ReplicationStorage,
         ):
             self.assertNotIn("__getattr__", responsibility.__dict__)
         self.assertIn("restore", WorkspacePersistence.__dict__)
         self.assertIn("apply_sync", CanonicalResponseStorage.__dict__)
-        self.assertIn("insert_locked", IrohRecordPersistence.__dict__)
-        self.assertNotIn("insert_locked", ReplicationStorage.__dict__)
 
     def test_generation_reservation_delegates_each_hlc_tick_to_shared_core(self) -> None:
         calls: list[tuple[str, object]] = []

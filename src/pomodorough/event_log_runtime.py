@@ -619,24 +619,24 @@ class EventLogRuntime:
         )["snapshot"]
         self._clear_legacy_queues_locked()
         self._open_empty_room_log_locked(room_id).install_seed(snapshot)
-        # The conflict was between old records, which the log replaces.
-        self._store.connection.execute(
-            "UPDATE iroh_rooms SET conflict = NULL WHERE room_id = ?", (room_id,)
-        )
         self._install_projection_locked(self._room_projection())
 
     def join_room_log_locked(
-        self, delta: dict[str, Any], completions: Sequence[dict[str, Any]] = ()
+        self,
+        delta: dict[str, Any],
+        completions: Sequence[dict[str, Any]],
+        *,
+        has_saved_state: bool,
     ) -> None:
         """Adds a peer's copy of the open room to this device's log of it.
 
-        A room saved with records keeps them. A new room starts empty.
+        A room saved before its event log keeps its state. A new room starts empty.
         """
         room_id = self._store.active_iroh_room_id
         if room_id is None or delta.get("roomId") != room_id:
             raise ValueError("The peer's copy is of another room.")
         if not self.is_active():
-            if self._room_has_records(room_id):
+            if has_saved_state:
                 self.start_room_log_locked(completions)
             else:
                 self._open_empty_room_log_locked(room_id)
@@ -660,12 +660,6 @@ class EventLogRuntime:
             max(self._trusted_now_ms(), int(snapshot.get("compactedAtMs") or 0))
         )
 
-    def _room_has_records(self, room_id: str) -> bool:
-        row = self._store.connection.execute(
-            "SELECT 1 FROM iroh_records WHERE room_id = ? AND domain = 'genesis'", (room_id,)
-        ).fetchone()
-        return row is not None
-
     def _room_seed_state(self, completions: Sequence[dict[str, Any]]) -> dict[str, Any]:
         genesis = self._room_genesis()
         rows = self._store.connection.execute("SELECT payload FROM task_plans ORDER BY task_id")
@@ -678,7 +672,7 @@ class EventLogRuntime:
     def _room_genesis(self) -> dict[str, Any]:
         """The room's state, with a session of this device open until it is finished.
 
-        The records end a session that ran out by the clock alone. The device that
+        The room ends a session that ran out by the clock alone. The device that
         started it still has to finish it, start its break and announce its end.
         """
         genesis = self._store._projected_local_genesis()

@@ -103,7 +103,7 @@ def test_network_room_actions_stack_when_the_panel_cannot_hold_them(app, tmp_pat
         page.render(
             replication_mode="iroh",
             iroh_status="READY FOR PEERS",
-            iroh_details={"peerCount": 1, "operationCount": 2},
+            iroh_details={"peerCount": 1},
             invite="pomodorough1.example",
             room={"roomId": "room-12345678", "roomName": "Room", "peerCount": 1},
             available=True,
