@@ -208,6 +208,69 @@ def test_a_log_compacted_after_the_end_keeps_the_own_focus_open(stores) -> None:
     assert (timer["phase"], timer["status"]) == ("short_break", "running")
 
 
+def _sync_account(store: Store, now_ms: int, **changes: Any) -> None:
+    """One page from a server that accepts everything this device sends."""
+    request = store.v2_sync_payload()
+    _log_epoch, last_seq = store._event_log_runtime.stream_cursor()
+    events = [{**event, "seq": seq} for seq, event in enumerate(request["push"], start=last_seq + 1)]
+    acks = [{"id": event["id"], "status": "accepted", "seq": event["seq"]} for event in events]
+    page = {
+        "logEpoch": 1, "baseSeq": last_seq, "headSeq": last_seq + len(events), "hasMore": False,
+        "serverTimeMs": now_ms, "reset": False, "acks": acks, "events": events, **changes,
+    }
+    store.apply_v2_sync(page, request)
+
+
+@patch("time.monotonic_ns", lambda: int(time.time() * 1_000_000_000))
+def test_a_log_the_server_compacted_after_an_ended_late_break_keeps_it_ended(stores) -> None:
+    store, _peer = stores
+    store.begin_event_log_adoption(0, user={"id": "first"})
+    _sync_account(store, START_MS)
+    store.set_auto_start_breaks(True, now_ms=START_MS + 1)
+    opened_ms = _run_out(store, "focus", START_MS + 1_000) + 3_600_000
+    _advance_to(opened_ms)
+    _tick(store, opened_ms)
+    _tick(store, opened_ms + 2_000)
+    shown = store.load()["snapshot"]["canonicalTimer"]
+    assert (shown["phase"], shown["status"]) == ("short_break", "completed")
+    _sync_account(store, opened_ms + 3_000)
+
+    _sync_account(store, opened_ms + 4_000, compactedSeq=store._event_log_runtime.stream_cursor()[1])
+    _tick(store, opened_ms + 5_000)
+
+    assert recorded_event_ids(store) == []
+    assert store.load()["snapshot"]["canonicalTimer"] == shown
+
+
+@patch("time.monotonic_ns", lambda: int(time.time() * 1_000_000_000))
+def test_a_log_the_server_compacted_after_the_end_leaves_the_own_focus_to_this_device(stores) -> None:
+    store, _peer = stores
+    store.begin_event_log_adoption(0, user={"id": "first"})
+    _sync_account(store, START_MS)
+    store.set_auto_start_breaks(True, now_ms=START_MS + 1)
+    later_ms = _run_out(store, "focus", START_MS + 1_000) + 60_000
+    _sync_account(store, START_MS + 2_000)
+    _advance_to(later_ms)
+    _log_epoch, last_seq = store._event_log_runtime.stream_cursor()
+    edits = [
+        {
+            "id": f"edit-{number}", "deviceId": "peer", "originSeq": number, "seq": last_seq + number,
+            "atMs": later_ms, "action": {"type": "pref.selectedTask", "taskId": None},
+        }
+        for number in (1, 2)
+    ]
+    _sync_account(store, later_ms, headSeq=last_seq + 2, events=edits)
+
+    _sync_account(store, later_ms + 1_000, compactedSeq=last_seq + 1)
+
+    assert store.load()["snapshot"]["canonicalTimer"]["status"] == "running"
+    _tick(store, later_ms + 1_000)
+    _tick(store, later_ms + 3_000)
+    shown = store.load()["snapshot"]["canonicalTimer"]
+    assert (shown["phase"], shown["status"]) == ("short_break", "running")
+    assert [row["phase"] for row in store.load()["snapshot"]["history"]] == ["focus"]
+
+
 def test_the_break_a_sync_started_first_is_not_started_again(stores) -> None:
     local, peer = stores
     room_id = _shared_room(local, peer)

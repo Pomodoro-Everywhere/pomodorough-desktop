@@ -367,3 +367,26 @@ def test_page_can_trade_pending_origin_numbers_and_reorder_rejected() -> None:
     assert store._load_engine_state() == state
     assert [event["id"] for event in store.pending_events()] == ["pending-b", "pending-a"]
     assert [item["id"] for item in store.rejected_events()] == ["a", "z"]
+
+
+def test_folds_the_confirmed_events_that_the_server_folded() -> None:
+    store = _make_store("desktop", _make_core())
+    base_ms = 1_766_728_800_000
+    events = [
+        {
+            "id": f"pref-{seq}", "deviceId": "peer", "originSeq": seq, "seq": seq, "atMs": base_ms + seq,
+            "action": {"type": "pref.autoStart", "enabled": seq != 2},
+        }
+        for seq in (1, 2, 3)
+    ]
+    page = {
+        "serverTimeMs": base_ms + 10, "logEpoch": 1, "headSeq": 3, "baseSeq": 0, "hasMore": False,
+        "acks": [], "events": events,
+    }
+    store.apply_sync_response(page)
+    assert len(store.synced_events()) == 3
+
+    store.apply_sync_response({**page, "events": [], "compactedSeq": 3})
+
+    assert store.synced_events() == []
+    assert store.reduce(base_ms + 10)["autoStartBreaks"] is True

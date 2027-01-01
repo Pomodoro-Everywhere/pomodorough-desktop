@@ -507,6 +507,8 @@ def _normalize_response(response: dict[str, Any], state: dict[str, Any]) -> dict
         "acks": list(response.get("acks") or ()),
         "events": list(response.get("events") or ()),
         "fingerprint": response.get("fingerprint"),
+        # Core folds the same confirmed events as the server and compares afterwards.
+        "compactedSeq": response.get("compactedSeq"),
     }
 
 
