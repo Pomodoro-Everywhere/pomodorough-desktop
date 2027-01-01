@@ -141,6 +141,31 @@ class DesktopSyncHardeningTests(unittest.TestCase):
             cloud.start_revision_stream()
             start.assert_called_once()
 
+    def _sign_in(self, cloud: CloudService, account_id: str) -> None:
+        def succeed(_work, done, _failed) -> None:
+            done({"id": account_id})
+
+        with patch.object(cloud, "_start", side_effect=succeed):
+            cloud.login()
+
+    def test_sign_in_after_expiry_keeps_only_the_delay_of_the_same_account(self) -> None:
+        for next_account, reopens in (("account-a", False), ("account-b", True)):
+            with self.subTest(next_account=next_account):
+                cloud = self._signed_in_cloud()
+                with (
+                    patch.object(cloud._accounts, "require_authentication_ready"),
+                    patch.object(cloud._revisions, "start") as start,
+                ):
+                    self._sign_in(cloud, "account-a")
+                    start.reset_mock()
+                    cloud._schedule_revision_reconnect(300_000)
+                    cloud._expire_session()
+                    self._sign_in(cloud, next_account)
+                    # The test login installs no token, so restore it for the reopen.
+                    cloud._state.access_token = "tok"
+                    cloud.start_revision_stream()
+                    self.assertEqual(start.called, reopens)
+
     def test_a_failed_account_deletion_keeps_the_server_delay(self) -> None:
         cloud = self._signed_in_cloud()
         with (

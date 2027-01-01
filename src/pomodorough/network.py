@@ -1664,6 +1664,7 @@ class CloudService(QObject):
             if user:
                 note_cloud_credential_recovery()
                 self._state.authenticated = True
+                self._revisions.enter_account(user.get("id"))
                 self.signed_in.emit(user)
                 self.status_changed.emit(self.strings.text("cloud.status.sync_ready"))
                 self.start_revision_stream()
@@ -1763,6 +1764,7 @@ class CloudService(QObject):
         def authorized(user: dict[str, Any]) -> None:
             self._state.authenticated = True
             note_cloud_credential_recovery()
+            self._revisions.enter_account(user.get("id"))
             self.signed_in.emit(user)
             self.status_changed.emit(self.strings.text("cloud.status.sync_ready"))
             self.start_revision_stream()

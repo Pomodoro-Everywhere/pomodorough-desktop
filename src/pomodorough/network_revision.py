@@ -178,6 +178,7 @@ class RevisionStream:
         self._state_changed: Callable[[bool], None] | None = None
         self.protocol_version: int = 1
         self.account_generation: int = 0
+        self._account_id: str | None = None
 
     def _set_connected(self, connected: bool) -> None:
         if self.state.connected == connected:
@@ -279,6 +280,12 @@ class RevisionStream:
         self._server_named_delay = ServerNamedDelay(
             self.account_generation, time.monotonic() + retry_after_ms / 1_000
         )
+
+    def enter_account(self, account_id: str | None) -> None:
+        """Drop the delay of another account. An expired session keeps its generation."""
+        if account_id != self._account_id:
+            self._server_named_delay = None
+        self._account_id = account_id
 
     def keep_server_delay(self, from_generation: int, to_generation: int) -> None:
         """Rebind the delay when the same account moves on to a new generation."""
