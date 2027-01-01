@@ -205,3 +205,36 @@ def test_focus_that_runs_out_keeps_a_room_once_held_as_records(
     assert [(row["phase"], row["status"]) for row in timer.history] == [("focus", "completed")]
     assert timer.selected_phase == "short_break"
     assert _task_titles(joiner) == titles
+
+
+def test_a_task_deleted_by_the_peer_is_no_longer_selected(
+    store: Store, joiner: Store, room: str
+) -> None:
+    _prepare(joiner, room)
+    joiner.join_iroh_room_log(room, _full_copy(store, room))
+    joiner.set_selected_task_id(ROOM_TASK["id"], now_ms=NOW_MS + 60_001)
+    assert joiner.load()["settings"]["selectedTaskId"] == ROOM_TASK["id"]
+    store.queue_task_operation("delete", ROOM_TASK, now_ms=NOW_MS + 60_002)
+
+    _log(joiner).apply_iroh_delta(_send(store, joiner, room), NOW_MS + 60_003)
+    joiner._event_log_runtime.install_current_projection()
+
+    assert ROOM_TASK["title"] not in _task_titles(joiner)
+    assert joiner.load()["settings"]["selectedTaskId"] is None
+
+
+def test_a_refused_peer_edit_changes_nothing(store: Store, joiner: Store, room: str) -> None:
+    _prepare(joiner, room)
+    joiner.join_iroh_room_log(room, _full_copy(store, room))
+    store.queue_task_operation("delete", ROOM_TASK, now_ms=NOW_MS + 60_002)
+    delta = _send(store, joiner, room)
+    before = list(joiner.connection.iterdump())
+
+    with (
+        patch.object(SharedCore, "dispatch", side_effect=SharedCoreError("injected")),
+        pytest.raises(SharedCoreError, match="injected"),
+    ):
+        _log(joiner).apply_iroh_delta(delta, NOW_MS + 60_003)
+
+    assert list(joiner.connection.iterdump()) == before
+    assert ROOM_TASK["title"] in _task_titles(joiner)
