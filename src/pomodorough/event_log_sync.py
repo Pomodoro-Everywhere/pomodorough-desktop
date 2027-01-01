@@ -182,12 +182,17 @@ class EventLogSyncStore:
             "lastSeq": int(meta["last_seq"]),
             "nextOriginSeq": int(meta["next_origin_seq"]),
             "maxAtMs": int(meta["max_at_ms"]),
-            "snapshot": _normalize_snapshot(self.snapshot()),
-            "syncedEvents": {ev["id"]: ev for ev in self.synced_events()},
-            "pendingEvents": {ev["id"]: ev for ev in self.pending_events()},
+            **self._log_contents(),
             "rejectedEvents": rejected,
             "peerCursors": peers,
             "restampAttempts": restamps,
+        }
+
+    def _log_contents(self) -> dict[str, Any]:
+        return {
+            "snapshot": _normalize_snapshot(self.snapshot()),
+            "syncedEvents": {ev["id"]: ev for ev in self.synced_events()},
+            "pendingEvents": {ev["id"]: ev for ev in self.pending_events()},
         }
 
     def _save_engine_state(self, state: dict[str, Any]) -> None:
@@ -284,6 +289,9 @@ class EventLogSyncStore:
                 "nextOriginSeq": int(meta["next_origin_seq"]),
                 "maxAtMs": int(meta["max_at_ms"]),
             }
+            if action.get("afterTimerId"):
+                # An automatic break starts when its focus ended, which the log tells.
+                slice_state.update(self._log_contents())
             out = self._core_call(
                 "eventLog.engine.recordAction.v1",
                 {

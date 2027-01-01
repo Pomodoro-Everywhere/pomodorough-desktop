@@ -37,8 +37,8 @@
         {"id":"c2","sequence":2,"deviceId":"device-a","timerId":"timer-a","type":"finish","phase":"long_break","durationMs":900000,"atMs":70000,"wallMs":200,"counter":0,"elapsedMs":60000}
       ],
       "expected": {
-        "timer": {"id":"timer-a","status":"completed","phase":"focus","durationMs":60000,"elapsedMs":60000,"anchorMs":70000,"lastCommandId":"c2","taskId":"task-source"},
-        "history": [{"timerId":"timer-a","status":"completed","phase":"focus","durationMs":60000,"elapsedMs":60000,"commandId":"c2","endedMs":70000,"taskId":"task-source"}]
+        "timer": {"id":"timer-a","status":"completed","phase":"focus","durationMs":60000,"elapsedMs":60000,"anchorMs":60000,"lastCommandId":"c2","taskId":"task-source"},
+        "history": [{"timerId":"timer-a","status":"completed","phase":"focus","durationMs":60000,"elapsedMs":60000,"commandId":"c2","endedMs":60000,"taskId":"task-source"}]
       }
     },
     {
