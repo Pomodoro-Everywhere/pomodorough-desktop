@@ -1664,6 +1664,7 @@ class CloudService(QObject):
             if user:
                 note_cloud_credential_recovery()
                 self._state.authenticated = True
+                self._revisions.enter_account(user.get("id"))
                 self.signed_in.emit(user)
                 self.status_changed.emit(self.strings.text("cloud.status.sync_ready"))
                 self.start_revision_stream()
@@ -1763,6 +1764,7 @@ class CloudService(QObject):
         def authorized(user: dict[str, Any]) -> None:
             self._state.authenticated = True
             note_cloud_credential_recovery()
+            self._revisions.enter_account(user.get("id"))
             self.signed_in.emit(user)
             self.status_changed.emit(self.strings.text("cloud.status.sync_ready"))
             self.start_revision_stream()
@@ -2089,6 +2091,7 @@ class CloudService(QObject):
             or not self._state.authenticated
             or not self._state.access_token
             or self._revisions.state.reply is not None
+            or self._revisions.wait_out_server_delay(self._state.account_generation)
         ):
             return
         try:
@@ -2098,6 +2101,7 @@ class CloudService(QObject):
             self.failure.emit(describe_failure(self.strings, error).sentence)
             return
         self._revisions.protocol_version = 2 if self._event_log_stream else 1
+        self._revisions.account_generation = self._state.account_generation
         self._revisions.start(
             self._state.access_token,
             self._read_revision_stream,
@@ -2115,8 +2119,8 @@ class CloudService(QObject):
         for item in self._revisions.read(reply):
             self._emit_stream_hint(item)
 
-    def _schedule_revision_reconnect(self) -> None:
-        self._revisions.schedule_reconnect()
+    def _schedule_revision_reconnect(self, retry_after_ms: int | None = None) -> None:
+        self._revisions.schedule_reconnect(retry_after_ms)
 
     def _revision_stream_finished(self, reply: QNetworkReply) -> None:
         finished = self._revisions.finish(reply)
@@ -2130,7 +2134,7 @@ class CloudService(QObject):
             self._state.access_token = None
             self.authorization_stale.emit()
             return
-        self._schedule_revision_reconnect()
+        self._schedule_revision_reconnect(finished.retry_after_ms)
 
     def stop_revision_stream(self) -> None:
         self._revisions.stop()
@@ -2258,6 +2262,8 @@ class CloudService(QObject):
     def _account_deletion_failed(self, error: Exception, credentials: Any) -> None:
         if not self._accounts.fail_deletion(credentials):
             return
+        # The failed deletion moved the same account to its own generation.
+        self._revisions.keep_server_delay(credentials.generation - 1, credentials.generation)
         self.status_changed.emit(self.strings.text("cloud.status.sync_ready"))
         self.account_deletion_failed.emit(describe_failure(self.strings, error).sentence)
         self.start_revision_stream()

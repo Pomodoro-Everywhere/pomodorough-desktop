@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+import math
+import time
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
-from PySide6.QtCore import QObject, QTimer, QUrl
+from PySide6.QtCore import QObject, Qt, QTimer, QUrl
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
 from . import __version__
@@ -139,6 +141,18 @@ class RevisionFinish:
     was_active: bool
     status: Any = None
     revisions: tuple[Any, ...] = ()
+    retry_after_ms: int | None = None
+
+
+@dataclass(frozen=True)
+class ServerNamedDelay:
+    """A Retry-After. It binds the account, so it outlives the stream and its timer."""
+
+    account_generation: int
+    deadline: float
+
+    def remaining_ms(self) -> int:
+        return max(0, math.ceil((self.deadline - time.monotonic()) * 1_000))
 
 
 class RevisionStream:
@@ -155,11 +169,16 @@ class RevisionStream:
         self.network: Any = QNetworkAccessManager(parent)
         self.reconnect_timer = QTimer(parent)
         self.reconnect_timer.setSingleShot(True)
+        # A coarse timer may fire 5% early, before the server's Retry-After passes.
+        self.reconnect_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.reconnect_timer.timeout.connect(reconnect)
+        self._server_named_delay: ServerNamedDelay | None = None
         self.randbelow = randbelow
         self.response_is_valid = valid_response or self.valid_response
         self._state_changed: Callable[[bool], None] | None = None
         self.protocol_version: int = 1
+        self.account_generation: int = 0
+        self._account_id: str | None = None
 
     def _set_connected(self, connected: bool) -> None:
         if self.state.connected == connected:
@@ -241,17 +260,62 @@ class RevisionStream:
             return RevisionFinish(False)
         revisions = self.read(reply)
         status = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
+        retry_after_ms = self._parse_retry_after_ms(reply)
         self.state.reply = None
         self._set_connected(False)
         reply.deleteLater()
-        return RevisionFinish(True, status, revisions)
+        return RevisionFinish(True, status, revisions, retry_after_ms)
 
-    def schedule_reconnect(self) -> None:
+    @staticmethod
+    def _parse_retry_after_ms(reply: QNetworkReply) -> int | None:
+        raw = bytes(reply.rawHeader("Retry-After")).decode("ascii", "ignore").strip()
+        if not raw.isdigit():
+            return None
+        # Clamp by length first: int() raises on very long digit strings.
+        digits = raw.lstrip("0") or "0"
+        seconds = 300 if len(digits) > 3 else max(1, min(300, int(digits)))
+        return seconds * 1_000
+
+    def _begin_server_named_delay(self, retry_after_ms: int) -> None:
+        self._server_named_delay = ServerNamedDelay(
+            self.account_generation, time.monotonic() + retry_after_ms / 1_000
+        )
+
+    def enter_account(self, account_id: str | None) -> None:
+        """Drop the delay of another account. An expired session keeps its generation."""
+        if account_id != self._account_id:
+            self._server_named_delay = None
+        self._account_id = account_id
+
+    def keep_server_delay(self, from_generation: int, to_generation: int) -> None:
+        """Rebind the delay when the same account moves on to a new generation."""
+        delay = self._server_named_delay
+        if delay is not None and delay.account_generation == from_generation:
+            self._server_named_delay = replace(delay, account_generation=to_generation)
+
+    def wait_out_server_delay(self, account_generation: int) -> bool:
+        """Keep the reopen scheduled while this account's Retry-After has not passed."""
+        delay = self._server_named_delay
+        if delay is None or delay.account_generation != account_generation:
+            return False
+        remaining_ms = delay.remaining_ms()
+        if remaining_ms == 0:
+            self._server_named_delay = None
+            return False
+        if not self.reconnect_timer.isActive():
+            self.reconnect_timer.start(remaining_ms)
+        return True
+
+    def schedule_reconnect(self, retry_after_ms: int | None = None) -> None:
         exponent = min(self.state.reconnect_attempt, 5)
         base_ms = min(20_000, 1_000 * (2**exponent))
         jitter_ms = self.randbelow(min(10_000, base_ms // 2) + 1)
         self.state.reconnect_attempt += 1
-        self.reconnect_timer.start(min(30_000, base_ms + jitter_ms))
+        delay_ms = min(30_000, base_ms + jitter_ms)
+        if retry_after_ms is not None:
+            self._begin_server_named_delay(retry_after_ms)
+            delay_ms = max(delay_ms, retry_after_ms)
+        self.reconnect_timer.start(delay_ms)
 
     def stop(self) -> None:
         self.reconnect_timer.stop()
@@ -261,5 +325,8 @@ class RevisionStream:
         self._set_connected(False)
         self.state.parser = RevisionEventParser()
         if reply is not None:
+            retry_after_ms = self._parse_retry_after_ms(reply)
+            if retry_after_ms is not None:
+                self._begin_server_named_delay(retry_after_ms)
             reply.abort()
             reply.deleteLater()
