@@ -87,6 +87,22 @@ class PureBranchMatrixTests(unittest.TestCase):
                 self.assertFalse(valid_canonical_timer({**timer, **change}, Store._duration_ms))
                 self.assertFalse(valid_history_item({**item, **change}, Store._duration_ms))
 
+    def test_canonical_timer_rejects_a_malformed_last_intent(self) -> None:
+        intent = {"type": "start", "commandId": "command", "occurredAt": "2026-07-21T12:00:00Z"}
+        timer = {
+            "id": "timer", "phase": "focus", "status": "running", "plannedDurationMs": 1_500_000,
+            "elapsedAtAnchorMs": 0, "anchorAt": "2026-07-21T12:00:00Z",
+        }
+        for valid in (None, intent):
+            self.assertTrue(valid_canonical_timer({**timer, "lastIntent": valid}, Store._duration_ms))
+        malformed = (
+            "bad", {}, {**intent, "type": "unknown"}, {**intent, "commandId": ""}, {**intent, "commandId": 1},
+            {**intent, "occurredAt": "bad"}, {**intent, "occurredAt": None}, {**intent, "occurredAt": 1},
+        )
+        for value in malformed:
+            with self.subTest(value=value):
+                self.assertFalse(valid_canonical_timer({**timer, "lastIntent": value}, Store._duration_ms))
+
     def test_reconciliation_id_sets_reject_bad_types_duplicates_and_unavailable_ids(self) -> None:
         canonical = {"acknowledgements": []}
         local = {"a": {}, "b": {}}
@@ -165,6 +181,39 @@ class StoreBranchMatrixTests(unittest.TestCase):
             )
             with self.subTest(change=change), self.assertRaisesRegex(
                 ValueError, "Pending duration operation is invalid"
+            ):
+                self.store._preflight_pending_queues()
+
+    def test_a_stored_duration_change_needs_a_known_phase(self) -> None:
+        self.store.queue_duration_operation("focus", 1_800_000)
+        row = self.store.connection.execute("SELECT id, payload FROM pending_duration_operations").fetchone()
+        operation = json.loads(row["payload"])
+        missing = {key: value for key, value in operation.items() if key != "phase"}
+        for phase, payload in (("focus", missing), ("unknown", {**operation, "phase": "unknown"})):
+            self.store.connection.execute(
+                "UPDATE pending_duration_operations SET phase = ?, payload = ? WHERE id = ?",
+                (phase, json.dumps(payload), row["id"]),
+            )
+            with self.subTest(phase=phase), self.assertRaisesRegex(
+                ValueError, "Pending duration operation is invalid"
+            ):
+                self.store._preflight_pending_queues()
+
+    def test_a_stored_task_change_must_match_its_row_and_title(self) -> None:
+        operation = self.store.queue_task_operation("upsert", task_from_title("Alpha task"))
+        self.store._preflight_pending_queues()
+        untitled = {"id": operation["id"], "taskId": operation["taskId"], "type": "unknown"}
+        for change in (
+            untitled, {"title": "Different title"}, {"title": ""}, {"taskId": "another"}, {"taskId": ""},
+            {"id": "another"}, {"id": ""}, {"type": "unknown"}, {"type": "delete"}, {"type": "rename"},
+            {"type": "rename", "title": "\nNew title"}, {"type": "rename", "title": "New title", "taskId": ""},
+        ):
+            self.store.connection.execute(
+                "UPDATE pending_task_operations SET payload = ? WHERE id = ?",
+                (json.dumps(change if change is untitled else {**operation, **change}), operation["id"]),
+            )
+            with self.subTest(change=change), self.assertRaisesRegex(
+                ValueError, "Pending task operation is invalid"
             ):
                 self.store._preflight_pending_queues()
 
