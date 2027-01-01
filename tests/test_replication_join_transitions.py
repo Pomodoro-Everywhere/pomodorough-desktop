@@ -74,19 +74,6 @@ def peer_copy(invite):
     }
 
 
-def add_genesis(store, invite):
-    record = {
-        "domain": "genesis", "deviceId": "remote-test-device",
-        "operation": {
-            "canonicalTimer": None, "history": [], "tasks": [],
-            "durationsMs": store.load()["settings"]["durationsMs"],
-            "autoStartBreaks": False, "selectedTaskId": None,
-            "hlcWallMs": 0, "hlcCounter": 0,
-        },
-    }
-    store.insert_remote_iroh_records(invite.room_id, [record])
-
-
 def begin_join(rig, monkeypatch, invite=None):
     invite = invite or invite_for()
     monkeypatch.setattr("pomodorough.replication_controller.parse_room_invite", lambda _: invite)
@@ -118,8 +105,7 @@ def test_pending_join_blocks_competing_workspace_mutations(rig, monkeypatch, act
     assert persisted(rig) == before
     assert not rig.controller.iroh_transition_ready().value
     assert not rig.controller.replication_transition_ready("iroh").value
-    add_genesis(rig.store, invite)
-    rig.store.activate_joined_iroh_room(invite.room_id)
+    rig.store.join_iroh_room_log(invite.room_id, peer_copy(invite))
     rig.controller.iroh_joined()
     rig.controller.replication_mode_changed(origin)
     assert rig.store._workspace_storage.capture() == original

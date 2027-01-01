@@ -4,7 +4,7 @@ import copy
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 from iroh_protocol_cases import genesis_record
 
@@ -215,7 +215,7 @@ class ReplicationStorageBranchMatrixTests(unittest.TestCase):
             self.rooms.prepare_join("bad", bytes(32), None, "peer", "ticket")
         self.assertEqual(self.rooms.room_secret(room_id), bytes(32))
 
-    def test_existing_join_checks_secret_conflict_and_reuses_valid_room(self) -> None:
+    def test_existing_join_checks_secret_and_reuses_valid_room(self) -> None:
         secret = bytes(range(32))
         room_id = self.rooms.create_room(secret)
         self.rooms.prepare_join(room_id, secret, None, "peer-a", "ticket-a")
@@ -224,35 +224,21 @@ class ReplicationStorageBranchMatrixTests(unittest.TestCase):
             self.rooms._validate_existing_join_locked(
                 room_id, bytes(reversed(range(32)))
             )
-        self.store.connection.execute(
-            "UPDATE iroh_rooms SET conflict = '{}' WHERE room_id = ?", (room_id,)
-        )
-        self.store.connection.commit()
-        with self.assertRaisesRegex(ValueError, "repair"):
-            self.rooms.prepare_join(room_id, secret, None, "peer", "ticket")
 
-    def test_discard_and_activation_fail_closed_for_active_conflict_and_missing_genesis(self) -> None:
+    def test_discard_and_activation_fail_closed_for_active_and_missing_rooms(self) -> None:
         room_id = self.rooms.create_room(bytes(32))
+        self.transactions.upsert_peer(room_id, "peer-a", "ticket-a", None, None)
         with self.assertRaisesRegex(ValueError, "Active"):
             self.rooms.discard_inactive_room(room_id)
         self.rooms.set_mode("offline")
-        self.store.connection.execute(
-            "UPDATE iroh_rooms SET conflict = '{}' WHERE room_id = ?", (room_id,)
-        )
-        self.store.connection.commit()
-        self.rooms.discard_inactive_room(room_id)
-        self.assertIsNotNone(self.rooms.room(room_id))
-        self.store.connection.execute(
-            "UPDATE iroh_rooms SET conflict = NULL WHERE room_id = ?", (room_id,)
-        )
-        self.store.connection.execute(
-            "DELETE FROM iroh_records WHERE room_id = ?", (room_id,)
-        )
-        self.store.connection.commit()
-        with self.assertRaisesRegex(ValueError, "no valid genesis"):
-            self.rooms.activate_joined_room(room_id)
         self.rooms.discard_inactive_room(room_id)
         self.assertIsNone(self.rooms.room(room_id))
+        self.assertEqual(self.secrets.values, {})
+        join_log = Mock()
+        with self.assertRaisesRegex(ValueError, "Joined Iroh room"):
+            self.rooms.activate_joined_room(room_id, join_log)
+        join_log.assert_not_called()
+        self.assertEqual(self.store.replication_mode, "offline")
 
     def test_mode_and_secret_guards_cover_missing_and_corrupt_state(self) -> None:
         with self.assertRaises(ValueError):
@@ -270,23 +256,26 @@ class ReplicationStorageBranchMatrixTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unavailable"):
             self.rooms.room_secret(room_id)
 
-    def test_transaction_boundaries_reject_empty_batches_missing_rooms_and_bad_peers(self) -> None:
-        self.store._set_meta("replicationMode", "offline")
-        self.store.connection.commit()
-        self.assertFalse(self.transactions.capture_local_records())
-        with self.assertRaisesRegex(ValueError, "must not be empty"):
-            self.transactions.insert_remote_records("room", [])
-        with patch.object(
-            self.transactions._dependencies.projection,
-            "project_room",
-            return_value=Mock(),
-        ), self.assertRaisesRegex(ValueError, "workspace is missing"):
-            self.transactions._refresh_workspace("missing")
-        self.store.connection.rollback()
+    def test_peers_with_missing_or_empty_details_are_rejected(self) -> None:
         cases = (("", "ticket", None), ("peer", "", None), ("peer", "ticket", ""))
         for endpoint, ticket, name in cases:
             with self.subTest(endpoint=endpoint, ticket=ticket, name=name), self.assertRaises(ValueError):
                 self.transactions.upsert_peer("room", endpoint, ticket, None, name)
+
+    def test_peer_capabilities_round_trip_and_reject_duplicates(self) -> None:
+        room_id = self.rooms.create_room(bytes(32))
+        self.transactions.upsert_peer(
+            room_id, "peer-a", "ticket-a", None, None, capabilities=["sync-v3"]
+        )
+        self.assertEqual(
+            self.transactions.peers(room_id)[0]["capabilities"], ["sync-v3"]
+        )
+        with self.assertRaisesRegex(ValueError, "capabilities are invalid"):
+            self.transactions.upsert_peer(
+                room_id, "peer-b", "ticket-b", None, None,
+                capabilities=["sync-v3", "sync-v3"],
+            )
+        self.assertEqual(len(self.transactions.peers(room_id)), 1)
 
     def test_peer_capabilities_fail_closed_when_missing_or_not_utf8(self) -> None:
         room_id = self.rooms.create_room(bytes(32))

@@ -245,7 +245,7 @@ def test_enabled_room_2x_reachable(app, tmp_path):
             screen.render(
                 replication_mode="iroh",
                 iroh_status="SYNC READY",
-                iroh_details={"peerCount": 2, "operationCount": 5},
+                iroh_details={"peerCount": 2},
                 invite="TICKET-abc",
                 room={"roomId": "abcdef1234567890", "roomName": "Room"},
                 available=True,

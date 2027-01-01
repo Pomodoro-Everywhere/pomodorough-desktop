@@ -82,22 +82,6 @@ class SynchronizationController:
         return self._sync_centralized(context)
 
     def _sync_iroh(self, context: SynchronizationContext) -> ControllerOutcome[None]:
-        try:
-            changed = context.store.capture_local_iroh_records()
-        except (OSError, sqlite3.Error, SharedCoreError) as error:
-            # D49: infra failure reports to Sentry, still notice-only.
-            capture_exception(error)
-            self._ports.iroh_failure(
-                describe_failure(context.strings, error).sentence
-            )
-            return done()
-        except ValueError as error:
-            self._ports.iroh_failure(
-                describe_failure(context.strings, error).sentence
-            )
-            return done()
-        if changed:
-            self._ports.apply_outcome(done(LoadState(), Render()))
         if context.iroh is not None:
             context.iroh.sync_now()
         return done()

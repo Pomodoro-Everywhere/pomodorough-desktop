@@ -11,6 +11,7 @@ from contextlib import closing
 from unittest.mock import patch
 
 import pytest
+from room_logs import recorded_event_ids
 
 from pomodorough.shared_core import SharedCore, apply_projection_v2
 from pomodorough.storage import Store, utc_timestamp
@@ -127,14 +128,6 @@ def _terminal_planned(store, now_ms):
     return LocalTimer(store).state(now_ms=now_ms)["plannedDurationMs"]
 
 
-def _room_duration_records(store, room_id):
-    rows = store.connection.execute(
-        "SELECT record FROM iroh_records WHERE room_id = ? AND domain = 'duration'",
-        (room_id,),
-    ).fetchall()
-    return [json.loads(row["record"]) for row in rows]
-
-
 def _start_focus(store, now_ms):
     durations = dict(store.load()["settings"]["durationsMs"])
     return store.queue_command("start", None, "focus", durations, now_ms=now_ms)
@@ -146,17 +139,17 @@ def test_room_edit_survives_switch_start_reopen(core, secrets, path):
         _install(store, FOCUS_31)
         assert store.get_meta("canonicalDurationsMs")["focus"] == FOCUS_31
         assert core.envelopes, "expected real WASM envelopes"
-        room_id = store.create_iroh_room(bytes(range(32)), "R51 room")
+        store.create_iroh_room(bytes(range(32)), "R51 room")
+        store.start_iroh_room_log()
         assert store.get_meta("canonicalDurationsMs")["focus"] == FOCUS_31
+        genesis_events = set(recorded_event_ids(store))
         store.queue_duration_operation("focus", FOCUS_47, now_ms=BASE_WALL + 1_000)
         assert store.get_meta("canonicalDurationsMs")["focus"] == FOCUS_47
         state = store.load(projection=True)
         assert _focus_of(state) == FOCUS_47
         assert store.projected_state(now_ms=BASE_WALL + 2_000).durations_ms["focus"] == FOCUS_47
         assert _terminal_planned(store, BASE_WALL + 2_000) == FOCUS_47
-        records = _room_duration_records(store, room_id)
-        assert len(records) == 1
-        assert records[0]["operation"]["durationMs"] == FOCUS_47
+        assert len(set(recorded_event_ids(store)) - genesis_events) == 1
         assert store.delivery_proof()["durationOperations"] == []
         assert store.load()["pendingDurations"] == []
         store.set_replication_mode("offline")

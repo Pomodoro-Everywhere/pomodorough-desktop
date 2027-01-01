@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import sqlite3
 import time
 from collections.abc import Callable
@@ -14,7 +13,9 @@ from .storage_replication_coordination import ReplicationTransactionCoordinator
 from .storage_replication_projection import ReplicatedStateProjection
 from .storage_workspace import WorkspacePersistence
 
-_UNUSABLE_JOINED_ROOM = "Joined Iroh room has no valid genesis or requires repair."
+_MISSING_JOINED_ROOM = "Joined Iroh room is no longer saved."
+# A join that has not opened the room yet keeps no workspace for it.
+_NO_SAVED_WORKSPACE = ""
 
 
 def _has_own_event_log(workspace: dict[str, Any], room_id: str) -> bool:
@@ -77,7 +78,6 @@ class RoomWorkspaceLifecycle:
         with SecretMutationJournal(self._dependencies.secret_store) as secret_mutations:
             with self._dependencies.immediate_transaction():
                 genesis = self._dependencies.projection.projected_local_genesis()
-                record, digest = self._validated_genesis(genesis)
                 room_workspace = self._dependencies.projection.empty_workspace(genesis)
                 room_workspace["tables"]["task_plans"] = (
                     self._dependencies.workspace.capture()["tables"]["task_plans"]
@@ -92,8 +92,6 @@ class RoomWorkspaceLifecycle:
                     return_workspace,
                     room_workspace,
                     created_at,
-                    record,
-                    digest,
                     secret_mutations,
                 )
         return room_id
@@ -106,8 +104,6 @@ class RoomWorkspaceLifecycle:
         return_workspace: dict[str, Any],
         room_workspace: dict[str, Any],
         created_at: int,
-        record: dict[str, Any],
-        digest: str,
         secret_mutations: SecretMutationJournal,
     ) -> None:
         connection = self._dependencies.connection
@@ -119,8 +115,8 @@ class RoomWorkspaceLifecycle:
         room_secret_key = self._dependencies.room_secret_key(room_id)
         connection.execute(
             "INSERT INTO iroh_rooms(room_id, room_secret, room_name, "
-            "return_workspace, workspace, created_at_ms, conflict) "
-            "VALUES (?, ?, ?, ?, ?, ?, NULL)",
+            "return_workspace, workspace, created_at_ms) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
             (
                 room_id,
                 self._dependencies.secure_reference(room_secret_key),
@@ -130,73 +126,10 @@ class RoomWorkspaceLifecycle:
                 created_at,
             ),
         )
-        connection.execute(
-            "INSERT INTO iroh_records(room_id, domain, operation_id, device_id, "
-            "digest, record) VALUES (?, 'genesis', 'genesis', ?, ?, ?)",
-            (
-                room_id,
-                self._dependencies.device_id(),
-                digest,
-                json.dumps(record, ensure_ascii=False, separators=(",", ":")),
-            ),
-        )
-        self._seed_room_task_plans_locked(room_id, room_workspace)
         self._dependencies.workspace.restore(room_workspace)
         self._open_workspace_locked(room_id)
         self._dependencies.write_meta("replicationMode", "iroh")
         secret_mutations.save(room_secret_key, room_secret)
-
-    def _seed_room_task_plans_locked(
-        self,
-        room_id: str,
-        room_workspace: dict[str, Any],
-    ) -> None:
-        from .iroh_protocol import record_digest, validate_record
-
-        device_id = self._dependencies.device_id()
-        for row in room_workspace["tables"]["task_plans"]:
-            plan = json.loads(row["payload"])
-            record = {
-                "domain": "taskPlan",
-                "deviceId": device_id,
-                "operation": {
-                    "id": str(plan["editId"]),
-                    "taskId": str(plan["taskId"]),
-                    "day": plan.get("day"),
-                    "rank": plan.get("rank"),
-                    "estimate": plan.get("estimate"),
-                    "updatedAtMs": int(plan["updatedAtMs"]),
-                },
-            }
-            validate_record(record)
-            self._dependencies.connection.execute(
-                "INSERT OR IGNORE INTO iroh_records(room_id, domain, operation_id, "
-                "device_id, digest, record) VALUES (?, 'taskPlan', ?, ?, ?, ?)",
-                (
-                    room_id,
-                    record["operation"]["id"],
-                    device_id,
-                    record_digest(record),
-                    json.dumps(record, ensure_ascii=False, separators=(",", ":")),
-                ),
-            )
-
-    def _validated_genesis(
-        self,
-        genesis: dict[str, Any],
-    ) -> tuple[dict[str, Any], str]:
-        from .iroh_protocol import IrohProtocolError, record_digest, validate_record
-
-        record = {
-            "domain": "genesis",
-            "deviceId": self._dependencies.device_id(),
-            "operation": genesis,
-        }
-        try:
-            validate_record(record)
-            return record, record_digest(record)
-        except IrohProtocolError as error:
-            raise ValueError(str(error)) from error
 
     def prepare_join(
         self,
@@ -219,9 +152,6 @@ class RoomWorkspaceLifecycle:
             raise ValueError("Iroh room metadata is invalid.")
         created_at = now_ms if now_ms is not None else int(time.time() * 1000)
         return_workspace = self._dependencies.workspace.capture()
-        room_workspace = self._dependencies.projection.empty_joined_workspace(
-            return_workspace
-        )
         with SecretMutationJournal(self._dependencies.secret_store) as secret_mutations:
             with self._dependencies.immediate_transaction():
                 self._prepare_join_locked(
@@ -231,7 +161,6 @@ class RoomWorkspaceLifecycle:
                     endpoint_id,
                     endpoint_ticket,
                     return_workspace,
-                    room_workspace,
                     created_at,
                     secret_mutations,
                 )
@@ -242,15 +171,13 @@ class RoomWorkspaceLifecycle:
         room_secret: bytes,
     ) -> bool:
         existing = self._dependencies.connection.execute(
-            "SELECT conflict FROM iroh_rooms WHERE room_id = ?",
+            "SELECT 1 FROM iroh_rooms WHERE room_id = ?",
             (room_id,),
         ).fetchone()
         if existing is None:
             return False
         if self.room_secret(room_id) != room_secret:
             raise ValueError("Saved Iroh room credentials do not match invite.")
-        if existing["conflict"] is not None:
-            raise ValueError("Saved Iroh room requires immutable-conflict repair.")
         return True
 
     def _prepare_join_locked(
@@ -261,7 +188,6 @@ class RoomWorkspaceLifecycle:
         endpoint_id: str,
         endpoint_ticket: str,
         return_workspace: dict[str, Any],
-        room_workspace: dict[str, Any],
         created_at: int,
         secret_mutations: SecretMutationJournal,
     ) -> None:
@@ -280,14 +206,14 @@ class RoomWorkspaceLifecycle:
         room_secret_key = self._dependencies.room_secret_key(room_id)
         connection.execute(
             "INSERT INTO iroh_rooms(room_id, room_secret, room_name, "
-            "return_workspace, workspace, created_at_ms, conflict) "
-            "VALUES (?, ?, ?, ?, ?, ?, NULL)",
+            "return_workspace, workspace, created_at_ms) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
             (
                 room_id,
                 self._dependencies.secure_reference(room_secret_key),
                 room_name,
                 self._dependencies.workspace.serialize(return_workspace),
-                self._dependencies.workspace.serialize(room_workspace),
+                _NO_SAVED_WORKSPACE,
                 created_at,
             ),
         )
@@ -307,12 +233,6 @@ class RoomWorkspaceLifecycle:
             with self._dependencies.immediate_transaction():
                 if self.active_room_id == room_id:
                     raise ValueError("Active Iroh room cannot be discarded.")
-                conflict = self._dependencies.connection.execute(
-                    "SELECT conflict FROM iroh_rooms WHERE room_id = ?",
-                    (room_id,),
-                ).fetchone()
-                if conflict is not None and conflict["conflict"] is not None:
-                    return
                 peers = self._dependencies.connection.execute(
                     "SELECT endpoint_id FROM iroh_peers WHERE room_id = ?",
                     (room_id,),
@@ -332,35 +252,33 @@ class RoomWorkspaceLifecycle:
                     )
 
     def activate_joined_room(
-        self, room_id: str, join_log: Callable[[], None] | None = None
+        self, room_id: str, join_log: Callable[[bool], None]
     ) -> None:
         """Opens a joined room.
 
         ``join_log`` adds the peer's copy of the room's event log in the same
-        transaction, so a room without records is never left open and empty.
+        transaction, so a joined room is never left open and empty. It gets
+        whether this device already had a saved state of the room.
         """
         with self._dependencies.immediate_transaction():
+            empty_workspace = self._dependencies.projection.empty_joined_workspace(
+                self._dependencies.workspace.capture()
+            )
             self._close_open_room_locked()
             room = self._dependencies.connection.execute(
-                "SELECT workspace, conflict FROM iroh_rooms WHERE room_id = ?",
+                "SELECT workspace FROM iroh_rooms WHERE room_id = ?",
                 (room_id,),
             ).fetchone()
-            genesis = self._dependencies.connection.execute(
-                "SELECT 1 FROM iroh_records WHERE room_id = ? AND domain = 'genesis' "
-                "AND operation_id = 'genesis'",
-                (room_id,),
-            ).fetchone()
-            if room is None or room["conflict"] is not None:
-                raise ValueError(_UNUSABLE_JOINED_ROOM)
+            if room is None:
+                raise ValueError(_MISSING_JOINED_ROOM)
+            has_saved_state = room["workspace"] != _NO_SAVED_WORKSPACE
             return_workspace = self._dependencies.workspace.capture()
-            workspace = self._dependencies.workspace.deserialize(room["workspace"])
+            workspace = (
+                self._dependencies.workspace.deserialize(room["workspace"])
+                if has_saved_state
+                else empty_workspace
+            )
             if not _has_own_event_log(workspace, room_id):
-                if genesis is not None:
-                    workspace = self._dependencies.projection.workspace_with_projection(
-                        workspace, self._dependencies.projection.project_room(room_id)
-                    )
-                elif join_log is None:
-                    raise ValueError(_UNUSABLE_JOINED_ROOM)
                 workspace.setdefault("metadata", {})["eventLogCutover"] = None
             self._dependencies.connection.execute(
                 "UPDATE iroh_rooms SET return_workspace = ?, workspace = ? "
@@ -374,8 +292,7 @@ class RoomWorkspaceLifecycle:
             self._dependencies.workspace.restore(workspace)
             self._open_workspace_locked(room_id)
             self._dependencies.write_meta("replicationMode", "iroh")
-            if join_log is not None:
-                join_log()
+            join_log(has_saved_state)
 
     def set_mode(self, mode: str) -> None:
         if mode not in {"offline", "iroh", "centralized"}:
@@ -404,21 +321,14 @@ class RoomWorkspaceLifecycle:
         if room_id is None:
             raise ValueError("Active Iroh room metadata is missing.")
         room = self._dependencies.connection.execute(
-            "SELECT return_workspace, conflict FROM iroh_rooms WHERE room_id = ?",
+            "SELECT return_workspace FROM iroh_rooms WHERE room_id = ?",
             (room_id,),
         ).fetchone()
         if room is None:
             raise ValueError("Active Iroh room workspace is missing.")
-        if room["conflict"] is None:
-            self._dependencies.transactions.capture_local_records_locked(room_id)
-        else:
-            workspace = self._dependencies.workspace.serialize(
-                self._dependencies.workspace.capture()
-            )
-            self._dependencies.connection.execute(
-                "UPDATE iroh_rooms SET workspace = ? WHERE room_id = ?",
-                (workspace, room_id),
-            )
+        self._dependencies.workspace.save_room(
+            room_id, self._dependencies.workspace.capture()
+        )
         self._dependencies.workspace.restore(
             self._dependencies.workspace.deserialize(room["return_workspace"])
         )
@@ -426,18 +336,11 @@ class RoomWorkspaceLifecycle:
 
     def _activate_latest_mode_locked(self) -> None:
         room = self._dependencies.connection.execute(
-            "SELECT room_id, workspace, conflict FROM iroh_rooms WHERE EXISTS "
-            "(SELECT 1 FROM iroh_records AS records WHERE records.room_id = "
-            "iroh_rooms.room_id AND records.domain = 'genesis' AND "
-            "records.operation_id = 'genesis') OR room_id = "
-            "CASE WHEN json_valid(workspace) THEN "
-            "json_extract(workspace, '$.metadata.eventLogCutover.roomId') END "
+            "SELECT room_id, workspace FROM iroh_rooms WHERE workspace != '' "
             "ORDER BY created_at_ms DESC LIMIT 1"
         ).fetchone()
         if room is None:
             raise ValueError("Create or join an Iroh room before selecting Iroh mode.")
-        if room["conflict"] is not None:
-            raise ValueError("Saved Iroh room requires repair before activation.")
         workspace = self._dependencies.workspace.serialize(
             self._dependencies.workspace.capture()
         )
@@ -460,7 +363,7 @@ class RoomWorkspaceLifecycle:
         if room_id is None:
             return None
         row = self._dependencies.connection.execute(
-            "SELECT room_id, room_name, created_at_ms, conflict FROM iroh_rooms "
+            "SELECT room_id, room_name, created_at_ms FROM iroh_rooms "
             "WHERE room_id = ?",
             (room_id,),
         ).fetchone()
@@ -472,19 +375,11 @@ class RoomWorkspaceLifecycle:
                 (room_id,),
             ).fetchone()["count"]
         )
-        operation_count = int(
-            self._dependencies.connection.execute(
-                "SELECT COUNT(*) AS count FROM iroh_records WHERE room_id = ?",
-                (room_id,),
-            ).fetchone()["count"]
-        )
         return {
             "roomId": str(row["room_id"]),
             "roomName": row["room_name"],
             "createdAtMs": int(row["created_at_ms"]),
             "peerCount": peer_count,
-            "operationCount": operation_count,
-            "conflict": json.loads(row["conflict"]) if row["conflict"] else None,
         }
 
     def room_secret(self, room_id: str) -> bytes:

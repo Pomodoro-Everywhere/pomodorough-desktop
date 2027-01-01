@@ -190,10 +190,10 @@ class ScreenSignalTests(unittest.TestCase):
         cases: list[tuple[dict, dict]] = [
             ({}, {}),
             ({"roomName": "Room"}, {}),
-            ({"roomId": None, "peerCount": None, "operationCount": None}, {}),
-            ({"roomId": 12345, "peerCount": "nope", "operationCount": object()}, {}),
-            ({"roomId": "", "peerCount": "3", "operationCount": "7"}, {}),
-            ({}, {"peerCount": "bad", "operationCount": None}),
+            ({"roomId": None, "peerCount": None}, {}),
+            ({"roomId": 12345, "peerCount": object()}, {}),
+            ({"roomId": "", "peerCount": "3"}, {}),
+            ({}, {"peerCount": "bad"}),
             ({"roomId": "abcdef1234567890", "roomName": 123}, {}),
         ]
         for room, details in cases:
@@ -203,9 +203,8 @@ class ScreenSignalTests(unittest.TestCase):
         screen.render(room={}, iroh_details={}, **base)
         self.assertIn("?", screen.network_details.text())
         self.assertIn("PEERS 0", screen.network_details.text())
-        self.assertIn("RECORDS 0", screen.network_details.text())
         screen.render(
-            room={"roomId": "abcdef1234567890", "peerCount": 2, "operationCount": 5},
+            room={"roomId": "abcdef1234567890", "peerCount": 2},
             iroh_details={},
             **base,
         )

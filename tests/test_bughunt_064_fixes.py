@@ -17,11 +17,6 @@ from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
 from pomodorough.core import task_from_title
 from pomodorough.iroh_network import IrohService
-from pomodorough.iroh_protocol import (
-    DOMAINS,
-    record_digest,
-    validate_record,
-)
 from pomodorough.localization import Strings
 from pomodorough.network import _annotate_sync_capabilities
 from pomodorough.network_session import TimedDocument
@@ -36,7 +31,7 @@ from pomodorough.ui import MainWindow
 from test_immutable_reconcile_v2 import MemorySecretStore
 from test_real_breaks import _window
 from test_ui import FakeCloud
-from room_records import room_inventory, room_operations
+from room_logs import join_room
 
 
 def _app() -> QApplication:
@@ -62,56 +57,28 @@ class IrohInteropAndTaskPlansTests(unittest.TestCase):
         self.store.close()
         self.tmp.cleanup()
 
-    def test_peer_capabilities_accept_both_retarget_names(self) -> None:
-        self.assertIn("taskPlan", DOMAINS)
-        room_id = self.store.create_iroh_room(bytes(range(32)))
-        self.store.upsert_iroh_peer(
-            room_id,
-            "peer-android",
-            "ticket-1",
-            "peer-device-1",
-            None,
-            capabilities=["timer-retarget-v1"],
-        )
-        self.assertTrue(self.store.iroh_peers_support(room_id, "retarget-v1"))
-        self.assertTrue(self.store.iroh_peers_support(room_id, "timer-retarget-v1"))
-
     def test_iroh_task_plan_capture_and_projection(self) -> None:
-        room_id = self.store.create_iroh_room(bytes(range(32)))
+        secret = bytes(range(32))
+        room_id = self.store.create_iroh_room(secret)
+        self.store.start_iroh_room_log()
         task = task_from_title("Plan in Iroh")
-        now_ms = int(time.time() * 1000)
-        self.store.queue_task_operation("upsert", task, now_ms=now_ms)
+        self.store.queue_task_operation("upsert", task)
         self.store.apply_day_plan_action(
             {"type": "plan", "taskId": task["id"], "position": "last", "anchorTaskId": None},
             today="2026-12-26",
-            now_ms=now_ms + 10,
         )
-        entries = room_inventory(self.store, room_id)
-        plan_entries = [e for e in entries if e["domain"] == "taskPlan"]
-        self.assertEqual(len(plan_entries), 1)
-        records = room_operations(self.store, room_id, [{"domain": "taskPlan", "id": plan_entries[0]["id"]}]
-        )
-        validate_record(records[0])
-        # Apply the same taskPlan record onto a second peer store.
+        # A second device joins the room and gets the same plan.
         peer_store = Store(
             Path(self.tmp.name) / "peer.sqlite3",
             shared_core=SharedCore(),
             iroh_secret_store=MemorySecretStore(),
         )
         try:
-            peer_store.prepare_iroh_join(
-                room_id, bytes(range(32)), None, "origin-ep", "ticket-origin"
-            )
-            all_refs = [{"domain": e["domain"], "id": e["id"]} for e in entries]
-            all_records = room_operations(self.store, room_id, all_refs)
-            digests = {(e["domain"], e["id"]): e["digest"] for e in entries}
-            peer_store.insert_remote_iroh_records(room_id, all_records, digests)
-            peer_store.activate_joined_iroh_room(room_id)
+            join_room(self.store, peer_store, room_id, secret)
             plans = peer_store.stored_task_plans()
             self.assertEqual(len(plans), 1)
             self.assertEqual(plans[0]["taskId"], task["id"])
             self.assertEqual(plans[0]["day"], "2026-12-26")
-            self.assertEqual(record_digest(records[0]), plan_entries[0]["digest"])
         finally:
             peer_store.close()
 
@@ -187,44 +154,6 @@ class IrohInteropAndTaskPlansTests(unittest.TestCase):
             self.assertEqual(runtime_warnings, [])
 
         asyncio.run(scenario())
-
-    def test_iroh_capture_batches_more_than_255_pending_task_plan_edits(self) -> None:
-        import uuid
-
-        room_id = self.store.create_iroh_room(bytes(range(32)))
-        now_ms = int(time.time() * 1000)
-        # Seed 270 pending task-plan edits (> MAX_OPERATION_REFS = 255) directly
-        # so capture_local_records_locked must split inserts across batches.
-        with self.store._immediate_transaction():
-            for idx in range(270):
-                task_id = task_from_title(f"Batch task {idx}")["id"]
-                edit_id = str(uuid.uuid4())
-                payload = (
-                    '{"editId":"'
-                    + edit_id
-                    + '","taskId":"'
-                    + task_id
-                    + '","day":"2026-12-26","rank":'
-                    + str(idx + 1)
-                    + ',"estimate":null,"updatedAtMs":'
-                    + str(now_ms + idx)
-                    + "}"
-                )
-                self.store.connection.execute(
-                    "INSERT INTO pending_task_plan_edits(task_id, payload) VALUES (?, ?)",
-                    (task_id, payload),
-                )
-        captured = self.store.capture_local_iroh_records()
-        self.assertTrue(captured)
-        remaining = self.store.connection.execute(
-            "SELECT COUNT(*) AS count FROM pending_task_plan_edits"
-        ).fetchone()["count"]
-        self.assertEqual(remaining, 0)
-        total_records = self.store.connection.execute(
-            "SELECT COUNT(*) AS count FROM iroh_records WHERE room_id = ? AND domain = 'taskPlan'",
-            (room_id,),
-        ).fetchone()["count"]
-        self.assertEqual(total_records, 270)
 
 
 class CloudSyncCapabilityAndBehaviorTests(unittest.TestCase):

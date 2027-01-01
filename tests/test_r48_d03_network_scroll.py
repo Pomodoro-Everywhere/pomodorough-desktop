@@ -243,8 +243,8 @@ def test_enabled_no_room_create_join_reachable(app):
 
 
 def test_enabled_room_refresh_sync_leave_reachable(app):
-    room = {"roomId": "abcdef1234567890", "roomName": "Room", "peerCount": 2, "operationCount": 5}
-    details = {"peerCount": 2, "operationCount": 5}
+    room = {"roomId": "abcdef1234567890", "roomName": "Room", "peerCount": 2}
+    details = {"peerCount": 2}
     kwargs = {"room": room, "iroh_details": details, "available": True, "invite": "TICKET-abc"}
     with _standalone(app, "en", 640, 360, **kwargs) as (screen, _window):
         assert screen.refresh_invite_button.isEnabled()

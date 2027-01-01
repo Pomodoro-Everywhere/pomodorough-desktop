@@ -1,4 +1,4 @@
-"""An account's event log and a room's records stay apart.
+"""An account's event log and a room's edits stay apart.
 
 A room created from an account on Sync v2 used to inherit the account's active
 event log marker. Its edits went to the account's log and never reached the
@@ -12,6 +12,7 @@ import os
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -26,7 +27,6 @@ from pomodorough.event_log_runtime import validate_v2_page
 from pomodorough.shared_core import SharedCore
 from pomodorough.storage import Store
 from pomodorough.ui import MainWindow
-from room_records import room_inventory
 
 NOW_MS = 1_786_000_000_000
 SECRET = bytes(range(32))
@@ -92,13 +92,26 @@ def _give_the_room_an_event_log(store: Store, room_id: str) -> None:
         store._set_meta("eventLogCutover", marker)
 
 
-def _room_task_records(store: Store, room_id: str) -> int:
-    entries = room_inventory(store, room_id)
-    return sum(entry["domain"] == "task" for entry in entries)
+def _room_task_edits(store: Store, room_id: str) -> list[str]:
+    """The task edits a room holds before it has an event log, open or saved."""
+    if store.active_iroh_room_id == room_id:
+        workspace = store._workspace_storage.capture()
+    else:
+        row = store.connection.execute(
+            "SELECT workspace FROM iroh_rooms WHERE room_id = ?", (room_id,)
+        ).fetchone()
+        workspace = json.loads(row["workspace"])
+    rows = workspace["tables"]["pending_task_operations"]
+    return [json.loads(row["payload"])["title"] for row in rows]
+
+
+def _empty_room_copy(room_id: str) -> dict[str, Any]:
+    """What a peer sends when its copy of the room has nothing new."""
+    return {"type": "event_log_delta", "roomId": room_id, "keyEpoch": 1, "events": []}
 
 
 def _task_titles(store: Store) -> set[str]:
-    return {task["title"] for task in store.load()["snapshot"]["tasks"]}
+    return {task["title"] for task in store._projected_local_genesis()["tasks"]}
 
 
 def test_room_edit_goes_to_the_room_and_not_to_the_account(store: Store) -> None:
@@ -108,7 +121,7 @@ def test_room_edit_goes_to_the_room_and_not_to_the_account(store: Store) -> None
     store.queue_task_operation("upsert", ROOM_TASK, now_ms=NOW_MS + 3)
 
     assert not store.is_event_log_active()
-    assert _room_task_records(store, room_id) == 1
+    assert _room_task_edits(store, room_id) == ["Room task"]
     assert _account_log(store) == account_log
     assert _task_titles(store) == {"Account task", "Room task"}
 
@@ -124,7 +137,7 @@ def test_account_log_continues_after_leaving_the_room(store: Store) -> None:
     assert _task_titles(store) == {"Account task"}
     store.queue_task_operation("upsert", task_from_title("Later"), now_ms=NOW_MS + 4)
     assert len(_account_log(store)) == len(account_log) + 1
-    assert _room_task_records(store, room_id) == 1
+    assert _room_task_edits(store, room_id) == ["Room task"]
 
 
 def test_room_saved_with_the_account_marker_records_its_next_edit(store: Store) -> None:
@@ -136,7 +149,7 @@ def test_room_saved_with_the_account_marker_records_its_next_edit(store: Store) 
 
     store.queue_task_operation("upsert", ROOM_TASK, now_ms=NOW_MS + 3)
 
-    assert _room_task_records(store, room_id) == 1
+    assert _room_task_edits(store, room_id) == ["Room task"]
     assert _account_log(store) == account_log
 
 
@@ -167,7 +180,7 @@ def test_each_room_and_the_account_keep_their_own_log(store: Store) -> None:
     assert _parked_log(store, f"room:{first}") == first_log
     assert _account_log(store) == account_log
 
-    store.activate_joined_iroh_room(first)
+    store.join_iroh_room_log(first, _empty_room_copy(first))
     assert _open_log(store) == first_log
     assert store.is_event_log_active()
 
@@ -185,7 +198,7 @@ def test_a_room_created_inside_another_room_returns_to_the_account(store: Store)
 
     assert _task_titles(store) == {"Account task"}
     assert store.is_event_log_active()
-    assert _room_task_records(store, first) == 1
+    assert _room_task_edits(store, first) == ["Room task"]
 
 
 def test_a_room_activated_inside_another_room_returns_to_the_account(store: Store) -> None:
@@ -194,9 +207,9 @@ def test_a_room_activated_inside_another_room_returns_to_the_account(store: Stor
     second = store.create_iroh_room(OTHER_SECRET, now_ms=NOW_MS + 4)
     store.queue_task_operation("upsert", ROOM_TASK, now_ms=NOW_MS + 5)
 
-    store.activate_joined_iroh_room(first)
+    store.join_iroh_room_log(first, _empty_room_copy(first))
     assert _task_titles(store) == {"Account task"}
-    assert _room_task_records(store, second) == 1
+    assert _room_task_edits(store, second) == ["Room task"]
     store.queue_task_operation("upsert", task_from_title("First room"), now_ms=NOW_MS + 6)
     store.set_replication_mode("centralized")
 
@@ -207,7 +220,7 @@ def test_activating_the_open_room_again_returns_to_the_account(store: Store) -> 
     room_id = store.create_iroh_room(SECRET, now_ms=NOW_MS + 2)
     store.queue_task_operation("upsert", ROOM_TASK, now_ms=NOW_MS + 3)
 
-    store.activate_joined_iroh_room(room_id)
+    store.join_iroh_room_log(room_id, _empty_room_copy(room_id))
     assert _task_titles(store) == {"Account task", "Room task"}
     store.set_replication_mode("centralized")
 

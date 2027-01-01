@@ -80,10 +80,6 @@ class _Store:
         if self.failure is not None:
             raise self.failure
 
-    def capture_local_iroh_records(self) -> None:
-        if self.failure is not None:
-            raise self.failure
-
 
 class _Iroh:
     def availability(self) -> tuple[bool, str]:
@@ -269,16 +265,6 @@ class ReplicationD41Tests(unittest.TestCase):
                 return_value=True,
             ):
                 return harness.controller.leave_iroh_room(), []
-
-        self._check_infra(run)
-        self._check_validation(run)
-
-    def test_sync_now_splits_infra_and_validation(self) -> None:
-        harness = ReplicationHarness()
-
-        def run(error: Exception):
-            harness.store.failure = error
-            return harness.controller.sync_iroh_now(), []
 
         self._check_infra(run)
         self._check_validation(run)

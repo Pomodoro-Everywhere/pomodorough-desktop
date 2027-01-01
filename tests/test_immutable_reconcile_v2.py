@@ -1,8 +1,7 @@
 """Regression coverage for the immutable reconcile.rebase.v2 contract.
 
 Covers in-flight acknowledgement, lost-response retry, restart recovery,
-already-synced Start convergence, peer/Iroh capture, and history
-convergence. The pinned production bundle (Core 0.55.0) serves v2, so the
+already-synced Start convergence, and history convergence. The pinned production bundle (Core 0.55.0) serves v2, so the
 production-bundle tests run against the real SharedCore; the client-glue
 tests keep the spec-derived double (tests/v2_core_double.py) for delivery
 mechanics, and one stub test pins fail-closed behavior for stale bundles
@@ -18,7 +17,6 @@ from copy import deepcopy
 from pathlib import Path
 
 from pomodorough.core import task_from_title
-from pomodorough.iroh_protocol import record_digest, record_id
 from pomodorough.shared_core import SharedCoreOperationError
 from pomodorough.storage import Store, utc_timestamp
 from v2_core_double import V2EmulatingSharedCore
@@ -405,69 +403,6 @@ class ImmutableReconcileV2Tests(unittest.TestCase):
         ).fetchone()["payload"]
         self.assertEqual(after, before)
 
-    def test_iroh_capture_publishes_exact_retarget_and_converges(self) -> None:
-        import time
-
-        first = task_from_title("Immut first")
-        second = task_from_title("Immut second")
-        room_id = self.store.create_iroh_room(bytes(range(32)))
-        base_ms = int(time.time() * 1000)
-        self.store.queue_task_operation("upsert", first, now_ms=base_ms)
-        self.store.queue_task_operation("upsert", second, now_ms=base_ms + 1)
-        self.store.set_selected_task_id(first["id"], now_ms=base_ms + 2)
-        settings = self.store.load()["settings"]
-        start = self.store.queue_command(
-            "start", None, "focus", settings["durationsMs"], first["id"],
-            now_ms=base_ms + 10,
-        )
-        start_id, start_timer_id = start["id"], start["timerId"]
-        self.store.set_selected_task_id(second["id"], now_ms=base_ms + 11)
-        # Iroh mode publishes each mutation immediately, draining the
-        # queues; the exact published records carry the operations.
-        rows = self.store.connection.execute(
-            "SELECT domain, operation_id, digest, record FROM iroh_records "
-            "WHERE room_id = ?",
-            (room_id,),
-        ).fetchall()
-        by_id = {row["operation_id"]: row for row in rows}
-        timer_records = [
-            json.loads(row["record"])
-            for row in rows
-            if row["domain"] == "timer"
-        ]
-        retarget_records = [
-            record for record in timer_records
-            if record["operation"].get("type") == "retarget"
-        ]
-        self.assertEqual(len(retarget_records), 1)
-        record = retarget_records[0]
-        retarget = record["operation"]
-        self.assertEqual(record["deviceId"], self.store.device_id)
-        self.assertEqual(retarget["timerId"], start_timer_id)
-        self.assertEqual(retarget["taskId"], second["id"])
-        self.assertEqual(by_id[retarget["id"]]["digest"], record_digest(record))
-        self.assertEqual(record_id(record), retarget["id"])
-        start_records = [
-            record for record in timer_records
-            if record["operation"].get("type") == "start"
-        ]
-        self.assertEqual(len(start_records), 1)
-        # The queued Start kept its original attribution: no same-ID rewrite.
-        self.assertEqual(
-            start_records[0]["operation"].get("taskId"), first["id"]
-        )
-        self.assertEqual(start_records[0]["operation"]["id"], start_id)
-        # Publication retired proof and cleared queues atomically.
-        self.assertEqual(self.store.load()["pending"], [])
-        self.assertEqual(
-            self.store.delivery_proof(),
-            {domain: [] for domain in self.store.delivery_proof()},
-        )
-        room_view = self.store._replication_storage._projection.project_room(room_id)
-        self.assertEqual(room_view["canonicalTimer"]["taskId"], second["id"])
-        self.assertEqual(room_view["canonicalTimer"]["id"], start_timer_id)
-        self.assertIn(first, room_view["knownTasks"] + room_view["tasks"])
-
 
 class ProductionBundleV2Tests(unittest.TestCase):
     def test_apply_sync_uses_real_v2_for_task_upsert(self) -> None:
@@ -698,121 +633,6 @@ class LegacyTaskRetargetsCleanupTests(unittest.TestCase):
                 reopened.close()
         finally:
             temporary.cleanup()
-
-
-class RetargetCapabilityGatingTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.temporary = tempfile.TemporaryDirectory()
-        self.path = Path(self.temporary.name) / "state.sqlite3"
-        self.secrets = MemorySecretStore()
-        self.store = Store(
-            self.path, iroh_secret_store=self.secrets,
-            shared_core=V2EmulatingSharedCore(),
-        )
-
-    def tearDown(self) -> None:
-        self.store.close()
-        self.temporary.cleanup()
-
-    def _start_and_select(self, base_ms: int | None = None) -> tuple[str, str]:
-        import time as _time
-
-        base = base_ms if base_ms is not None else int(_time.time() * 1000)
-        first = task_from_title("Gate first")
-        second = task_from_title("Gate second")
-        self.store.queue_task_operation("upsert", first, now_ms=base)
-        self.store.queue_task_operation("upsert", second, now_ms=base + 1)
-        self.store.set_selected_task_id(first["id"], now_ms=base + 2)
-        settings = self.store.load()["settings"]
-        start = self.store.queue_command(
-            "start", None, "focus", settings["durationsMs"], first["id"],
-            now_ms=base + 10,
-        )
-        return start["timerId"], second["id"]
-
-    def test_peer_capabilities_round_trip_and_validation(self) -> None:
-        room_id = self.store.create_iroh_room(bytes(range(32)))
-        self.store.upsert_iroh_peer(
-            room_id, "peer-new", "ticket-new", None, None,
-            capabilities=["retarget-v1"],
-        )
-        peer = next(
-            item for item in self.store.iroh_peers(room_id)
-            if item["endpointId"] == "peer-new"
-        )
-        self.assertEqual(peer["capabilities"], ["retarget-v1"])
-        self.assertTrue(self.store.iroh_peers_support(room_id, "retarget-v1"))
-        with self.assertRaisesRegex(ValueError, "capabilities are invalid"):
-            self.store.upsert_iroh_peer(
-                room_id, "peer-bad", "ticket-bad", None, None,
-                capabilities=["retarget-v1", "retarget-v1"],
-            )
-
-    def test_legacy_peer_holds_back_retarget_until_upgrade(self) -> None:
-        import time as _time
-
-        room_id = self.store.create_iroh_room(bytes(range(32)))
-        _timer_id, second_id = self._start_and_select()
-        self.assertEqual(self.store.load()["pending"], [])
-        self.store.upsert_iroh_peer(
-            room_id, "peer-legacy", "ticket-legacy", None, None,
-        )
-        self.assertFalse(
-            self.store.iroh_peers_support(room_id, "retarget-v1")
-        )
-        self.store.set_selected_task_id(
-            second_id, now_ms=int(_time.time() * 1000) + 20
-        )
-        pending = self.store.load()["pending"]
-        retargets = [c for c in pending if c.get("type") == "retarget"]
-        self.assertEqual(len(retargets), 1)
-        rows = self.store.connection.execute(
-            "SELECT operation_id FROM iroh_records WHERE room_id = ? "
-            "AND domain = 'timer'",
-            (room_id,),
-        ).fetchall()
-        published = {str(row["operation_id"]) for row in rows}
-        self.assertNotIn(retargets[0]["id"], published)
-        self.store.upsert_iroh_peer(
-            room_id, "peer-legacy", "ticket-legacy", None, None,
-            capabilities=["retarget-v1"],
-        )
-        self.assertTrue(
-            self.store.iroh_peers_support(room_id, "retarget-v1")
-        )
-        self.store._replication_storage.capture_local_iroh_records()
-        self.assertEqual(self.store.load()["pending"], [])
-        rows = self.store.connection.execute(
-            "SELECT operation_id FROM iroh_records WHERE room_id = ? "
-            "AND domain = 'timer'",
-            (room_id,),
-        ).fetchall()
-        published = {str(row["operation_id"]) for row in rows}
-        self.assertIn(retargets[0]["id"], published)
-
-    def test_mixed_room_publishes_non_retarget_while_holding_retarget(
-        self,
-    ) -> None:
-        import time as _time
-
-        room_id = self.store.create_iroh_room(bytes(range(32)))
-        _timer_id, second_id = self._start_and_select()
-        self.store.upsert_iroh_peer(
-            room_id, "peer-legacy", "ticket-legacy", None, None,
-        )
-        base = int(_time.time() * 1000)
-        extra = task_from_title("Gate extra")
-        self.store.queue_task_operation("upsert", extra, now_ms=base + 30)
-        self.store.set_selected_task_id(second_id, now_ms=base + 40)
-        self.store._replication_storage.capture_local_iroh_records()
-        pending = self.store.load()["pending"]
-        self.assertEqual([c.get("type") for c in pending], ["retarget"])
-        task_rows = self.store.connection.execute(
-            "SELECT operation_id FROM iroh_records WHERE room_id = ? "
-            "AND domain = 'task'",
-            (room_id,),
-        ).fetchall()
-        self.assertTrue(len(task_rows) >= 1)
 
 
 if __name__ == "__main__":

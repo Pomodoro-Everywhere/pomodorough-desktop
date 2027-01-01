@@ -197,7 +197,7 @@ class SyncHarness:
 
 
 class SynchronizationBranchMatrixTests(unittest.TestCase):
-    def test_sync_routes_closed_offline_and_iroh_success_failure_and_absent_service(self) -> None:
+    def test_sync_routes_closed_offline_and_iroh_with_and_without_service(self) -> None:
         harness = SyncHarness()
         harness.closed = True
         self.assertEqual(harness.controller.sync().effects, ())
@@ -205,16 +205,12 @@ class SynchronizationBranchMatrixTests(unittest.TestCase):
         harness.mode = "offline"
         self.assertEqual(harness.controller.sync().effects, ())
         harness.mode = "iroh"
-        harness.store.capture_local_iroh_records.return_value = True
-        harness.controller.sync()
-        self.assertEqual(len(harness.applied), 1)
+        iroh = harness.iroh
+        self.assertEqual(harness.controller.sync().effects, ())
+        iroh.sync_now.assert_called_once_with()
         harness.iroh = None
-        harness.store.capture_local_iroh_records.return_value = False
-        harness.controller.sync()
-        harness.store.capture_local_iroh_records.side_effect = OSError("capture")
-        harness.controller.sync()
-        # R2-B3: the status bar gets the sentence for the type, not the text.
-        harness.ports.iroh_failure.assert_called_once_with("failure.storage")
+        self.assertEqual(harness.controller.sync().effects, ())
+        iroh.sync_now.assert_called_once_with()
 
     def test_centralized_busy_retry_and_resolution_paths(self) -> None:
         harness = SyncHarness()

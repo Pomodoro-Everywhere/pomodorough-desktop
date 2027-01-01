@@ -468,8 +468,6 @@ class NetworkScreen(QFrame):
                 room_dict.get("roomId"),
                 room_dict.get("roomName"),
                 room_dict.get("peerCount"),
-                room_dict.get("operationCount"),
-                bool(room_dict.get("conflict")),
             )
             if room_dict is not None
             else (room is not None)
@@ -479,8 +477,6 @@ class NetworkScreen(QFrame):
             iroh_status,
             bool(details.get("joinPending")),
             details.get("peerCount"),
-            details.get("operationCount"),
-            bool(details.get("conflict")),
             invite,
             room_key,
             available,
@@ -677,19 +673,9 @@ class NetworkScreen(QFrame):
         peer_count = _coerce_count(
             iroh_details.get("peerCount", room.get("peerCount", 0))
         )
-        operation_count = _coerce_count(
-            iroh_details.get("operationCount", room.get("operationCount", 0))
-        )
-        conflict = iroh_details.get("conflict", room.get("conflict"))
-        self.leave_room_button.setText(
-            self.strings.text(
-                "network.leave_rotate_room" if conflict else "network.leave_room"
-            )
-        )
+        self.leave_room_button.setText(self.strings.text("network.leave_room"))
         self.leave_room_button.setAccessibleName(
-            self.strings.text("network.leave_conflicted_accessible")
-            if conflict
-            else self.strings.text("network.leave_accessible")
+            self.strings.text("network.leave_accessible")
         )
         raw_name = room.get("roomName")
         name = (
@@ -702,10 +688,7 @@ class NetworkScreen(QFrame):
             name=name.upper(),
             room_id=_short_room_id(room),
             peers=peer_count,
-            records=operation_count,
         )
-        if conflict:
-            details += self.strings.text("network.repair_required")
         self.network_details.setText(details)
 
     @staticmethod
