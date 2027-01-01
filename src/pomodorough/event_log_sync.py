@@ -8,6 +8,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Callable, Iterator
 
+from .sealed_history import SEGMENTS_SCHEMA, SealedHistory, SealedRows
+
 CoreCall = Callable[[str, dict[str, Any]], dict[str, Any]]
 
 DEFAULT_PULL_LIMIT = 500
@@ -83,6 +85,7 @@ _SCHEMA_STATEMENTS = (
         last_seen_at_ms INTEGER NOT NULL
     )
     """,
+    SEGMENTS_SCHEMA,
 )
 
 
@@ -105,10 +108,17 @@ def _normalize_snapshot(snap: Any) -> Any:
 class EventLogSyncStore:
     """SQLite-backed append-only event log delegating state transitions to Core."""
 
-    def __init__(self, conn: sqlite3.Connection, device_id: str, core_call: CoreCall) -> None:
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        device_id: str,
+        core_call: CoreCall,
+        sealed_rows: SealedRows | None = None,
+    ) -> None:
         self._conn = conn
         self._conn.row_factory = sqlite3.Row
         self._core_call = core_call
+        self.sealed_history = SealedHistory(conn, core_call, sealed_rows or SealedRows())
         self._init_schema(device_id)
 
     @contextmanager
@@ -408,7 +418,8 @@ class EventLogSyncStore:
         snap = self.snapshot()
         if snap is not None:
             payload["snapshot"] = snap
-        return self._core_call("eventLog.reduce.v1", payload)
+        projection = self._core_call("eventLog.reduce.v1", payload)
+        return self.sealed_history.complete(payload, projection)
 
     def build_iroh_hello(self, room_id: str, *, key_epoch: int | None = None) -> dict[str, Any]:
         payload: dict[str, Any] = {"state": self._load_engine_state(), "roomId": room_id}
