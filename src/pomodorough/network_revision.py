@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import math
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 from PySide6.QtCore import QObject, Qt, QTimer, QUrl
@@ -279,6 +279,12 @@ class RevisionStream:
         self._server_named_delay = ServerNamedDelay(
             self.account_generation, time.monotonic() + retry_after_ms / 1_000
         )
+
+    def keep_server_delay(self, from_generation: int, to_generation: int) -> None:
+        """Rebind the delay when the same account moves on to a new generation."""
+        delay = self._server_named_delay
+        if delay is not None and delay.account_generation == from_generation:
+            self._server_named_delay = replace(delay, account_generation=to_generation)
 
     def wait_out_server_delay(self, account_generation: int) -> bool:
         """Keep the reopen scheduled while this account's Retry-After has not passed."""

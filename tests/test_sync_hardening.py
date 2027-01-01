@@ -141,6 +141,27 @@ class DesktopSyncHardeningTests(unittest.TestCase):
             cloud.start_revision_stream()
             start.assert_called_once()
 
+    def test_a_failed_account_deletion_keeps_the_server_delay(self) -> None:
+        cloud = self._signed_in_cloud()
+        with (
+            patch.object(cloud._accounts, "require_authentication_ready"),
+            patch.object(cloud._accounts, "_retry_deletion_cleanup_locked"),
+            patch.object(cloud._accounts, "_capture_deletion_identity_locked"),
+            patch.object(
+                cloud._accounts, "_deletion_cleanup_pending_locked", return_value=False
+            ),
+            patch.object(cloud._revisions, "start") as start,
+        ):
+            cloud.start_revision_stream()
+            start.reset_mock()
+            cloud._schedule_revision_reconnect(30_000)
+            credentials = cloud._begin_account_deletion("DELETE")
+            self.assertIsNotNone(credentials)
+            cloud.stop_revision_stream()
+            cloud._account_deletion_failed(RuntimeError("offline"), credentials)
+            start.assert_not_called()
+            self.assertTrue(cloud._revisions.reconnect_timer.isActive())
+
     def test_stopping_a_rate_limited_reply_keeps_its_retry_after(self) -> None:
         cloud = self._signed_in_cloud()
         reply = Mock()

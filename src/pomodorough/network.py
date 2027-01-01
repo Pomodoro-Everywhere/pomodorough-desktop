@@ -2260,6 +2260,8 @@ class CloudService(QObject):
     def _account_deletion_failed(self, error: Exception, credentials: Any) -> None:
         if not self._accounts.fail_deletion(credentials):
             return
+        # The failed deletion moved the same account to its own generation.
+        self._revisions.keep_server_delay(credentials.generation - 1, credentials.generation)
         self.status_changed.emit(self.strings.text("cloud.status.sync_ready"))
         self.account_deletion_failed.emit(describe_failure(self.strings, error).sentence)
         self.start_revision_stream()
