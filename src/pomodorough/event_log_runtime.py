@@ -6,7 +6,7 @@ import re
 import sqlite3
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .core import PHASES, parse_timestamp_ms, task_from_title
@@ -599,7 +599,8 @@ class EventLogRuntime:
             log_store.record_local_action(action, wall_ms, event_id=event_id)
             for event_id, action in actions
         ]
-        projection = log_store.reduce(recorded[-1]["atMs"])
+        # Core can date a late break back to the end of its focus.
+        projection = log_store.reduce(max(wall_ms, recorded[-1]["atMs"]))
         outcomes = projection.get("outcomes") or {}
         for event in recorded:
             outcome = outcomes.get(event["id"])
@@ -607,9 +608,31 @@ class EventLogRuntime:
                 reason = outcome.get("reason") if isinstance(outcome, dict) else None
                 raise ValueError(reason or "Event was not applied.")
         self._install_projection_locked(projection)
+        last_action = actions[-1][1]
+        if last_action.get("afterTimerId"):
+            self._leave_ended_auto_break_locked(last_action["timerId"], projection)
         return projection
 
-    def capture_local_mutation_locked(self) -> None:
+    def _leave_ended_auto_break_locked(
+        self, timer_id: str, projection: dict[str, Any]
+    ) -> None:
+        """Selects focus after a break that ran out before the app was opened."""
+        timer = projection.get("canonicalTimer") or {}
+        if timer.get("id") != timer_id or timer.get("status") != "completed":
+            return
+        settings = self._store._normalize_settings(self._store.get_meta("settings", {}))
+        settings["selectedPhase"] = "focus"
+        self._store._set_meta("settings", settings)
+        self._store._set_meta("automaticPhaseAdvance", None)
+
+    def capture_local_mutation_locked(
+        self, after_timer_ids: Mapping[str, str] | None = None
+    ) -> None:
+        """Moves the queued edits to the log.
+
+        ``after_timer_ids`` names, by start command, the focus each break follows
+        when the finish of that focus already left the queue.
+        """
         marker = self.cutover()
         if marker is None:
             return
@@ -618,6 +641,9 @@ class EventLogRuntime:
         actions = _collect_legacy_actions(self._store.connection)
         if not actions:
             return
+        for command_id, action in actions:
+            if after_timer_ids and command_id in after_timer_ids:
+                action["afterTimerId"] = after_timer_ids[command_id]
         self._clear_legacy_queues_locked()
         self._record_actions_locked(actions, self._trusted_now_ms())
 

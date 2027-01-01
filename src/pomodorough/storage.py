@@ -4070,7 +4070,9 @@ class Store:
                     int(self.get_meta("selectedPhaseVersion", 0)),
                 ),
             )
-        self._event_log_runtime.capture_local_mutation_locked()
+        self._event_log_runtime.capture_local_mutation_locked(
+            {command["id"]: trigger.timer_id}
+        )
         return command
 
     def reset_account_data(self) -> None:

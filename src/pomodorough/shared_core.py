@@ -14,8 +14,8 @@ from typing import Any, Final, Protocol, Self
 
 from wasmtime import Config, Engine, Func, Instance, Memory, Module, Store, WasmtimeError
 
-CORE_COMMIT: Final = "12c236abf8fc8bbbb4d7e9098da38b2b25b04d23"
-CORE_SHA256: Final = "05f354cbab18787b472182a4842002590a599df1ff7c354f09e867da4433d67a"
+CORE_COMMIT: Final = "6a7531555005fe49645ac6c2908491a460491a13"
+CORE_SHA256: Final = "c3aee611965e9c50f8827b01eee8283d632555ad0d81a48bfbf6692493b0caed"
 WASM_RESOURCE: Final = "pomodorough_core.wasm"
 
 _MAX_OPERATION_BYTES: Final = 256
@@ -70,6 +70,10 @@ class SharedCoreOperationError(SharedCoreError):
         self.operation = operation
         self.detail = detail
         super().__init__(f"shared-core operation {operation} failed: {detail}")
+
+
+class SharedCoreInputTooLargeError(ValueError):
+    """The request is larger than the input limit of the shared core."""
 
 
 class SharedCoreDispatcher(Protocol):
@@ -297,7 +301,7 @@ class SharedCore:
         if len(operation_bytes) > _MAX_OPERATION_BYTES:
             raise ValueError("shared-core operation is too large")
         if len(input_bytes) > _MAX_INPUT_BYTES:
-            raise ValueError("shared-core input is too large")
+            raise SharedCoreInputTooLargeError("shared-core input is too large")
 
         with self._lock:
             if self._unusable_cause is not None:
@@ -1470,6 +1474,7 @@ __all__ = [
     "SharedCoreABIError",
     "SharedCoreDispatcher",
     "SharedCoreError",
+    "SharedCoreInputTooLargeError",
     "SharedCoreLoadError",
     "SharedCoreOperationError",
     "StartParseResult",

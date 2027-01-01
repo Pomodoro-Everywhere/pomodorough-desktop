@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import io
 import json
+import sqlite3
 import time
 import urllib.parse
 from collections.abc import Callable, Iterator
@@ -16,7 +17,13 @@ import pytest
 
 from pomodorough import network
 from pomodorough.cloud_request_errors import ApiError
-from pomodorough.sealed_history import DownloadedSegments, HeldSegments
+from pomodorough.sealed_history import (
+    SEGMENTS_SCHEMA,
+    DownloadedSegments,
+    HeldSegments,
+    SealedHistory,
+    SealedRows,
+)
 from pomodorough.shared_core import SharedCore, SharedCoreError
 from pomodorough.storage import Store
 from pomodorough.synchronization_controller import SynchronizationController
@@ -198,6 +205,111 @@ def test_a_late_action_on_a_sealed_session_uses_the_stored_months(store: Store, 
     assert any(len(payload.get("segments") or ()) == 2 for payload in reduces)
     assert sorted(_timer_ids(store)) == TIMERS
     assert [row["elapsedMs"] for row in _shown(store) if row["id"] == TIMERS[0]] == [1000]
+
+
+class _Reduction:
+    """One reduction of an account, with every sealed month that Core got."""
+
+    def __init__(
+        self, account: _Account, snapshot: dict[str, Any], events: list[dict[str, Any]], rows: SealedRows | None = None
+    ) -> None:
+        self._core = SharedCore()
+        self.calls: list[tuple[str, list[str]]] = []
+        connection = sqlite3.connect(":memory:")
+        connection.execute(SEGMENTS_SCHEMA)
+        connection.executemany(
+            "INSERT INTO event_log_segments(segment_id, body_json) VALUES (?, ?)",
+            [(segment_id, json.dumps(body)) for segment_id, body in account.segments.items()],
+        )
+        reduce_input = {"snapshot": snapshot, "events": events, "nowMs": account.now_ms + 60_000}
+        sealed = SealedHistory(connection, self._call, rows or SealedRows())
+        self.result = sealed.complete(reduce_input, self._call("eventLog.reduce.v1", reduce_input))
+        connection.close()
+
+    def _call(self, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
+        self.calls.append((operation, [segment["month"] for segment in payload.get("segments") or []]))
+        return self._core.dispatch(operation, payload)
+
+    @property
+    def history(self) -> list[dict[str, Any]]:
+        return self.result["history"]
+
+    def months(self, operation: str) -> list[list[str]]:
+        return [months for called, months in self.calls if called == operation]
+
+
+def _later_event(account: _Account, number: int, action: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": f"later-{number}", "deviceId": "later-peer", "originSeq": number,
+        "seq": account.head_seq + number, "atMs": account.now_ms + number, "action": action,
+    }
+
+
+def test_a_late_action_opens_only_the_months_from_its_session_on(account: _Account) -> None:
+    cancel = {"type": "timer.cancel", "timerId": TIMERS[2], "observedElapsedMs": 1000}
+    late = [{**_later_event(account, 1, cancel), "atMs": START_MS + 31 * DAY_MS + 2000}]
+
+    sealed = _Reduction(account, account.snapshot, late)
+
+    assert sealed.result["outcomes"]["later-1"]["status"] == "applied"
+    assert sealed.history == _Reduction(account, account.unsealed, late).history
+    assert sealed.months("eventLog.reduce.v1") == [[], ["2025-02"]]
+    assert sealed.months("eventLog.projectSegments.v1") == [["2025-01"]]
+
+
+def test_a_late_action_waits_while_its_months_do_not_fit_in_one_request(account: _Account) -> None:
+    late = [_later_event(account, 1, {"type": "timer.finish", "timerId": TIMERS[0]})]
+    request = {"snapshot": account.snapshot, "events": late, "nowMs": account.now_ms}
+    complete = {**request, "segments": list(account.segments.values())}
+    limit = len(json.dumps(complete, separators=(",", ":"))) - 1
+
+    with (
+        patch("pomodorough.shared_core._MAX_INPUT_BYTES", limit),
+        patch("pomodorough.sealed_history.MAX_PROJECTED_SEGMENT_CHARS", 1),
+    ):
+        waiting = _Reduction(account, account.snapshot, late)
+
+    assert waiting.result["outcomes"]["later-1"] == {
+        "status": "ignored", "reason": "requires archived history",
+    }
+    assert waiting.history == account.history
+    assert waiting.months("eventLog.reduce.v1") == [[], ["2025-01", "2025-02"]]
+
+
+def test_months_that_do_not_fit_in_one_projection_are_projected_in_parts(account: _Account) -> None:
+    with patch("pomodorough.sealed_history.MAX_PROJECTED_SEGMENT_CHARS", 1):
+        sealed = _Reduction(account, account.snapshot, [])
+
+    assert sealed.history == account.history
+    assert sealed.months("eventLog.projectSegments.v1") == [["2025-01"], ["2025-02"]]
+
+
+@pytest.mark.parametrize("compacted", [True, False])
+def test_sealed_rows_follow_a_renamed_task_that_is_deleted_and_restored(
+    account: _Account, compacted: bool
+) -> None:
+    core = SharedCore()
+    new_id = core.dispatch("task.identity.v1", {"title": "New name"})["id"]
+    actions = [
+        {"type": "task.rename", "taskId": account.task_id, "newTaskId": new_id, "title": "New name"},
+        {"type": "task.delete", "taskId": new_id},
+        {"type": "task.upsert", "taskId": account.task_id, "title": "Archived work"},
+    ]
+    rows = SealedRows()
+    snapshots, events = [account.snapshot, account.unsealed], []
+    for number, action in enumerate(actions, 1):
+        events.append(_later_event(account, number, action))
+        if compacted:
+            seq = account.head_seq + number
+            snapshots = [
+                core.dispatch("eventLog.compact.v1", {
+                    "snapshot": snapshot, "events": events, "nowMs": account.now_ms, "compactedUpToSeq": seq,
+                })["snapshot"]
+                for snapshot in snapshots
+            ]
+            events = []
+        sealed = _Reduction(account, snapshots[0], events, rows)
+        assert sealed.history == _Reduction(account, snapshots[1], events).history, action["type"]
 
 
 def _tampered(segments: dict[str, Any]) -> dict[str, Any]:

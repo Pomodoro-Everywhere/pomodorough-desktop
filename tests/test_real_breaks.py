@@ -340,3 +340,30 @@ def test_switching_between_short_and_long_break_updates_night_palette(
             _land_night(window)
             assert window.palette().color(_Role.Window) == QColor(spec.LONG_BREAK.page)
             assert QColor(spec.LONG_BREAK.page).name() in window.centralWidget().styleSheet()
+
+
+def test_a_break_that_ended_before_the_window_opened_does_not_sound(app, tmp_path: Path) -> None:
+    started = time.time()
+    with _window(tmp_path) as window, patch("time.time", return_value=started) as clock:
+        window.store.create_iroh_room(bytes(range(32)))
+        window.store.start_iroh_room_log()
+        window.store.set_auto_start_breaks(True)
+        window.completion_sound.play = Mock(return_value=True)
+        window.completion_sound.stop = Mock()
+        _start(window, "focus", None, elapsed_ms=0)
+        clock.return_value = started + 2 * 3_600
+        window._load_state()
+        window._issue("finish")
+        window._render()
+        assert window._sound_active
+
+        window._auto_break_not_before = 0.0
+        assert window._maybe_auto_start_break()
+
+        assert (window.timer["phase"], window.timer["status"]) == ("short_break", "completed")
+        # The alert of the focus goes on, and the break adds none of its own.
+        window.completion_sound.play.assert_called_once_with()
+        window.completion_sound.stop.assert_not_called()
+        window._stop_sound()
+        window._render()
+        window.completion_sound.play.assert_called_once_with()

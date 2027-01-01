@@ -51,6 +51,11 @@ def _current(store: Store) -> dict:
     return store.load(projection=True)["snapshot"]["canonicalTimer"]
 
 
+def _statuses(store: Store) -> dict[str, str]:
+    history = store.load(projection=True)["snapshot"]["history"]
+    return {row["timerId"]: row["status"] for row in history}
+
+
 def _started_by(store: Store, now_ms: int) -> list[tuple[str, str]]:
     started = store.process_auto_break(require_canonical=False, now_ms=_at(now_ms))
     return [(command["type"], command["phase"]) for command in started]
@@ -64,6 +69,7 @@ def test_replaced_focus_does_not_block_the_next_break(
     _act(here, "start", START + 1_000)
     replaced = _current(here)
     _act(there, "start", START + 60_000)
+    running = _current(there)
     durations = here.load()["settings"]["durationsMs"]
     if arrives_before_the_finish:
         exchange(there, here, room)
@@ -71,9 +77,10 @@ def test_replaced_focus_does_not_block_the_next_break(
     if not arrives_before_the_finish:
         exchange(there, here, room)
 
-    # The event log gives the timer to the latest action, so the finish takes over.
-    assert _started_by(here, START + 121_200) == [("start", "short_break")]
-    assert _current(here)["phase"] == "short_break"
+    # The focus that replaced it still runs, so the finish neither takes over nor starts a break.
+    assert _started_by(here, START + 121_200) == []
+    assert (_current(here)["id"], _current(here)["status"]) == (running["id"], "running")
+    assert _statuses(here) == {replaced["id"]: "completed"}
     assert not here.has_pending_auto_break()
 
     _act(here, "cancel", START + 180_000)

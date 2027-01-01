@@ -12,7 +12,7 @@ import pytest
 from room_logs import exchange, join_room, recorded_event_ids, room_log
 from test_iroh_storage import MemorySecretStore
 
-from pomodorough.core import task_from_title
+from pomodorough.core import parse_timestamp_ms, task_from_title
 from pomodorough.event_log_sync import CompactionPolicy
 from pomodorough.shared_core import SharedCore
 from pomodorough.storage import Store
@@ -144,6 +144,45 @@ def test_only_the_device_that_started_a_focus_starts_its_break(stores, before_ti
         timer = _timer(store, done_ms + 2_000)
         assert (timer["phase"], timer["status"]) == ("short_break", "running")
         assert _phase(store) == "short_break"
+
+
+def test_a_focus_finished_late_and_its_break_ended_when_they_ran_out(stores) -> None:
+    local, peer = stores
+    room_id = _shared_room(local, peer)
+    local.set_auto_start_breaks(True, now_ms=START_MS + 1)
+    done_ms = _run_out(local, "focus", START_MS + 1_000)
+    break_done_ms = done_ms + 1 + _duration(local, "short_break")
+    opened_ms = done_ms + 3_600_000
+    _advance_to(opened_ms)
+
+    for seconds in range(3):
+        _tick(local, opened_ms + seconds * 1_000)
+    exchange(local, peer, room_id)
+
+    for store in stores:
+        history = store.load()["snapshot"]["history"]
+        ended = [(row["phase"], parse_timestamp_ms(row["endedAt"])) for row in history]
+        assert sorted(ended) == [("focus", done_ms), ("short_break", break_done_ms)]
+        assert _phase(store) == "focus"
+
+
+def test_the_window_starts_a_late_break_when_its_focus_ended(stores) -> None:
+    local, peer = stores
+    _shared_room(local, peer)
+    local.set_auto_start_breaks(True, now_ms=START_MS + 1)
+    done_ms = _run_out(local, "focus", START_MS + 1_000)
+    break_done_ms = done_ms + 1 + _duration(local, "short_break")
+    opened_ms = done_ms + 3_600_000
+
+    # The window finishes the focus first and starts its break a moment later.
+    _press_finish(local, "focus", opened_ms)
+    _advance_to(opened_ms + 1_200)
+    assert local.process_auto_break(require_canonical=False, now_ms=opened_ms + 1_200)
+
+    history = local.load()["snapshot"]["history"]
+    ended = [(row["phase"], parse_timestamp_ms(row["endedAt"])) for row in history]
+    assert sorted(ended) == [("focus", done_ms), ("short_break", break_done_ms)]
+    assert _phase(local) == "focus"
 
 
 def test_a_log_compacted_after_the_end_keeps_the_own_focus_open(stores) -> None:
