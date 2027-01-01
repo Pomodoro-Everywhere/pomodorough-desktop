@@ -21,6 +21,7 @@ from .controller_outcomes import (
     done,
 )
 from .failure_notice import describe_failure
+from .sealed_history import DownloadedSegments
 from .sentry_monitoring import capture_exception
 from .shared_core import SharedCoreError
 
@@ -143,6 +144,7 @@ class SynchronizationController:
     ) -> ControllerOutcome[None]:
         try:
             payload = context.store.v2_sync_payload()
+            held_segments = context.store.v2_held_segments()
         except (OSError, sqlite3.Error, SharedCoreError) as error:
             capture_exception(error)
             return done(EmitFailure(error))
@@ -157,7 +159,7 @@ class SynchronizationController:
                 return self.sync_when_available()
             return done()
         self.sync_request = payload
-        context.cloud.sync_v2(payload)
+        context.cloud.sync_v2(payload, held_segments)
         return done()
 
     def sync_v2_required(self) -> ControllerOutcome[None]:
@@ -178,7 +180,9 @@ class SynchronizationController:
             return done(SetAccountState(False), EmitFailure(error))
         return done(SetAccountState(False), Synchronize())
 
-    def apply_sync_v2(self, response: dict[str, Any]) -> ControllerOutcome[None]:
+    def apply_sync_v2(
+        self, response: dict[str, Any], segments: DownloadedSegments | None = None
+    ) -> ControllerOutcome[None]:
         context = self._context()
         request = self.sync_request
         self.sync_request = None
@@ -188,7 +192,7 @@ class SynchronizationController:
                 EmitNotice(context.strings.text("resolution.stale_response")),
             )
         try:
-            result = context.store.apply_v2_sync(response, request)
+            result = context.store.apply_v2_sync(response, request, segments)
         except (OSError, sqlite3.Error, SharedCoreError) as error:
             capture_exception(error)
             self._ports.apply_outcome(

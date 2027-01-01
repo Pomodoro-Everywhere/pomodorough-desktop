@@ -19,6 +19,7 @@ _EVENT_LOG_TABLES = (
     "event_log_rejected",
     "event_log_restamp",
     "event_log_peers",
+    "event_log_segments",
 )
 
 _HEALING_DEFAULTS = {

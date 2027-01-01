@@ -42,7 +42,7 @@ class _FakeCloud:
     def sync(self, payload: dict[str, Any]) -> None:
         self.v1_payloads.append(payload)
 
-    def sync_v2(self, payload: dict[str, Any]) -> None:
+    def sync_v2(self, payload: dict[str, Any], held_segments: Any = None) -> None:
         self.v2_payloads.append(payload)
 
     def set_event_log_stream(self, enabled: bool) -> None:

@@ -66,6 +66,7 @@ from .network_session import (
 )
 from .day_plan import PlanBatch
 from .task_completions import CompletionBatch
+from .sealed_history import DownloadedSegments, HeldSegments
 from .secure_store import (
     PlatformSecretStore,
     SecretStore,
@@ -106,6 +107,8 @@ RETIRED_IMPLICIT_GOOGLE_CLIENT_IDS = frozenset(
 )
 _DEFAULT_SECRET_STORE = object()
 _HTTP_RESPONSE_BODY_LIMIT = 1024 * 1024
+# A snapshot or a sealed month passes 1 MiB after about 1,700 sessions. Core takes at most 16 MiB.
+_EVENT_LOG_BODY_LIMIT = 16 * 1024 * 1024
 
 # R52-D03: offline startup restore retries with the same bound as the
 # revocation and sign-out cleanup chains (1s doubling to 30s, ~1 minute).
@@ -160,10 +163,17 @@ def _decode_success_document(body: bytes) -> dict[str, Any]:
     return document
 
 
-def _read_bounded_response_body(response: _ReadableResponse) -> bytes:
+def _response_body_limit(url: str) -> int:
+    path = urllib.parse.urlsplit(url).path
+    return _EVENT_LOG_BODY_LIMIT if "/api/v2/sync" in path else _HTTP_RESPONSE_BODY_LIMIT
+
+
+def _read_bounded_response_body(
+    response: _ReadableResponse, limit: int = _HTTP_RESPONSE_BODY_LIMIT
+) -> bytes:
     """Read through short chunks while retaining at most limit-plus-one bytes."""
     body = bytearray()
-    remaining = _HTTP_RESPONSE_BODY_LIMIT + 1
+    remaining = limit + 1
     while remaining > 0:
         chunk = response.read(remaining)
         if not chunk:
@@ -171,7 +181,7 @@ def _read_bounded_response_body(response: _ReadableResponse) -> bytes:
         retained = chunk[:remaining]
         body.extend(retained)
         remaining -= len(retained)
-    if len(body) > _HTTP_RESPONSE_BODY_LIMIT:
+    if len(body) > limit:
         raise _ResponseBodyTooLarge
     return bytes(body)
 
@@ -259,7 +269,7 @@ def _request(
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
-            body = _read_bounded_response_body(response)
+            body = _read_bounded_response_body(response, _response_body_limit(url))
             return _annotate_sync_capabilities(
                 url, response, _decode_success_document(body)
             )
@@ -1425,7 +1435,7 @@ class CloudService(QObject):
     signed_out = Signal()
     session_expired = Signal()
     sync_ready = Signal(object)
-    sync_v2_ready = Signal(object)
+    sync_v2_ready = Signal(object, object)
     sync_v2_required = Signal()
     bootstrap_ready = Signal(object)
     bootstrap_resolved = Signal(object)
@@ -1926,18 +1936,24 @@ class CloudService(QObject):
             self.stop_revision_stream()
             self.start_revision_stream()
 
-    def sync_v2(self, payload: dict[str, Any]) -> None:
+    def sync_v2(
+        self, payload: dict[str, Any], held_segments: HeldSegments | None = None
+    ) -> None:
         if self._state.busy or not self._state.authenticated:
             return
         self.status_changed.emit(self.strings.text("cloud.status.syncing"))
 
-        def synchronize() -> dict[str, Any]:
-            return self._authorized_request("POST", "/api/v2/sync", payload)
+        def synchronize() -> tuple[dict[str, Any], DownloadedSegments]:
+            page = self._authorized_request("POST", "/api/v2/sync", payload)
+            received_ms = time.monotonic_ns() // 1_000_000
+            missing = held_segments.missing_for(page) if held_segments else ()
+            bodies = {segment_id: self._history_segment(segment_id) for segment_id in missing}
+            return page, DownloadedSegments(bodies, received_ms)
 
-        def synchronized(response: dict[str, Any]) -> None:
+        def synchronized(result: tuple[dict[str, Any], DownloadedSegments]) -> None:
             note_cloud_credential_recovery()
             self._event_log_stream = True
-            self.sync_v2_ready.emit(response)
+            self.sync_v2_ready.emit(*result)
             self.status_changed.emit(self.strings.text("cloud.status.synced"))
             self.start_revision_stream()
 
@@ -1950,6 +1966,10 @@ class CloudService(QObject):
             self.failure.emit(describe_failure(self.strings, error).sentence)
 
         self._start(synchronize, synchronized, failed)
+
+    def _history_segment(self, segment_id: str) -> dict[str, Any]:
+        path = urllib.parse.quote(segment_id, safe="")
+        return dict(self._authorized_request("GET", f"/api/v2/sync/segments/{path}"))
 
     def report_sync_divergence(self, report: dict[str, Any]) -> None:
         if not self._state.authenticated or self._state.shutting_down:
